@@ -27,12 +27,14 @@ try {
       mode: document.querySelector("#mode-name")?.textContent,
       canvasWidth: document.querySelector("#simulation")?.width,
       foregroundWidth: document.querySelector("#foreground")?.width,
-      progress: document.querySelector("#progress-bar")?.style.width
+      progress: document.querySelector("#progress-bar")?.style.width,
+      playbackReady: document.body.dataset.playbackReady
     }));
     if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - 55) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
+    if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
   }
 
   await page.goto(`http://127.0.0.1:${port}/?cadence=second&duration=second&format=seconds&ui=0`, { waitUntil: "networkidle" });

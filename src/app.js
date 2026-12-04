@@ -38,6 +38,8 @@
   let lastFrame = performance.now();
   let uiTimer = null;
   let lastPointerMove = performance.now();
+  let renderedFrames = 0;
+  let playbackReported = false;
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
   const timeRate = Math.max(0.01, Number(params.get("rate") || 1));
@@ -251,6 +253,22 @@
     }
 
     updateTelemetry(mode, experiment, readout);
+    renderedFrames += 1;
+    if (!playbackReported && renderedFrames >= 6) {
+      document.body.dataset.playbackReady = "true";
+      const handler = window.webkit?.messageHandlers?.playback;
+      if (handler) {
+        handler.postMessage({
+          version: "0.5.0",
+          clock: text,
+          mode,
+          width,
+          height,
+          experimentCadence: experiment.cadence
+        });
+      }
+      playbackReported = true;
+    }
     lastFrame = frameTime;
     requestAnimationFrame(frame);
   }

@@ -6,7 +6,7 @@ final class ChronophysicsWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: ChronophysicsWindow?
     private var keyMonitor: Any?
 
@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
         let configuration = WKWebViewConfiguration()
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        configuration.userContentController.add(self, name: "playback")
         let webView = WKWebView(frame: screen.frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -61,6 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         NSCursor.unhide()
     }
 
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "playback",
+              var receipt = message.body as? [String: Any] else { return }
+        receipt["timestamp"] = ISO8601DateFormatter().string(from: Date())
+        receipt["pid"] = ProcessInfo.processInfo.processIdentifier
+        receipt["bundleIdentifier"] = Bundle.main.bundleIdentifier ?? "com.mccomb.chronophysics"
+        guard JSONSerialization.isValidJSONObject(receipt),
+              let data = try? JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]) else { return }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chronophysics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try? data.write(to: support.appendingPathComponent("playback.json"), options: .atomic)
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -68,5 +83,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
+app.setActivationPolicy(.accessory)
 app.delegate = delegate
 app.run()
