@@ -1,0 +1,6 @@
+node_modules/
+build/
+artifacts/
+.capture-work/
+.review-work/
+.DS_Store

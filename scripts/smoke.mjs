@@ -1,0 +1,58 @@
+import { chromium } from "playwright-core";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const port = Number(process.env.CHRONO_SMOKE_PORT || 4175);
+const modes = ["thermal", "wave", "reaction", "orbital", "aerodynamics", "structural", "fracture", "granular", "electrostatics"];
+const errors = [];
+const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
+
+try {
+  await waitForServer(`http://127.0.0.1:${port}/`);
+  const browser = await chromium.launch({ executablePath: chrome, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+
+  for (const mode of modes) {
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&duration=minute&p=0.55&ui=0`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(120);
+    const state = await page.evaluate(() => ({
+      clock: document.querySelector("#clock")?.textContent,
+      mode: document.querySelector("#mode-name")?.textContent,
+      canvasWidth: document.querySelector("#simulation")?.width,
+      foregroundWidth: document.querySelector("#foreground")?.width,
+      progress: document.querySelector("#progress-bar")?.style.width
+    }));
+    if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
+    if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
+    if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
+    if (Math.abs(parseFloat(state.progress || "0") - 55) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
+  }
+
+  await page.goto(`http://127.0.0.1:${port}/?cadence=second&duration=second&format=seconds&ui=0`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(1100);
+  const secondsClock = await page.locator("#clock").textContent();
+  if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
+  await browser.close();
+  console.log(`Browser smoke passed: ${modes.length} modes plus second cadence`);
+} finally {
+  server.kill("SIGTERM");
+}
+
+async function waitForServer(url) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch (_) {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Local smoke-test server did not start");
+}

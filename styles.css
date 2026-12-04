@@ -1,0 +1,292 @@
+:root {
+  color-scheme: dark;
+  --ink: #080b0e;
+  --paper: #e7ecee;
+  --muted: #8e9aa0;
+  --line: rgba(218, 229, 233, 0.19);
+  --panel: rgba(12, 16, 19, 0.94);
+  --accent: #9bbfca;
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--ink);
+}
+
+body { color: var(--paper); }
+
+button,
+select { font: inherit; }
+
+#stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 420px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 44%, rgba(31, 39, 43, 0.22), transparent 52%),
+    var(--ink);
+  isolation: isolate;
+}
+
+#stage::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  content: "";
+  background: linear-gradient(180deg, rgba(255,255,255,0.012), transparent 24%, transparent 76%, rgba(0,0,0,0.2));
+}
+
+#simulation,
+#foreground {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#simulation { z-index: 1; }
+
+#foreground {
+  z-index: 4;
+  pointer-events: none;
+}
+
+.identity {
+  position: absolute;
+  top: clamp(26px, 4.2vh, 52px);
+  left: clamp(28px, 4vw, 72px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: clamp(9px, 0.68vw, 12px);
+  font-weight: 560;
+  letter-spacing: 0.19em;
+  color: rgba(225, 234, 237, 0.7);
+}
+
+.brand { color: rgba(225, 234, 237, 0.94); }
+
+.hairline {
+  width: 34px;
+  height: 1px;
+  background: rgba(225, 234, 237, 0.28);
+}
+
+.clock-shell {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.clock-shell::before {
+  position: absolute;
+  width: min(76vw, 1280px);
+  height: min(38vh, 360px);
+  content: "";
+  background: radial-gradient(ellipse, rgba(5, 7, 8, 0.73) 0%, rgba(5, 7, 8, 0.3) 50%, transparent 76%);
+}
+
+.clock {
+  position: relative;
+  transform: translateY(-0.8vh);
+  font-family: "SF Mono", "Roboto Mono", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: clamp(104px, 19vw, 360px);
+  font-weight: 420;
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 0.9;
+  letter-spacing: -0.065em;
+  color: rgba(240, 244, 245, 0.965);
+  text-shadow:
+    0 2px 0 rgba(0, 0, 0, 0.95),
+    0 0 34px rgba(0, 0, 0, 0.78);
+  white-space: nowrap;
+}
+
+.clock.seconds { font-size: clamp(76px, 13.4vw, 258px); }
+
+.telemetry {
+  position: absolute;
+  left: clamp(28px, 4vw, 72px);
+  right: clamp(28px, 4vw, 72px);
+  bottom: clamp(28px, 4.6vh, 56px);
+  z-index: 5;
+  color: rgba(225, 234, 237, 0.66);
+}
+
+.progress-track {
+  width: min(430px, 46vw);
+  height: 1px;
+  overflow: hidden;
+  background: rgba(225, 234, 237, 0.18);
+}
+
+#progress-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  transform-origin: left center;
+  background: rgba(225, 234, 237, 0.84);
+}
+
+.telemetry-row {
+  display: flex;
+  justify-content: space-between;
+  width: min(430px, 46vw);
+  margin-top: 11px;
+  font-size: clamp(9px, 0.68vw, 12px);
+  font-weight: 540;
+  letter-spacing: 0.16em;
+}
+
+.settings-toggle {
+  position: absolute;
+  top: clamp(24px, 3.8vh, 48px);
+  right: clamp(26px, 3.7vw, 66px);
+  z-index: 8;
+  width: 42px;
+  height: 36px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  color: rgba(231, 236, 238, 0.42);
+  background: transparent;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: border-color 180ms ease, color 180ms ease, background 180ms ease, opacity 320ms ease;
+}
+
+.settings-toggle:hover,
+.settings-toggle:focus-visible {
+  border-color: rgba(231, 236, 238, 0.2);
+  color: rgba(231, 236, 238, 0.95);
+  background: rgba(255,255,255,0.035);
+  outline: none;
+}
+
+.settings {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  bottom: 18px;
+  z-index: 10;
+  width: min(390px, calc(100vw - 36px));
+  padding: 28px;
+  overflow: auto;
+  border: 1px solid rgba(222, 232, 235, 0.14);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 24px 90px rgba(0,0,0,0.42);
+  backdrop-filter: blur(24px);
+}
+
+.settings[hidden] { display: none; }
+
+.settings-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 32px;
+}
+
+.settings-heading h1 {
+  margin: 3px 0 0;
+  font-size: 24px;
+  font-weight: 520;
+  letter-spacing: -0.02em;
+}
+
+.eyebrow {
+  margin: 0;
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  color: var(--muted);
+}
+
+#settings-close {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  color: rgba(231, 236, 238, 0.7);
+  background: transparent;
+  font-size: 24px;
+  cursor: pointer;
+}
+
+.settings label {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 20px;
+  font-size: 11px;
+  font-weight: 540;
+  letter-spacing: 0.08em;
+  color: rgba(225, 234, 237, 0.68);
+}
+
+.settings select {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid rgba(225, 234, 237, 0.15);
+  border-radius: 5px;
+  color: rgba(240, 244, 245, 0.94);
+  background: #11171a;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+
+.settings select:disabled { opacity: 0.42; }
+
+.settings-note {
+  margin: 32px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid rgba(225, 234, 237, 0.1);
+  font-size: 10px;
+  line-height: 1.6;
+  color: rgba(225, 234, 237, 0.43);
+}
+
+.technical-readout {
+  position: absolute;
+  right: clamp(28px, 4vw, 72px);
+  bottom: clamp(28px, 4.6vh, 56px);
+  z-index: 5;
+  max-width: 36vw;
+  font-family: "SF Mono", ui-monospace, monospace;
+  font-size: clamp(9px, 0.64vw, 11px);
+  line-height: 1.65;
+  text-align: right;
+  letter-spacing: 0.08em;
+  color: rgba(195, 211, 216, 0.56);
+  white-space: pre-line;
+}
+
+body.ui-hidden .settings-toggle { opacity: 0.08; }
+body.ui-hidden .settings-toggle:hover { opacity: 1; }
+
+@media (max-width: 720px) {
+  .clock { font-size: 21.5vw; }
+  .clock.seconds { font-size: 14.5vw; }
+  .identity { max-width: 68vw; }
+  .hairline { display: none; }
+  .progress-track,
+  .telemetry-row { width: 62vw; }
+  .technical-readout { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; }
+}

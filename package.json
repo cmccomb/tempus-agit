@@ -1,0 +1,19 @@
+{
+  "name": "chronophysics",
+  "version": "0.5.0",
+  "private": false,
+  "description": "A clock whose passage of time is expressed through physical experiments.",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:browser": "node scripts/smoke.mjs",
+    "serve": "python3 -m http.server 4173",
+    "capture": "node scripts/capture.mjs",
+    "review": "node scripts/review.mjs",
+    "build:mac": "bash scripts/build-macos.sh"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.57.0"
+  },
+  "license": "MIT"
+}
