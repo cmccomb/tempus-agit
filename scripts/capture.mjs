@@ -12,10 +12,10 @@ const port = Number(process.env.CHRONO_PORT || 4173);
 const fps = 12;
 
 const specs = [
-  { name: "chronophysics-structural-minute-v05", query: "mode=structural&duration=minute&format=hhmm&view=technical&rate=7.5", seconds: 8 },
-  { name: "chronophysics-fracture-minute-v05", query: "mode=fracture&duration=minute&format=hhmm&view=technical&rate=7.5", seconds: 8 },
-  { name: "chronophysics-granular-minute-v05", query: "mode=granular&duration=minute&format=hhmm&view=technical&rate=7.5", seconds: 8 },
-  { name: "chronophysics-second-cadence-v05", query: "cadence=second&duration=second&format=seconds&view=technical&rate=1", seconds: 9 }
+  { name: "chronophysics-structural-minute-v051", query: "mode=structural&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-fracture-minute-v051", query: "mode=fracture&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-granular-minute-v051", query: "mode=granular&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-second-cadence-v051", query: "cadence=second&duration=second&format=seconds&view=technical", seconds: 9, virtualMs: 9_000 }
 ];
 
 await mkdir(output, { recursive: true });
@@ -31,15 +31,13 @@ try {
   for (const spec of specs) {
     const frames = path.join(work, spec.name);
     await mkdir(frames, { recursive: true });
-    const start = encodeURIComponent("2026-01-01T12:34:00");
+    const startMs = new Date(2026, 0, 1, 12, 34, 0, 0).getTime();
+    const start = encodeURIComponent(new Date(startMs).toISOString());
     await page.goto(`http://127.0.0.1:${port}/?${spec.query}&ui=0&start=${start}`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(400);
     const frameCount = spec.seconds * fps;
-    const began = performance.now();
     for (let index = 0; index < frameCount; index += 1) {
-      const due = began + index * (1000 / fps);
-      const remaining = due - performance.now();
-      if (remaining > 0) await page.waitForTimeout(remaining);
+      const frameNowMs = startMs + index / frameCount * spec.virtualMs;
+      await page.evaluate((value) => window.__chronoCaptureFrame(value), frameNowMs);
       await page.screenshot({ path: path.join(frames, `frame-${String(index).padStart(4, "0")}.png`) });
     }
     const target = path.join(output, `${spec.name}.mp4`);

@@ -40,10 +40,22 @@
   let lastPointerMove = performance.now();
   let renderedFrames = 0;
   let playbackReported = false;
+  let manualNowMs = null;
+  let selectionBucket = null;
+  let selectedMode = "";
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
-  const timeRate = Math.max(0.01, Number(params.get("rate") || 1));
-  const progressOverride = params.has("p") ? Number(params.get("p")) : null;
+  const suppliedRate = Number(params.get("rate"));
+  const timeRate = Number.isFinite(suppliedRate) && suppliedRate > 0 ? suppliedRate : 1;
+  const suppliedProgress = Number(params.get("p"));
+  const progressOverride = params.has("p") && Number.isFinite(suppliedProgress)
+    ? Core.clamp(suppliedProgress)
+    : null;
+
+  window.__chronoCaptureFrame = (nextNowMs) => new Promise((resolve) => {
+    manualNowMs = Number.isFinite(Number(nextNowMs)) ? Number(nextNowMs) : null;
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
 
   applyQueryOverrides();
   buildModeOptions();
@@ -170,6 +182,7 @@
     syncControls();
     lastMode = "";
     currentMaskKey = "";
+    selectionBucket = null;
   }
 
   function resize() {
@@ -187,6 +200,7 @@
   }
 
   function virtualNow(frameTime) {
+    if (Number.isFinite(manualNowMs)) return manualNowMs;
     if (Number.isFinite(suppliedStart)) return suppliedStart + (frameTime - runtimeStart) * timeRate;
     return Date.now();
   }
@@ -195,7 +209,17 @@
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
     const text = Core.formatClock(date, settings.clockFormat);
-    const mode = Core.pickMode(nowMs, settings.selectionCadence, settings.fixedMode);
+    const nextBucket = settings.selectionCadence === "fixed"
+      ? "fixed"
+      : Core.bucketFor(nowMs, settings.selectionCadence);
+    if (nextBucket !== selectionBucket) {
+      const candidate = Core.pickMode(nowMs, settings.selectionCadence, settings.fixedMode);
+      selectedMode = candidate === selectedMode && settings.selectionCadence !== "fixed"
+        ? Core.MODES[(Core.MODES.indexOf(candidate) + 1) % Core.MODES.length]
+        : candidate;
+      selectionBucket = nextBucket;
+    }
+    const mode = selectedMode;
     const experiment = Core.experimentState(
       nowMs,
       settings.experimentDuration,
@@ -253,13 +277,14 @@
     }
 
     updateTelemetry(mode, experiment, readout);
+    document.body.dataset.frameNow = String(Math.round(nowMs));
     renderedFrames += 1;
     if (!playbackReported && renderedFrames >= 6) {
       document.body.dataset.playbackReady = "true";
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.5.0",
+          version: "0.5.1",
           clock: text,
           mode,
           width,
@@ -277,11 +302,22 @@
     const percent = experiment.progress * 100;
     progressBar.style.width = `${percent.toFixed(3)}%`;
     let label = "EXPERIMENT";
-    if (mode === "structural") label = "LOAD";
-    if (mode === "fracture") label = "DAMAGE";
-    if (mode === "granular") label = "TRANSFER";
+    let measuredPercent = percent;
+    if (mode === "structural") {
+      label = "LOAD";
+      measuredPercent = Core.structuralLoad(experiment.progress).load * 100;
+    }
+    if (mode === "fracture") {
+      label = "DAMAGE";
+      measuredPercent = Core.fractureDamage(experiment.progress) * 100;
+    }
+    if (mode === "granular") {
+      label = "TRANSFER";
+      const meter = Core.granularMeter(experiment.progress, 1000);
+      measuredPercent = meter.bottom / meter.total * 100;
+    }
     const rapid = experiment.cadence === "second" ? `RAPID · ${experiment.rapid.name.toUpperCase()} · ` : "";
-    phaseLabel.textContent = `${rapid}${label} ${Math.round(percent)}%`;
+    phaseLabel.textContent = `${rapid}${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;

@@ -22,7 +22,7 @@
     wave: { name: "WAVE PROPAGATION", quantity: "DISPLACEMENT" },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION" },
     orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY" },
-    aerodynamics: { name: "AERODYNAMICS", quantity: "VORTICITY" },
+    aerodynamics: { name: "AERODYNAMICS", quantity: "VELOCITY" },
     structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD" },
     fracture: { name: "FRACTURE MECHANICS", quantity: "DAMAGE" },
     granular: { name: "GRANULAR MECHANICS", quantity: "MASS TRANSFER" },
@@ -87,54 +87,62 @@
   }
 
   function drawThermal(env) {
-    const { ctx, w, h, progress, mask, seed } = env;
+    const { ctx, w, h, progress, mask } = env;
     drawCalibrationGrid(env, 0.03, 74);
-
-    const centerX = w * (0.2 + 0.6 * progress);
+    const diffusivity = 1.1e-5;
+    const physicalTime = 0.08 + progress * 20;
+    const metersPerPixel = 0.24 / w;
+    const centerX = w * 0.5;
     const centerY = h * 0.5;
-    const maxDistance = Math.hypot(w, h) * 0.62;
-    const rings = 17;
+    const centerTemperature = Core.heatKernelTemperature(0, physicalTime, diffusivity);
     ctx.save();
     ctx.lineWidth = 1;
-    for (let index = 0; index < rings; index += 1) {
-      const radius = (index / rings) * maxDistance + progress * 34;
-      const temperature = 1 - index / rings;
-      ctx.strokeStyle = mixColor(COLORS.blue, COLORS.orange, temperature, 0.1 + temperature * 0.12);
+    for (let index = 1; index <= 12; index += 1) {
+      const temperatureRatio = index / 13;
+      const radiusM = Math.sqrt(-4 * diffusivity * physicalTime * Math.log(temperatureRatio));
+      const radius = radiusM / metersPerPixel;
+      ctx.strokeStyle = mixColor(COLORS.blue, COLORS.orange, temperatureRatio, 0.11 + temperatureRatio * 0.16);
       ctx.beginPath();
-      ctx.ellipse(centerX, centerY, radius * 1.45, radius * 0.72, 0, 0, TAU);
+      ctx.arc(centerX, centerY, radius, 0, TAU);
       ctx.stroke();
     }
 
     const points = mask.points(11);
-    for (let index = 0; index < points.length; index += 1) {
-      const point = points[index];
-      const distance = Math.hypot(point.x - centerX, point.y - centerY);
-      const local = Core.clamp(progress * 1.35 + (1 - distance / maxDistance) * 0.52 + seeded(seed, index, "thermal") * 0.08);
+    for (const point of points) {
+      const distanceM = Math.hypot(point.x - centerX, point.y - centerY) * metersPerPixel;
+      const local = Core.clamp(Core.heatKernelTemperature(distanceM, physicalTime, diffusivity) / centerTemperature);
       const radius = 1.2 + local * 1.8;
-      ctx.fillStyle = mixColor(COLORS.blue, COLORS.orange, local, 0.34 + local * 0.48);
+      ctx.fillStyle = mixColor(COLORS.blue, COLORS.orange, local, 0.4 + local * 0.52);
       ctx.beginPath();
       ctx.arc(point.x, point.y, radius, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `T / Tₘₐₓ  ${progress.toFixed(3)}\nDIFFUSIVITY  0.84`;
+    return `HEAT KERNEL  ${physicalTime.toFixed(2)} s\nα  ${(diffusivity * 1e6).toFixed(1)} mm²/s`;
   }
 
   function drawWave(env) {
-    const { ctx, w, h, progress, nowMs, mask } = env;
+    const { ctx, w, h, progress, mask } = env;
     drawCalibrationGrid(env, 0.028, 70);
+    const metersPerPixel = 0.24 / w;
+    const waveSpeed = 0.45;
+    const wavelength = 0.018;
+    const frequency = waveSpeed / wavelength;
+    const physicalTime = progress * 4;
+    const amplitude = 0.003 * Core.smoothstep(0, 0.08, progress);
     const sources = [
       [w * 0.35, h * 0.5],
       [w * 0.65, h * 0.5]
     ];
-    const time = nowMs / 1000;
     ctx.save();
     ctx.lineWidth = 1.1;
     for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex += 1) {
       const [sx, sy] = sources[sourceIndex];
+      const wavelengthPx = wavelength / metersPerPixel;
+      const phaseRadius = (waveSpeed * physicalTime / metersPerPixel) % wavelengthPx;
       for (let ring = 0; ring < 16; ring += 1) {
-        const radius = ((ring * 52 + time * (54 + progress * 42)) % (w * 0.72));
-        const alpha = (1 - radius / (w * 0.72)) * 0.22;
+        const radius = phaseRadius + ring * wavelengthPx;
+        const alpha = Math.max(0, 1 - radius / (w * 0.72)) * 0.22;
         ctx.strokeStyle = sourceIndex === 0 ? rgba(COLORS.cyan, alpha) : rgba(COLORS.violet, alpha);
         ctx.beginPath();
         ctx.arc(sx, sy, radius, 0, TAU);
@@ -145,89 +153,173 @@
     const points = mask.points(15);
     for (let index = 0; index < points.length; index += 1) {
       const point = points[index];
-      const r1 = Math.hypot(point.x - sources[0][0], point.y - sources[0][1]);
-      const r2 = Math.hypot(point.x - sources[1][0], point.y - sources[1][1]);
-      const displacement = Math.sin(r1 * 0.036 - time * 4.2) + Math.sin(r2 * 0.036 - time * 3.8);
+      const r1 = Math.hypot(point.x - sources[0][0], point.y - sources[0][1]) * metersPerPixel;
+      const r2 = Math.hypot(point.x - sources[1][0], point.y - sources[1][1]) * metersPerPixel;
+      const displacement = Core.waveDisplacement(r1, physicalTime, amplitude, wavelength, waveSpeed, 2.2)
+        + Core.waveDisplacement(r2, physicalTime, amplitude, wavelength, waveSpeed, 2.2);
+      const normalized = Core.clamp(Math.abs(displacement) / Math.max(amplitude * 2, 1e-9));
       ctx.fillStyle = displacement > 0
-        ? rgba(COLORS.cyan, 0.2 + Math.abs(displacement) * 0.18)
-        : rgba(COLORS.violet, 0.2 + Math.abs(displacement) * 0.18);
+        ? rgba(COLORS.cyan, 0.2 + normalized * 0.36)
+        : rgba(COLORS.violet, 0.2 + normalized * 0.36);
       ctx.fillRect(point.x - 1.2, point.y - 1.2, 2.4, 2.4);
     }
     ctx.restore();
-    return `AMPLITUDE  ${(0.2 + progress * 0.8).toFixed(2)}\nINTERFERENCE  COHERENT`;
+    return `c  ${waveSpeed.toFixed(2)} m/s\nf  ${frequency.toFixed(1)} Hz`;
+  }
+
+  let reactionCache = null;
+
+  function reactionState(seed, targetProgress) {
+    const columns = 96;
+    const rows = 54;
+    const key = String(seed);
+    if (!reactionCache || reactionCache.key !== key || targetProgress < reactionCache.progress) {
+      const u = new Float32Array(columns * rows);
+      const v = new Float32Array(columns * rows);
+      u.fill(1);
+      for (let patch = 0; patch < 11; patch += 1) {
+        const cx = 8 + Math.floor(seeded(seed, patch, "rd-x") * (columns - 16));
+        const cy = 7 + Math.floor(seeded(seed, patch, "rd-y") * (rows - 14));
+        for (let y = cy - 3; y <= cy + 3; y += 1) {
+          for (let x = cx - 3; x <= cx + 3; x += 1) {
+            const index = y * columns + x;
+            v[index] = 0.72 + seeded(seed, index, "rd-v") * 0.12;
+            u[index] = 0.42 + seeded(seed, index, "rd-u") * 0.08;
+          }
+        }
+      }
+      reactionCache = { key, columns, rows, u, v, step: 0, progress: 0 };
+    }
+
+    const targetStep = Math.floor(Core.clamp(targetProgress) * 260);
+    const cacheColumns = reactionCache.columns;
+    const cacheRows = reactionCache.rows;
+    const diffusionU = 0.16;
+    const diffusionV = 0.08;
+    const feed = 0.035;
+    const kill = 0.062;
+    while (reactionCache.step < targetStep) {
+      const nextU = new Float32Array(reactionCache.u.length);
+      const nextV = new Float32Array(reactionCache.v.length);
+      for (let y = 0; y < cacheRows; y += 1) {
+        const north = (y + cacheRows - 1) % cacheRows;
+        const south = (y + 1) % cacheRows;
+        for (let x = 0; x < cacheColumns; x += 1) {
+          const west = (x + cacheColumns - 1) % cacheColumns;
+          const east = (x + 1) % cacheColumns;
+          const index = y * cacheColumns + x;
+          const u = reactionCache.u[index];
+          const v = reactionCache.v[index];
+          const laplacianU = reactionCache.u[y * cacheColumns + west]
+            + reactionCache.u[y * cacheColumns + east]
+            + reactionCache.u[north * cacheColumns + x]
+            + reactionCache.u[south * cacheColumns + x] - 4 * u;
+          const laplacianV = reactionCache.v[y * cacheColumns + west]
+            + reactionCache.v[y * cacheColumns + east]
+            + reactionCache.v[north * cacheColumns + x]
+            + reactionCache.v[south * cacheColumns + x] - 4 * v;
+          const reaction = u * v * v;
+          nextU[index] = Core.clamp(u + diffusionU * laplacianU - reaction + feed * (1 - u));
+          nextV[index] = Core.clamp(v + diffusionV * laplacianV + reaction - (feed + kill) * v);
+        }
+      }
+      reactionCache.u = nextU;
+      reactionCache.v = nextV;
+      reactionCache.step += 1;
+    }
+    reactionCache.progress = targetProgress;
+    return reactionCache;
   }
 
   function drawReaction(env) {
-    const { ctx, w, h, progress, nowMs, mask, seed } = env;
+    const { ctx, w, h, progress, mask, seed } = env;
     drawCalibrationGrid(env, 0.025, 80);
+    const state = reactionState(seed, progress);
     const points = mask.points(8);
-    const time = nowMs / 1000;
     ctx.save();
-    const fieldStep = Math.max(10, Math.round(Math.min(w, h) / 72));
-    for (let y = h * 0.16; y < h * 0.84; y += fieldStep) {
-      for (let x = w * 0.08; x < w * 0.92; x += fieldStep) {
-        const field = Math.sin(x * 0.034 + Math.sin(y * 0.019) * 2.8 + time * 0.13)
-          + Math.cos(y * 0.041 - time * 0.09)
-          + Math.sin((x + y) * 0.012) * 0.7;
-        const activation = Core.clamp((field - (1.25 - progress * 0.95)) / 1.8);
-        if (activation <= 0.02) continue;
-        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.violet, activation, 0.045 + activation * 0.13);
+    let concentrationSum = 0;
+    for (let gy = 0; gy < state.rows; gy += 1) {
+      for (let gx = 0; gx < state.columns; gx += 1) {
+        const concentration = state.v[gy * state.columns + gx];
+        concentrationSum += concentration;
+        if (concentration < 0.035) continue;
+        const x = (gx + 0.5) / state.columns * w;
+        const y = (gy + 0.5) / state.rows * h;
+        const activation = Core.clamp(concentration / 0.5);
+        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.violet, activation, 0.06 + activation * 0.22);
         ctx.beginPath();
-        ctx.arc(x, y, 0.8 + activation * 2.4, 0, TAU);
+        ctx.arc(x, y, 1 + activation * 2.2, 0, TAU);
         ctx.fill();
       }
     }
-    for (let index = 0; index < points.length; index += 1) {
-      const point = points[index];
-      const field = Math.sin(point.x * 0.038 + Math.sin(point.y * 0.021) * 2.4 + time * 0.16)
-        + Math.cos(point.y * 0.047 - time * 0.11)
-        + (seeded(seed, index, "reaction") - 0.5) * 1.2;
-      const threshold = 1.55 - progress * 2.25;
-      if (field < threshold) continue;
-      const concentration = Core.clamp((field - threshold) / 2.2);
-      ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, concentration, 0.18 + concentration * 0.6);
+    for (const point of points) {
+      const gx = Math.min(state.columns - 1, Math.floor(point.x / w * state.columns));
+      const gy = Math.min(state.rows - 1, Math.floor(point.y / h * state.rows));
+      const concentration = Core.clamp(state.v[gy * state.columns + gx] / 0.5);
+      if (concentration < 0.025) continue;
+      ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, concentration, 0.24 + concentration * 0.64);
       ctx.beginPath();
       ctx.arc(point.x, point.y, 1.2 + concentration * 2.5, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `ACTIVATOR  ${progress.toFixed(3)}\nPATTERN  TURING`;
+    const meanConcentration = concentrationSum / state.v.length;
+    return `GRAY–SCOTT  F 0.035 · k 0.062\n⟨V⟩  ${meanConcentration.toFixed(3)}`;
   }
 
   function drawOrbital(env) {
-    const { ctx, w, h, progress, nowMs, seed } = env;
+    const { ctx, w, h, progress, seed } = env;
     drawCalibrationGrid(env, 0.025, 86);
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const time = nowMs / 1000;
+    const gravitationalParameter = 4 * Math.PI * Math.PI;
+    const physicalTimeYears = progress * 0.72;
+    const pixelsPerAu = Math.min(w, h) * 0.19;
+    let energySum = 0;
     ctx.save();
     for (let index = 0; index < 9; index += 1) {
-      const radius = Math.min(w, h) * (0.16 + index * 0.035);
-      const eccentricity = 0.38 + seeded(seed, index, "ecc") * 0.36;
+      const semiMajorAxisAu = 0.58 + index * 0.115;
+      const eccentricity = 0.08 + seeded(seed, index, "ecc") * 0.48;
       const tilt = (seeded(seed, index, "tilt") - 0.5) * 0.66;
-      ctx.strokeStyle = rgba(COLORS.paper, 0.06 + (index % 3) * 0.025);
-      ctx.lineWidth = 0.8;
+      const initialMeanAnomaly = seeded(seed, index, "anomaly") * TAU;
+      const meanMotion = Math.sqrt(gravitationalParameter / Math.pow(semiMajorAxisAu, 3));
+      const meanAnomaly = initialMeanAnomaly + meanMotion * physicalTimeYears;
+      ctx.strokeStyle = rgba(COLORS.paper, 0.11 + (index % 3) * 0.03);
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, radius * (1 + progress * 0.12), radius * eccentricity, tilt, 0, TAU);
+      for (let sample = 0; sample <= 96; sample += 1) {
+        const eccentricAnomaly = sample / 96 * TAU;
+        const x0 = semiMajorAxisAu * (Math.cos(eccentricAnomaly) - eccentricity) * pixelsPerAu;
+        const y0 = semiMajorAxisAu * Math.sqrt(1 - eccentricity * eccentricity) * Math.sin(eccentricAnomaly) * pixelsPerAu;
+        const x = cx + x0 * Math.cos(tilt) - y0 * Math.sin(tilt);
+        const y = cy + x0 * Math.sin(tilt) + y0 * Math.cos(tilt);
+        if (sample === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
       ctx.stroke();
 
-      const angle = time * (0.16 + index * 0.025) + index * 1.7;
-      const x0 = Math.cos(angle) * radius * (1 + progress * 0.12);
-      const y0 = Math.sin(angle) * radius * eccentricity;
+      const state = Core.keplerState(semiMajorAxisAu, eccentricity, meanAnomaly, gravitationalParameter);
+      energySum += state.specificEnergy;
+      const x0 = state.x * pixelsPerAu;
+      const y0 = state.y * pixelsPerAu;
       const x = cx + x0 * Math.cos(tilt) - y0 * Math.sin(tilt);
       const y = cy + x0 * Math.sin(tilt) + y0 * Math.cos(tilt);
       ctx.fillStyle = index % 3 === 0 ? COLORS.orange : COLORS.cyan;
-      ctx.globalAlpha = 0.62;
+      ctx.globalAlpha = 0.82;
       ctx.beginPath();
       ctx.arc(x, y, 2.2 + (index % 3), 0, TAU);
       ctx.fill();
 
-      ctx.strokeStyle = index % 3 === 0 ? rgba(COLORS.orange, 0.12) : rgba(COLORS.cyan, 0.12);
+      ctx.strokeStyle = index % 3 === 0 ? rgba(COLORS.orange, 0.2) : rgba(COLORS.cyan, 0.2);
       ctx.beginPath();
       for (let trail = 1; trail < 15; trail += 1) {
-        const a = angle - trail * 0.025;
-        const tx0 = Math.cos(a) * radius * (1 + progress * 0.12);
-        const ty0 = Math.sin(a) * radius * eccentricity;
+        const trailState = Core.keplerState(
+          semiMajorAxisAu,
+          eccentricity,
+          meanAnomaly - trail * meanMotion * 0.004,
+          gravitationalParameter
+        );
+        const tx0 = trailState.x * pixelsPerAu;
+        const ty0 = trailState.y * pixelsPerAu;
         const tx = cx + tx0 * Math.cos(tilt) - ty0 * Math.sin(tilt);
         const ty = cy + tx0 * Math.sin(tilt) + ty0 * Math.cos(tilt);
         if (trail === 1) ctx.moveTo(tx, ty); else ctx.lineTo(tx, ty);
@@ -235,57 +327,54 @@
       ctx.stroke();
     }
     ctx.restore();
-    return `ENERGY  ${(-1 + progress * 0.18).toFixed(3)}\nBODIES  09`;
+    return `⟨SPECIFIC ENERGY⟩  ${(energySum / 9).toFixed(2)} AU²/yr²\nTWO-BODY KEPLER ORBITS`;
   }
 
   function drawAerodynamics(env) {
-    const { ctx, w, h, progress, nowMs, mask, seed } = env;
-    const time = nowMs / 1000;
+    const { ctx, w, h, progress, mask } = env;
     const bounds = mask.bounds;
-    const speed = 0.35 + progress * 1.65;
+    const freeStreamSpeed = 5 + progress * 25;
+    const centerX = bounds.cx;
+    const centerY = bounds.cy;
+    const cylinderRadius = Math.max(34, bounds.height * 0.58);
     drawCalibrationGrid(env, 0.022, 72);
     ctx.save();
-    ctx.lineWidth = 0.85;
-    for (let row = 0; row < 31; row += 1) {
-      const baseY = h * 0.12 + row * (h * 0.76 / 30);
-      const phase = seeded(seed, row, "stream") * TAU;
-      ctx.strokeStyle = rgba(COLORS.cyan, 0.08 + (row % 4) * 0.015);
+    ctx.lineWidth = 0.9;
+    for (let row = 0; row < 35; row += 1) {
+      let x = -40;
+      let y = h * 0.08 + row * (h * 0.84 / 34);
+      const path = [];
+      for (let step = 0; step < 190 && x < w + 45; step += 1) {
+        path.push({ x, y });
+        const velocity = Core.cylinderVelocity(x - centerX, y - centerY, 1, cylinderRadius);
+        const magnitude = Math.max(1e-6, Math.hypot(velocity.x, velocity.y));
+        x += velocity.x / magnitude * 12;
+        y += velocity.y / magnitude * 12;
+        if (Math.hypot(x - centerX, y - centerY) < cylinderRadius * 1.002) break;
+      }
+      ctx.strokeStyle = rgba(COLORS.cyan, 0.09 + (row % 4) * 0.018);
       ctx.beginPath();
-      for (let x = -40; x < w + 50; x += 12) {
-        const approach = Core.clamp(1 - Math.abs(x - bounds.cx) / (bounds.width * 0.82));
-        const side = baseY < bounds.cy ? -1 : 1;
-        const avoid = approach * side * Math.max(0, bounds.height * 0.42 - Math.abs(baseY - bounds.cy)) * 0.24;
-        const wake = x > bounds.right
-          ? Math.sin((x - bounds.right) * 0.035 - time * speed * 4.5 + phase) * Math.exp(-(x - bounds.right) / (w * 0.6)) * (6 + progress * 18)
-          : 0;
-        const y = baseY + avoid + wake;
-        if (x === -40) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      for (let index = 0; index < path.length; index += 1) {
+        if (index === 0) ctx.moveTo(path[index].x, path[index].y);
+        else ctx.lineTo(path[index].x, path[index].y);
       }
       ctx.stroke();
-    }
-
-    for (let index = 0; index < 74; index += 1) {
-      const lane = seeded(seed, index, "lane");
-      const x = ((seeded(seed, index, "x") * w + time * speed * (80 + index % 5) * 0.9) % (w + 180)) - 90;
-      let y = h * (0.13 + lane * 0.74);
-      if (x > bounds.right) {
-        y += Math.sin((x - bounds.right) * 0.042 - time * 5 + index) * (4 + progress * 22) * Math.exp(-(x - bounds.right) / (w * 0.65));
+      if (path.length > 3) {
+        const markerIndex = Math.floor((progress * 1.7 + row * 0.137) % 1 * (path.length - 1));
+        const marker = path[markerIndex];
+        ctx.fillStyle = row % 7 === 0 ? rgba(COLORS.orange, 0.76) : rgba(COLORS.paper, 0.42);
+        ctx.fillRect(marker.x - 2.5, marker.y - 0.8, 5, 1.6);
       }
-      ctx.fillStyle = index % 9 === 0 ? rgba(COLORS.orange, 0.68) : rgba(COLORS.paper, 0.36);
-      ctx.fillRect(x, y, 4 + progress * 6, 1.25);
     }
 
-    for (let vortex = 0; vortex < 7; vortex += 1) {
-      const x = bounds.right + 38 + vortex * Math.min(108, w * 0.055);
-      const y = bounds.cy + Math.sin(vortex * 2.1 + time * 2.6) * bounds.height * 0.17;
-      const radius = 12 + progress * (7 + vortex * 1.6);
-      ctx.strokeStyle = vortex % 2 ? rgba(COLORS.orange, 0.14) : rgba(COLORS.cyan, 0.14);
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0.2, TAU * 0.86);
-      ctx.stroke();
-    }
+    ctx.strokeStyle = rgba(COLORS.paper, 0.12);
+    ctx.setLineDash([5, 8]);
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, cylinderRadius, 0, TAU);
+    ctx.stroke();
     ctx.restore();
-    return `U∞  ${(speed * 18).toFixed(1)} m/s\nRE  ${(2.4e4 + progress * 7.6e4).toExponential(2)}`;
+    const reynolds = freeStreamSpeed * 0.18 / 1.5e-5;
+    return `U∞  ${freeStreamSpeed.toFixed(1)} m/s\nPOTENTIAL FLOW · Re ${reynolds.toExponential(2)}`;
   }
 
   function lattice(mask, step) {
@@ -329,49 +418,66 @@
 
   function drawStructural(env) {
     const { ctx, fg, w, h, progress, mask } = env;
-    const meshCtx = fg || ctx;
+    const highlightCtx = fg || ctx;
     const response = Core.structuralLoad(progress);
     const bounds = mask.bounds;
     const mesh = lattice(mask, Math.max(13, Math.round(Math.min(w, h) / 52)));
     drawCalibrationGrid(env, 0.026, 66);
     ctx.save();
-    ctx.globalAlpha = 0.075;
+    ctx.globalAlpha = 0.06;
     ctx.drawImage(mask.canvas, 0, 0, w, h);
     ctx.restore();
 
     function deformed(point) {
       const yn = Core.clamp((point.y - bounds.top) / Math.max(1, bounds.height));
       const xn = (point.x - bounds.cx) / Math.max(1, bounds.width * 0.5);
-      const compression = response.compression * Math.min(72, h * 0.075) * (1 - yn);
-      const bulge = xn * response.lateral * Math.sin(Math.PI * yn) * Math.min(42, w * 0.026);
-      const ripple = Math.sin(point.y * 0.04 + point.x * 0.017) * response.load * 1.3;
-      return { x: point.x + bulge + ripple, y: point.y + compression };
+      const deformationScale = 700;
+      const poissonRatio = 0.33;
+      const contraction = response.axialStrain * deformationScale * bounds.height * (1 - yn);
+      const poissonExpansion = xn * poissonRatio * response.axialStrain * deformationScale * bounds.width * 0.5;
+      const buckling = response.bucklingAmplitudeM / 1.4 * bounds.height * 12 * Math.sin(Math.PI * yn);
+      return { x: point.x + poissonExpansion + buckling, y: point.y + contraction };
     }
 
-    meshCtx.save();
-    meshCtx.lineWidth = Math.max(0.75, Math.min(w, h) / 980);
-    for (const [a, b] of mesh.bonds) {
+    ctx.save();
+    ctx.lineWidth = Math.max(0.7, Math.min(w, h) / 1050);
+    for (let index = 0; index < mesh.bonds.length; index += 1) {
+      const [a, b] = mesh.bonds[index];
       const da = deformed(a);
       const db = deformed(b);
       const yn = Core.clamp(((a.y + b.y) * 0.5 - bounds.top) / bounds.height);
-      const strain = response.load * (0.4 + (1 - yn) * 0.6) * (0.72 + Math.abs(a.x - b.x) / (Math.abs(a.y - b.y) + 14));
-      meshCtx.strokeStyle = mixColor(COLORS.cyan, COLORS.orange, Core.clamp(strain * 0.9), 0.42 + response.load * 0.42);
-      line(meshCtx, da.x, da.y, db.x, db.y);
+      const bending = Math.abs(Math.sin(Math.PI * yn)) * Math.max(0, response.loadRatio - 1);
+      const strain = Core.clamp(response.loadRatio * 0.58 + bending * 0.72);
+      ctx.strokeStyle = mixColor(COLORS.cyanDim, COLORS.orange, Core.clamp(strain * 0.9), 0.18 + response.load * 0.22);
+      line(ctx, da.x, da.y, db.x, db.y);
+
+      if (index % 17 === 0) {
+        ctx.strokeStyle = rgba(COLORS.paper, 0.045);
+        line(ctx, a.x, a.y, b.x, b.y);
+      }
+
+      if (strain > 0.58 && index % 5 === 0) {
+        highlightCtx.save();
+        highlightCtx.strokeStyle = mixColor(COLORS.cyan, COLORS.orange, Core.clamp(strain), 0.16 + response.load * 0.24);
+        highlightCtx.lineWidth = 0.9 + Core.clamp(strain) * 0.7;
+        line(highlightCtx, da.x, da.y, db.x, db.y);
+        highlightCtx.restore();
+      }
     }
     for (let index = 0; index < mesh.points.length; index += 3) {
       const point = deformed(mesh.points[index]);
-      meshCtx.fillStyle = rgba(COLORS.ink, 0.58);
-      meshCtx.fillRect(point.x - 1.15, point.y - 1.15, 2.3, 2.3);
+      ctx.fillStyle = rgba(COLORS.ink, 0.46);
+      ctx.fillRect(point.x - 1, point.y - 1, 2, 2);
     }
-    meshCtx.restore();
-    drawSupports(meshCtx, bounds, response.load);
+    ctx.restore();
+    drawSupports(highlightCtx, bounds, response.load);
 
-    meshCtx.save();
-    meshCtx.strokeStyle = rgba(COLORS.paper, 0.2);
-    meshCtx.setLineDash([5, 8]);
-    meshCtx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
-    meshCtx.restore();
-    return `LOAD  ${(response.load * 100).toFixed(1)} %\nSHORTENING  ${(response.compression * 7.2).toFixed(2)} %`;
+    ctx.save();
+    ctx.strokeStyle = rgba(COLORS.paper, 0.16);
+    ctx.setLineDash([5, 8]);
+    ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
+    ctx.restore();
+    return `P / Pcr  ${response.loadRatio.toFixed(2)} · P ${(response.loadN / 1000).toFixed(1)} kN\nEULER COLUMN · DEFORMATION ×700`;
   }
 
   function bondWeakness(a, b, bounds, seed, index) {
@@ -390,54 +496,102 @@
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const crackCtx = fg || ctx;
     const bounds = mask.bounds;
-    const damage = Core.fractureDamage(progress);
+    const fracture = Core.fractureState(progress);
     const mesh = lattice(mask, Math.max(12, Math.round(Math.min(w, h) / 56)));
     drawCalibrationGrid(env, 0.024, 70);
 
     ctx.save();
-    ctx.globalAlpha = 0.05;
+    ctx.globalAlpha = 0.045;
     ctx.drawImage(mask.canvas, 0, 0, w, h);
     ctx.restore();
 
-    function fragmentOffset(point, weakness) {
-      const failure = Core.clamp((damage - (0.54 + weakness * 0.38)) / 0.26);
+    function crackY(x, path = 0) {
+      if (path === 1) {
+        return bounds.cy - bounds.height * 0.2
+          + Math.sin((x - bounds.cx) * 0.027 + 1.4) * bounds.height * 0.085;
+      }
+      return bounds.cy + Math.sin((x - bounds.cx) * 0.018) * bounds.height * 0.13;
+    }
+
+    function fragmentOffset(point) {
+      const failure = fracture.crackProgress;
       if (failure <= 0) return { x: point.x, y: point.y };
       const side = point.x < bounds.cx ? -1 : 1;
+      const verticalSide = point.y < crackY(point.x) ? -1 : 1;
       return {
-        x: point.x + side * failure * (6 + (point.y - bounds.top) / bounds.height * 16),
-        y: point.y + failure * failure * Math.min(120, h * 0.12)
+        x: point.x + side * failure * (4 + (point.y - bounds.top) / bounds.height * 13),
+        y: point.y + verticalSide * failure * 7 + failure * failure * Math.min(68, h * 0.068)
       };
     }
 
-    crackCtx.save();
-    crackCtx.lineWidth = Math.max(0.8, Math.min(w, h) / 980);
+    ctx.save();
+    ctx.lineWidth = Math.max(0.7, Math.min(w, h) / 1080);
     let broken = 0;
+    let damageSum = 0;
     for (let index = 0; index < mesh.bonds.length; index += 1) {
       const [a, b] = mesh.bonds[index];
       const weakness = bondWeakness(a, b, bounds, seed, index);
-      const threshold = 0.5 + weakness * 0.52;
-      const failed = damage >= threshold;
+      const midpointX = (a.x + b.x) * 0.5;
+      const midpointY = (a.y + b.y) * 0.5;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const length = Math.max(1e-6, Math.hypot(dx, dy));
+      const nx = dx / length;
+      const ny = dy / length;
+      const directionalStrain = fracture.strain * Math.max(0, nx * nx - 0.34 * ny * ny);
+      const distanceToPathM = Math.abs(midpointY - crackY(midpointX)) / bounds.width * 0.12;
+      const tipDistanceM = Math.hypot(midpointX - bounds.left, midpointY - bounds.cy) / bounds.width * 0.12;
+      const stressConcentration = 1 + Math.sqrt(fracture.initialCrackM / Math.max(0.0004, 2 * Math.PI * tipDistanceM));
+      const pathConcentration = 1 + 1.8 * Math.exp(-distanceToPathM / 0.0025);
+      const localStrain = directionalStrain * stressConcentration * pathConcentration;
+      const onset = 0.00135 * (0.82 + weakness * 0.34);
+      const failure = 0.0044 * (0.86 + weakness * 0.26);
+      const bondDamage = Core.cohesiveDamage(localStrain, onset, failure);
+      damageSum += bondDamage;
+      const failed = bondDamage >= 0.985;
       if (failed) {
         broken += 1;
-        crackCtx.strokeStyle = rgba(COLORS.ink, 0.92);
-        crackCtx.lineWidth = 2.4 + (1 - weakness) * 2.1;
-        line(crackCtx, a.x, a.y, b.x, b.y);
-        if (damage - threshold < 0.055) {
-          const mx = (a.x + b.x) * 0.5;
-          const my = (a.y + b.y) * 0.5;
-          crackCtx.strokeStyle = rgba(COLORS.orange, 0.94 * (1 - (damage - threshold) / 0.055));
-          crackCtx.lineWidth = 2.4;
-          line(crackCtx, mx - 5, my - 4, mx + 5, my + 4);
-        }
         continue;
       }
-      const da = fragmentOffset(a, weakness);
-      const db = fragmentOffset(b, weakness);
-      const proximity = Core.clamp((damage - threshold + 0.18) / 0.18);
-      crackCtx.strokeStyle = mixColor(COLORS.cyanDim, COLORS.orange, proximity, 0.26 + (1 - weakness) * 0.4);
-      crackCtx.lineWidth = 0.8 + proximity * 0.8;
-      line(crackCtx, da.x, da.y, db.x, db.y);
+      const da = fragmentOffset(a);
+      const db = fragmentOffset(b);
+      ctx.strokeStyle = mixColor(COLORS.cyanDim, COLORS.orange, bondDamage, 0.14 + bondDamage * 0.34);
+      ctx.lineWidth = 0.7 + bondDamage * 0.7;
+      line(ctx, da.x, da.y, db.x, db.y);
     }
+    ctx.restore();
+
+    function drawCrackPath(path, front, branchStart = 0) {
+      if (front <= branchStart) return;
+      const steps = 42;
+      const startX = bounds.left + bounds.width * branchStart;
+      const endX = bounds.left + bounds.width * front;
+      const branchLift = path === 1 ? -bounds.height * 0.04 : 0;
+      for (const [strokeStyle, lineWidth] of [
+        [rgba(COLORS.ink, 0.96), 4.4],
+        [rgba(COLORS.orange, 0.58), 1.05]
+      ]) {
+        crackCtx.beginPath();
+        for (let index = 0; index <= steps; index += 1) {
+          const local = index / steps;
+          const x = lerp(startX, endX, local);
+          const jitter = (seeded(seed, index + path * 97, "crack") - 0.5) * bounds.height * 0.025;
+          const y = crackY(x, path) + branchLift * local + jitter;
+          if (index === 0) crackCtx.moveTo(x, y); else crackCtx.lineTo(x, y);
+        }
+        crackCtx.strokeStyle = strokeStyle;
+        crackCtx.lineWidth = lineWidth;
+        crackCtx.stroke();
+      }
+    }
+
+    crackCtx.save();
+    crackCtx.lineCap = "round";
+    crackCtx.lineJoin = "round";
+    const primaryFront = fracture.crackProgress;
+    const branchFront = 0.34 + Core.smoothstep(0.38, 0.96, fracture.crackProgress) * 0.48;
+    drawCrackPath(0, primaryFront);
+    drawCrackPath(1, branchFront, 0.34);
     crackCtx.restore();
 
     crackCtx.save();
@@ -451,7 +605,8 @@
     crackCtx.restore();
 
     const ratio = mesh.bonds.length ? broken / mesh.bonds.length : 0;
-    return `DAMAGE  ${(damage * 100).toFixed(1)} %\nFAILED BONDS  ${(ratio * 100).toFixed(1)} %`;
+    const meanDamage = mesh.bonds.length ? damageSum / mesh.bonds.length : 0;
+    return `K / KIC  ${fracture.drivingRatio.toFixed(2)} · DAMAGE ${(meanDamage * 100).toFixed(1)} %\nCOHESIVE BONDS FAILED  ${(ratio * 100).toFixed(1)} %`;
   }
 
   function hourglassPath(ctx, cx, top, bottom, halfWidth, neckWidth) {
@@ -476,6 +631,13 @@
     const mid = (top + bottom) * 0.5;
     const halfWidth = Math.min(w * 0.31, h * 0.42);
     const neckWidth = Math.max(8, halfWidth * 0.055);
+    const physicalDurationS = 6;
+    const gravity = 9.81;
+    const fallDistanceM = 0.11;
+    const fallTimeS = Math.sqrt(2 * fallDistanceM / gravity);
+    const transitDuration = fallTimeS / physicalDurationS;
+    const angleOfRepose = 31 * Math.PI / 180;
+    const massFlowKgS = Core.beverlooMassFlow(1550, gravity, 0.011, 0.0018);
     drawCalibrationGrid(env, 0.022, 76);
 
     ctx.save();
@@ -490,8 +652,8 @@
 
     ctx.save();
     for (let index = 0; index < count; index += 1) {
-      const release = (index + 0.5) / count;
-      const transit = Core.clamp((progress - release) / 0.065);
+      const release = ((index + 0.5) / count) * 0.92;
+      const transit = Core.clamp((progress - release) / transitDuration);
       const r1 = seeded(seed, index, "grain-x");
       const r2 = seeded(seed, index, "grain-y");
       const radius = 1.35 + seeded(seed, index, "grain-r") * 1.55;
@@ -505,20 +667,20 @@
         x = cx + (r1 * 2 - 1) * localHalf;
         y += Core.clamp(progress / Math.max(release, 0.02)) * 5;
       } else if (transit < 1) {
-        const sway = Math.sin(index * 2.13) * neckWidth * 0.42;
-        x = cx + sway * (1 - transit);
-        y = mid - 8 + transit * (bottom - mid - 40);
+        const horizontalVelocity = (r1 - 0.5) * neckWidth * 0.9;
+        x = cx + horizontalVelocity * transit;
+        y = mid - 8 + transit * transit * (bottom - mid - 40);
         alpha = 0.52 + transit * 0.34;
       } else {
-        const bottomIndex = Math.max(0, index - meter.top - meter.stream);
-        const settled = Core.smoothstep(0, 0.2, progress - release - 0.065);
-        const pileFraction = Core.clamp((release + 0.02) / Math.max(progress, 0.03));
-        const layer = Math.sqrt(pileFraction);
-        const pileHeight = (bottom - mid) * 0.63 * Math.sqrt(progress);
-        y = bottom - 8 - pileHeight * (1 - layer * 0.86) * settled;
-        const localHalf = halfWidth * (0.12 + layer * 0.78) * settled;
-        x = cx + (r1 * 2 - 1) * localHalf;
-        x += Math.sin(bottomIndex * 1.37) * radius * 0.45;
+        const settled = Core.smoothstep(0, 0.12, progress - release - transitDuration);
+        const depositedFraction = meter.bottom / count;
+        const pileHeight = (bottom - mid) * 0.56 * Math.sqrt(depositedFraction);
+        const pileHalfWidth = Math.min(halfWidth * 0.9, pileHeight / Math.tan(angleOfRepose));
+        const xOffset = (r1 * 2 - 1) * pileHalfWidth;
+        const surfaceHeight = Math.max(0, pileHeight - Math.abs(xOffset) * Math.tan(angleOfRepose));
+        const packedDepth = surfaceHeight * Math.sqrt(r2);
+        x = lerp(cx, cx + xOffset, settled);
+        y = lerp(bottom - 8, bottom - 8 - packedDepth, settled);
       }
       ctx.fillStyle = index % 13 === 0 ? rgba(COLORS.orange, alpha) : rgba(COLORS.sand, alpha);
       ctx.beginPath();
@@ -526,9 +688,9 @@
       ctx.fill();
     }
 
-    if (progress > 0.01 && progress < 0.995) {
+    if (progress > 0.01 && progress < 0.975) {
       const gradient = ctx.createLinearGradient(cx, mid - 4, cx, bottom - 38);
-      gradient.addColorStop(0, rgba(COLORS.sand, 0.5));
+      gradient.addColorStop(0, rgba(COLORS.sand, 0.5 * (1 - Core.smoothstep(0.9, 0.975, progress))));
       gradient.addColorStop(1, rgba(COLORS.sand, 0));
       ctx.strokeStyle = gradient;
       ctx.lineWidth = Math.max(1, neckWidth * 0.28);
@@ -544,45 +706,70 @@
     ctx.fillText(`${Math.round((meter.top / count) * 100)}%`, cx, top + 24);
     ctx.fillText(`${Math.round((meter.bottom / count) * 100)}%`, cx, bottom - 15);
     ctx.restore();
-    return `TRANSFER  ${(progress * 100).toFixed(1)} %\nGRAINS  ${count}`;
+    return `BEVERLOO ṁ  ${(massFlowKgS * 1000).toFixed(1)} g/s\nANGLE OF REPOSE  31° · ${count} GRAINS`;
   }
 
   function drawElectrostatics(env) {
-    const { ctx, w, h, progress, nowMs, mask, seed } = env;
+    const { ctx, w, h, progress, mask } = env;
     const bounds = mask.bounds;
-    const time = nowMs / 1000;
     const charge = Core.smoothstep(0.04, 0.94, progress);
     drawCalibrationGrid(env, 0.025, 72);
     const left = { x: bounds.left + bounds.width * 0.23, y: bounds.cy };
     const right = { x: bounds.right - bounds.width * 0.23, y: bounds.cy };
+    const fieldCharges = [
+      { x: left.x, y: left.y, q: 1 },
+      { x: right.x, y: right.y, q: -1 }
+    ];
     ctx.save();
-    for (let index = 0; index < 29; index += 1) {
-      const angle = -Math.PI * 0.72 + index / 28 * Math.PI * 1.44;
-      const spread = Math.sin(index / 28 * Math.PI) * h * 0.31 * charge;
-      const sx = left.x;
-      const sy = left.y + Math.sin(angle) * bounds.height * 0.28;
-      const ex = right.x;
-      const ey = right.y - Math.sin(angle) * bounds.height * 0.28;
-      ctx.strokeStyle = index % 4 === 0 ? rgba(COLORS.orange, 0.14 + charge * 0.16) : rgba(COLORS.cyan, 0.08 + charge * 0.12);
-      ctx.lineWidth = 0.8;
+    for (let index = 0; index < 32; index += 1) {
+      const angle = index / 32 * TAU;
+      let x = left.x + Math.cos(angle) * 8;
+      let y = left.y + Math.sin(angle) * 8;
+      ctx.strokeStyle = index % 4 === 0
+        ? rgba(COLORS.orange, charge * 0.38)
+        : rgba(COLORS.cyan, charge * 0.27);
+      ctx.lineWidth = 0.95;
       ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.bezierCurveTo(w * 0.42, sy - spread, w * 0.58, ey + spread, ex, ey);
+      ctx.moveTo(x, y);
+      for (let step = 0; step < 260; step += 1) {
+        const field = Core.electricField(x, y, fieldCharges);
+        if (field.magnitude < 1e-12) break;
+        x += field.x / field.magnitude * 7;
+        y += field.y / field.magnitude * 7;
+        ctx.lineTo(x, y);
+        if (Math.hypot(x - right.x, y - right.y) < 10) break;
+        if (x < -20 || x > w + 20 || y < -20 || y > h + 20) break;
+      }
       ctx.stroke();
     }
 
     const points = mask.points(19);
-    for (let index = 0; index < points.length; index += 1) {
-      const point = points[index];
-      const polarity = point.x < bounds.cx ? 1 : -1;
-      const flicker = 0.72 + Math.sin(time * 2.3 + seeded(seed, index, "charge") * TAU) * 0.18;
-      ctx.fillStyle = polarity > 0 ? rgba(COLORS.orange, charge * flicker) : rgba(COLORS.cyan, charge * flicker);
+    const metersPerPixel = 0.24 / w;
+    const coulombConstant = 8.9875517923e9;
+    const physicalChargeC = 1e-9 * charge;
+    let maximumPotential = 0;
+    for (const point of points) {
+      const rPositive = Math.max(0.003, Math.hypot(point.x - left.x, point.y - left.y) * metersPerPixel);
+      const rNegative = Math.max(0.003, Math.hypot(point.x - right.x, point.y - right.y) * metersPerPixel);
+      const potential = coulombConstant * physicalChargeC * (1 / rPositive - 1 / rNegative);
+      maximumPotential = Math.max(maximumPotential, Math.abs(potential));
+      const normalized = Core.clamp(Math.abs(potential) / 180);
+      ctx.fillStyle = potential >= 0
+        ? rgba(COLORS.orange, charge * 0.16 + normalized * 0.72)
+        : rgba(COLORS.cyan, charge * 0.16 + normalized * 0.72);
       ctx.beginPath();
-      ctx.arc(point.x, point.y, 1.2 + charge * 1.4, 0, TAU);
+      ctx.arc(point.x, point.y, 1.1 + normalized * 1.8, 0, TAU);
+      ctx.fill();
+    }
+
+    for (const [position, color] of [[left, COLORS.orange], [right, COLORS.cyan]]) {
+      ctx.fillStyle = rgba(color, charge * 0.94);
+      ctx.beginPath();
+      ctx.arc(position.x, position.y, 5.5, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `CHARGE  ${(charge * 100).toFixed(1)} %\nPOTENTIAL  ${(charge * 12).toFixed(2)} kV`;
+    return `COULOMB DIPOLE  q ±${(physicalChargeC * 1e9).toFixed(2)} nC\n|max V|  ${maximumPotential.toFixed(1)} V`;
   }
 
   const DRAWERS = Object.freeze({

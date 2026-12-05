@@ -1,6 +1,6 @@
 # Chronophysics
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5 separates the clock, simulation-selection cadence, and physical experiment duration so a full minute can read as a complete loading, failure, diffusion, or transfer cycle.
+Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.1 separates the clock, simulation-selection cadence, and physical experiment duration so a full minute can read as a complete loading, failure, diffusion, or transfer cycle.
 
 ## v0.5 controls
 
@@ -13,7 +13,7 @@ The default is `HH:MM`, a new random experiment each minute, and a complete one-
 
 ## Simulations
 
-The nine-mode library is preserved:
+The release includes nine simulation modes:
 
 1. Thermal diffusion
 2. Wave propagation
@@ -31,7 +31,23 @@ The v0.5 mechanics modes are purposefully legible without their labels:
 - Fracture mechanics separates gradual material damage from applied tensile loading, emphasizes weak paths and a starter notch, then shows controlled bond failures and fragment motion.
 - Granular mechanics uses a metered hourglass. Grain conservation is explicit: material leaves the upper chamber, passes through the neck, and accumulates in an angle-of-repose pile over the selected interval.
 
-These are illustrative real-time models, not engineering-validated solvers.
+## Physics models and assumptions
+
+Every mode evolves from a governing physical model rather than a decorative motion rule. They are reduced-order experiments intended for real-time display, not engineering-validation or design-certification solvers.
+
+| Mode | Governing model | Explicit assumption |
+| --- | --- | --- |
+| Thermal diffusion | Normalized 2D heat kernel, `T(r,t) = exp(-r²/4αt)/(4παt)` | Homogeneous, unbounded medium with constant diffusivity |
+| Wave propagation | Two cylindrical harmonic sources with `ω = ck`, radial spreading, and attenuation | Linear, nondispersive small-amplitude surface waves |
+| Reaction–diffusion | Finite-difference Gray–Scott PDE integration | Periodic 96 × 54 domain; nondimensional parameters `F = 0.035`, `k = 0.062` |
+| Orbital mechanics | Newtonian two-body motion via Kepler's equation and `ε = -μ/2a` | Massless orbiting bodies; no mutual perturbations |
+| Aerodynamics | Numerically traced incompressible potential flow around a circular cylinder | Inviscid exterior flow; no boundary layer or separated wake |
+| Structural mechanics | Hookean axial strain plus pinned Euler-column buckling, `Pcr = π²EI/L²` | Slender aluminum column; deformation is amplified ×700 onscreen |
+| Fracture mechanics | Mode-I LEFM driving ratio `K/KIC` plus a heterogeneous cohesive spring lattice | Quasi-static tensile loading of a notched polymer specimen |
+| Granular mechanics | Beverloo discharge, ballistic free fall, and a 31° angle-of-repose pile | Dry, cohesionless, monodisperse grains |
+| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Two point charges in a uniform dielectric |
+
+The technical readout exposes parameters and units from the active model. Color and geometric displacement may be normalized or amplified for legibility, but the evolving state comes from the equations above.
 
 ## Run
 
@@ -53,7 +69,7 @@ npm run review
 npm run capture
 ```
 
-The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. MP4 captures include three accelerated full-minute experiments and an actual one-second cadence sequence.
+The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. MP4 captures use explicit virtual-time stepping, so three full-minute experiments and the one-second cadence sequence cannot drift across interval boundaries while screenshots are encoded.
 
 ## macOS display app
 
@@ -62,7 +78,7 @@ npm run build:mac
 open build/Chronophysics.app
 ```
 
-The native wrapper uses WKWebView, fills the current display, and exits with Escape. It is a stand-alone display app rather than a legacy ScreenSaverEngine plug-in, which keeps the web implementation testable and compatible with current macOS releases.
+The native wrapper uses WKWebView, fills the current display, and exits with Escape. It is a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
 ## Reproducible review URLs
 

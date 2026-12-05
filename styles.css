@@ -98,7 +98,7 @@ select { font: inherit; }
   width: min(76vw, 1280px);
   height: min(38vh, 360px);
   content: "";
-  background: radial-gradient(ellipse, rgba(5, 7, 8, 0.73) 0%, rgba(5, 7, 8, 0.3) 50%, transparent 76%);
+  background: radial-gradient(ellipse, rgba(5, 7, 8, 0.62) 0%, rgba(5, 7, 8, 0.23) 50%, transparent 76%);
 }
 
 .clock {

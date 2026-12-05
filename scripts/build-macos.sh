@@ -11,6 +11,7 @@ mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources/web/src"
 swiftc \
   "$repo_dir/macos/ChronophysicsApp.swift" \
   -o "$app_dir/Contents/MacOS/Chronophysics" \
+  -target arm64-apple-macosx13.0 \
   -framework Cocoa \
   -framework WebKit \
   -O

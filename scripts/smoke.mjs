@@ -21,7 +21,7 @@ try {
 
   for (const mode of modes) {
     await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&duration=minute&p=0.55&ui=0`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(120);
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     const state = await page.evaluate(() => ({
       clock: document.querySelector("#clock")?.textContent,
       mode: document.querySelector("#mode-name")?.textContent,
@@ -38,7 +38,7 @@ try {
   }
 
   await page.goto(`http://127.0.0.1:${port}/?cadence=second&duration=second&format=seconds&ui=0`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(1100);
+  await page.waitForFunction(() => /^\d{2}:\d{2}:\d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
   const secondsClock = await page.locator("#clock").textContent();
   if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);

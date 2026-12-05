@@ -1,6 +1,6 @@
 {
   "name": "chronophysics",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": false,
   "description": "A clock whose passage of time is expressed through physical experiments.",
   "type": "commonjs",

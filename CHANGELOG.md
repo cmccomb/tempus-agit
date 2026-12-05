@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.1
+
+- Replaced decorative field logic with reduced-order governing models across all nine modes.
+- Added equation and invariant tests for diffusion, waves, Kepler motion, potential flow, Euler buckling, cohesive fracture, Beverloo discharge, and Coulomb fields.
+- Rebalanced foreground mechanics overlays to preserve clock hierarchy.
+- Replaced the fracture mesh overlay with controlled crack paths and displaced fragments.
+- Increased restrained field contrast in thermal, reaction, orbital, and electrostatic modes.
+- Added a fully settled hourglass phase before interval reset.
+- Aligned hour and day progress to local calendar boundaries, including DST-length days.
+- Made preview capture deterministic and corrected physical telemetry labels.
+- Declared the macOS 13 deployment target in the native build.
+
 ## 0.5.0
 
 - Added optional seconds to the clock.
