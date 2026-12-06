@@ -5,7 +5,7 @@ const Core = require("../src/core.js");
 test("registers the numeral experiments and the existing physical modes once", () => {
   assert.equal(new Set(Core.MODES).size, Core.MODES.length);
   for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
-    "springchain", "optics", "pendulums", "magnetism", "foam", "solidification"]) {
+    "springchain", "optics", "pendulums", "magnetism", "foam", "solidification", "solidificationfield"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
 });

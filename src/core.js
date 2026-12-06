@@ -28,7 +28,8 @@
     "pendulums",
     "magnetism",
     "foam",
-    "solidification"
+    "solidification",
+    "solidificationfield"
   ]);
 
   const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);

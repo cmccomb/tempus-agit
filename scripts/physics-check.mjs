@@ -190,6 +190,15 @@ try {
     throw new Error("Solidification must form new fine grains in liquid behind the front and retain their boundaries");
   }
   console.log("solidification: liquid start, center-first growth, fine rim, and persistent boundaries");
+  const warmBath = await visit("solidificationfield", 0.015, "08:06");
+  const chillGrains = await visit("solidificationfield", 0.17, "08:06");
+  const frozenBath = await visit("solidificationfield", 0.98, "08:06");
+  if (warmBath.solid !== 0 || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
+    || chillGrains.counterChambers !== 0 || frozenBath.solidPercent !== 100
+    || frozenBath.boundaryEdges <= chillGrains.boundaryEdges) {
+    throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
+  }
+  console.log("external solidification: cold-wall nucleation, connected Tempus Round pockets, and full bath capture");
   for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     const cutout = await visit("voidcompression", 0.35, "06:48");

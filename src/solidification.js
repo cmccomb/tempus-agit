@@ -4,7 +4,9 @@
   const { clamp, smoothstep } = root.ChronoCore;
   const { materialGrid, generator } = root.GlyphMaterials;
   const caches = new WeakMap();
+  const bathCaches = new WeakMap();
   const simulationResolution = 112;
+  const bathResolution = 43;
   const scaleKelvinPerSecond = 3;
   const growthAcceleration = 0.81;
   const columnStart = 0.3;
@@ -82,12 +84,8 @@
     return components;
   }
 
-  // Approximate Euclidean distance to both outside walls and counters.
-  // Each cell inherits the radius of its largest covering interior disk,
-  // so thin branches and wide joins both have a local stroke core.
-  function strokeProfile(grid, components) {
-    const { ids, cells, cols, rows } = grid;
-    const distance = Float32Array.from(ids, (id) => (id < 0 ? 0 : Infinity));
+  // Two chamfer sweeps approximate Euclidean distance to the seed sites.
+  function propagateDistance(distance, cols, rows) {
     for (let y = 1; y < rows - 1; y++) {
       for (let x = 1; x < cols - 1; x++) {
         const k = y * cols + x;
@@ -110,6 +108,14 @@
         );
       }
     }
+  }
+
+  // In a numeral, normalize distance from the walls by the largest local
+  // interior disk so thin branches and wide joins both have a stroke core.
+  function strokeProfile(grid, components) {
+    const { ids, cells, cols, rows } = grid;
+    const distance = Float32Array.from(ids, (id) => (id < 0 ? 0 : Infinity));
+    propagateDistance(distance, cols, rows);
     const radius = Float32Array.from(cells, ({ row, col }) => distance[row * cols + col]);
     const coverage = new Int32Array(cells.length).fill(-1);
     const chamber = new Int32Array(cells.length);
@@ -163,20 +169,63 @@
     return { depth, direction };
   }
 
+  // Only the digit surfaces are cold. The rectangular bath boundary
+  // confines the melt and does not seed the imposed thermal profile.
+  function bathProfile(grid, coldWall, components) {
+    const { ids, cells, cols, rows, cell, left, top } = grid;
+    const distance = Float32Array.from(ids, (_, i) =>
+      coldWall(left + (i % cols) * cell, top + Math.floor(i / cols) * cell) ? 0 : Infinity
+    );
+    propagateDistance(distance, cols, rows);
+    const sites = cells.map(({ row, col }) => row * cols + col);
+    const farthest = sites.reduce((limit, k) => Math.max(limit, distance[k]), 1);
+    const depth = Float64Array.from(sites, (k) =>
+      Number.isFinite(farthest) ? clamp(distance[k] / farthest) : 1
+    );
+    const direction = Float64Array.from(sites, (k) =>
+      Math.atan2(distance[k + cols] - distance[k - cols], distance[k + 1] - distance[k - 1])
+    );
+    const counters = new Uint8Array(cells.length);
+    const limits = cells.reduce(
+      ({ north, south, west, east }, { row, col }) => ({
+        north: Math.min(north, row),
+        south: Math.max(south, row),
+        west: Math.min(west, col),
+        east: Math.max(east, col)
+      }),
+      { north: Infinity, south: -Infinity, west: Infinity, east: -Infinity }
+    );
+    let counterChambers = 0;
+    for (const component of components) {
+      const reachesBathEdge = component.some((i) => {
+        const { row, col } = cells[i];
+        return row === limits.north || row === limits.south || col === limits.west || col === limits.east;
+      });
+      if (reachesBathEdge) continue;
+      counterChambers++;
+      for (const i of component) counters[i] = 1;
+    }
+    return { depth, direction, counters, counterChambers };
+  }
+
   // A prescribed center-first cycle gives the core, middle, and rim time
   // to develop as separate populations. Position is normalized by local stroke width.
   function liquidusTime(depth) {
     return 3 + 13 * depth + 13 * smoothstep(0.18, 0.34, depth) + 15 * smoothstep(0.7, 0.86, depth);
   }
 
-  function coolingExtent(seconds) {
-    if (seconds <= liquidusTime(0)) return 0;
-    if (seconds >= liquidusTime(1)) return 1;
+  function bathLiquidusTime(depth) {
+    return 2.5 + 49 * depth + 2 * smoothstep(0.12, 0.32, depth);
+  }
+
+  function coolingExtent(seconds, profile) {
+    if (seconds <= profile(0)) return 0;
+    if (seconds >= profile(1)) return 1;
     let lower = 0,
       upper = 1;
     for (let step = 0; step < 18; step++) {
       const mid = (lower + upper) / 2;
-      if (liquidusTime(mid) <= seconds) lower = mid;
+      if (profile(mid) <= seconds) lower = mid;
       else upper = mid;
     }
     return upper;
@@ -189,14 +238,28 @@
     return liquidus + Math.sqrt(lag * lag + (2 * distance) / acceleration);
   }
 
-  function solve(grid, seed) {
+  function solve(grid, seed, coldWall = null) {
     const { cells, neighbors } = grid;
     const random = generator(seed);
     const components = connectedMaterial(grid);
-    const { depth, direction } = strokeProfile(grid, components);
-    const liquidus = Float64Array.from(depth, liquidusTime);
+    const profile = coldWall ? bathLiquidusTime : liquidusTime;
+    const geometry = coldWall ? bathProfile(grid, coldWall, components) : strokeProfile(grid, components);
+    const { depth, direction } = geometry;
+    const liquidus = Float64Array.from(depth, profile);
+    const bands = coldWall
+      ? [
+          ["rim", 0, 0.16],
+          ["columnar", 0.16, 0.62],
+          ["core", 0.62, 1]
+        ]
+      : [
+          ["core", 0, columnStart],
+          ["columnar", columnStart, rimStart],
+          ["rim", rimStart, 1]
+        ];
+    const intervals = Object.fromEntries(bands.map(([family, lo, hi]) => [family, [lo, hi]]));
     const bandOfSite = Array.from(depth, (value) =>
-      value < columnStart ? "core" : value < rimStart ? "columnar" : "rim"
+      value < bands[0][2] ? bands[0][0] : value < bands[1][2] ? bands[1][0] : bands[2][0]
     );
     const time = new Float64Array(cells.length).fill(Infinity);
     const labels = new Int32Array(cells.length).fill(-1);
@@ -234,21 +297,24 @@
       return chosen.length;
     }
 
-    const seedBands = {
-      core: [(i) => depth[i] <= 0.17, 15, 0.65, 1.65],
-      columnar: [
-        (i) => {
-          for (let edge = 0; edge < 4; edge++) {
-            if (bandOfSite[neighbors[8 * i + edge]] === "core") return true;
-          }
-          return false;
-        },
-        2.35,
-        1.5,
-        2.0
-      ],
-      rim: [() => true, 3.4, 1.8, 2.2]
-    };
+    function alongFirstBand(i) {
+      for (let edge = 0; edge < 4; edge++) {
+        if (bandOfSite[neighbors[8 * i + edge]] === bands[0][0]) return true;
+      }
+      return false;
+    }
+
+    const seedBands = coldWall
+      ? {
+          rim: [(i) => depth[i] < 0.14, 2.8, 2.4, 3.6],
+          columnar: [alongFirstBand, 4.4, 2.5, 3.3],
+          core: [() => true, 10, 5.2, 4.6]
+        }
+      : {
+          core: [(i) => depth[i] <= 0.17, 15, 0.65, 1.65],
+          columnar: [alongFirstBand, 2.35, 1.5, 2.0],
+          rim: [() => true, 3.4, 1.8, 2.2]
+        };
     for (const region of connectedMaterial(grid, bandOfSite)) {
       const family = bandOfSite[region[0]];
       const [eligible, spacing, threshold, spread] = seedBands[family];
@@ -281,15 +347,11 @@
         const mobility =
           family === "columnar" ? 0.036 + 3.2 * Math.cos(alignment) ** 8 : 1 + 0.13 * Math.cos(4 * alignment);
         const position = depth[next];
-        const mismatch =
-          family === "core"
-            ? position - columnStart
-            : family === "rim"
-              ? rimStart - position
-              : Math.max(columnStart - position, position - rimStart);
-        // A narrow overlap lets neighboring fronts impinge. Deep in the next
-        // band, oriented growth and local nucleation dominate the crossing front.
-        const bandMobility = 1 - 0.998 * smoothstep(0, 0.055, mismatch);
+        const [lo, hi] = intervals[family];
+        const mismatch = Math.max(lo - position, position - hi);
+        // A narrow overlap allows differently oriented fronts to impinge.
+        // Local nucleation and the favored morphology dominate the rest of each band.
+        const bandMobility = 1 - (coldWall ? 0.94 : 0.998) * smoothstep(0, 0.055, mismatch);
         queue.push({
           site: next,
           grain,
@@ -321,7 +383,7 @@
         });
       }
     }
-    return { grid, depth, orientations, time, liquidus, labels, parent, edges, sites };
+    return { grid, ...geometry, profile, orientations, time, liquidus, labels, parent, edges, sites };
   }
 
   function channels(hex) {
@@ -340,21 +402,39 @@
     return { cells, pixels, layer: layerCanvas.getContext("2d") };
   }
 
-  function draw({ ctx, mask, seed, progress }, colors) {
+  function meltDomain({ mask, w, h }, geo) {
+    const padX = geo.pitch * 0.51;
+    const padY = geo.pitch * 0.56;
+    const left = Math.max(w * 0.05, geo.bounds.left - padX);
+    const right = Math.min(w * 0.95, geo.bounds.right + padX);
+    const top = Math.max(h * 0.17, geo.bounds.top - padY);
+    const bottom = Math.min(h * 0.81, geo.bounds.bottom + padY);
+    const bounds = { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
+    return {
+      bounds,
+      contains: (x, y) => x >= left && x < right && y >= top && y < bottom && !mask.contains(x, y)
+    };
+  }
+
+  function draw(env, colors, bath = false) {
+    const { ctx, mask, seed, progress } = env;
     const geo = root.CoupledMotion.glyphGeometry(mask);
-    let instance = caches.get(mask);
+    const cache = bath ? bathCaches : caches;
+    let instance = cache.get(mask);
     if (instance?.seed !== seed) {
-      const grid = materialGrid(mask, geo.pitch, simulationResolution);
-      const state = solve(grid, seed);
+      const grid = bath
+        ? materialGrid(meltDomain(env, geo), geo.pitch, bathResolution)
+        : materialGrid(mask, geo.pitch, simulationResolution);
+      const state = solve(grid, seed, bath ? mask.contains : null);
       const sheen = Float32Array.from(grid.cells, ({ x, y }, i) => {
         const angle = state.orientations[state.labels[i]];
         return 0.92 + 0.08 * Math.sin((x * Math.cos(angle) + y * Math.sin(angle)) * 0.27);
       });
       instance = { seed, state, view: renderer(grid), sheen };
-      caches.set(mask, instance);
+      cache.set(mask, instance);
     }
     const { state, view, sheen } = instance;
-    const { grid, time, liquidus, orientations, labels, parent, edges, sites } = state;
+    const { grid, time, liquidus, orientations, labels, parent, edges, sites, counters } = state;
     const t = 60 * progress;
     const frameChanged = t !== view.time || view.palette !== colors.cyan;
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
@@ -379,10 +459,16 @@
       let solid = 0,
         nuclei = 0,
         rimNuclei = 0,
+        counterCells = 0,
+        counterSolid = 0,
         deepest = 0;
       for (const [i, { row, col }] of grid.cells.entries()) {
         const index = 4 * (row * grid.cols + col);
         const frozen = t >= time[i];
+        if (counters?.[i]) {
+          counterCells++;
+          if (frozen) counterSolid++;
+        }
         if (frozen) {
           solid++;
           if (parent[i] < 0) {
@@ -394,8 +480,9 @@
         const solidMix = smoothstep(0, 0.38, t - time[i]);
         const heat = smoothstep(-5, 60, scaleKelvinPerSecond * (liquidus[i] - t));
         for (let c = 0; c < 3; c++) {
-          const liquid = 0.32 * (cool[c] + heat * (hot[c] - cool[c]));
-          pixels.data[index + c] = liquid + solidMix * (grainTints[labels[i]][c] * sheen[i] - liquid);
+          const liquid = (bath ? 0.2 : 0.32) * (cool[c] + heat * (hot[c] - cool[c]));
+          pixels.data[index + c] =
+            liquid + solidMix * (grainTints[labels[i]][c] * sheen[i] * (bath ? 0.76 : 1) - liquid);
         }
         pixels.data[index + 3] = 255;
       }
@@ -431,7 +518,7 @@
       layer.lineWidth = Math.max(1.05, grid.cell * 0.55);
       layer.stroke(front);
       layer.globalAlpha = 1;
-      layer.globalCompositeOperation = "destination-in";
+      layer.globalCompositeOperation = bath ? "destination-out" : "destination-in";
       layer.drawImage(mask.canvas, 0, 0);
       layer.restore();
 
@@ -443,7 +530,10 @@
         nuclei,
         rimNuclei,
         boundaryEdges,
-        coolingFront: coolingExtent(t),
+        coolingFront: coolingExtent(t, state.profile),
+        counterChambers: state.counterChambers ?? 0,
+        counterCells,
+        counterSolid,
         deepestSolid: deepest,
         solidPercent: (100 * solid) / Math.max(1, grid.cells.length)
       };
@@ -459,10 +549,17 @@
     const v = view.values;
     return {
       values: v,
-      readout: `DIRECTIONAL SOLIDIFICATION · PRESCRIBED CORE–TO–WALL COOLING\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.rimNuclei} NUCLEATED NEAR THE WALLS`
+      readout: bath
+        ? `EXTERNAL SOLIDIFICATION · NUMERAL SURFACES CHILL THE MELT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.counterChambers} ENCLOSED MELT CHAMBERS`
+        : `DIRECTIONAL SOLIDIFICATION · PRESCRIBED CORE–TO–WALL COOLING\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.rimNuclei} NUCLEATED NEAR THE WALLS`
     };
   }
 
-  root.DirectionalSolidification = { solve, arrivalTime, draw };
+  root.DirectionalSolidification = {
+    solve,
+    arrivalTime,
+    draw,
+    drawExternal: (env, colors) => draw(env, colors, true)
+  };
   if (typeof module === "object" && module.exports) module.exports = root.DirectionalSolidification;
 })(globalThis);

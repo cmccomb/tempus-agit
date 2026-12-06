@@ -94,3 +94,43 @@ test("core-out cooling produces large core grains and a fine rim without replaci
     grid.cells.length
   );
 });
+
+test("a closed cold numeral wall chills the outer melt and its counter independently", () => {
+  const bounds = { left: 0, top: 0, width: 95, height: 64 };
+  const insideOuter = (x, y) => x >= 28 && x < 67 && y >= 16 && y < 49;
+  const insideInner = (x, y) => x >= 34 && x < 61 && y >= 22 && y < 43;
+  const closedWall = (x, y) => insideOuter(x, y) && !insideInner(x, y);
+  const openWall = (x, y) => closedWall(x, y) && !(x >= 45 && x < 50 && y < 25);
+  const bath = (wall) =>
+    materialGrid(
+      {
+        bounds,
+        contains: (x, y) => x >= 0 && x < 95 && y >= 0 && y < 64 && !wall(x, y)
+      },
+      43,
+      43
+    );
+  const grid = bath(closedWall);
+  const model = solve(grid, 872, closedWall);
+  const insideGrains = new Set(),
+    outsideGrains = new Set();
+  let counterFinished = 0,
+    outsideFinished = 0;
+  assert.equal(model.counterChambers, 1);
+  for (const [i, { x, y }] of grid.cells.entries()) {
+    assert.ok(!closedWall(x, y));
+    assert.equal(Boolean(model.counters[i]), insideInner(x, y));
+    assert.ok(model.time[i] >= model.liquidus[i] && model.time[i] < 60);
+    if (model.counters[i]) {
+      insideGrains.add(model.labels[i]);
+      counterFinished = Math.max(counterFinished, model.time[i]);
+    } else {
+      outsideGrains.add(model.labels[i]);
+      outsideFinished = Math.max(outsideFinished, model.time[i]);
+    }
+  }
+  assert.ok(insideGrains.size > 1);
+  assert.ok([...insideGrains].every((grain) => !outsideGrains.has(grain)));
+  assert.ok(counterFinished < outsideFinished);
+  assert.equal(solve(bath(openWall), 872, openWall).counterChambers, 0);
+});

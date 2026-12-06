@@ -491,7 +491,7 @@
       label = "DISCHARGED";
       measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
     }
-    if (mode === "solidification") {
+    if (mode === "solidification" || mode === "solidificationfield") {
       label = "SOLIDIFIED";
       measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
     }

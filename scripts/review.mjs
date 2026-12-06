@@ -34,6 +34,7 @@ const modeNames = {
   magnetism: "Magnetic hysteresis",
   foam: "Soap-foam coarsening",
   solidification: "Directional solidification",
+  solidificationfield: "External solidification",
   springchain: "Actuated spring–damper chain",
   seismic: "Shake-table dynamics",
   voidcompression: "Negative-space compression",
