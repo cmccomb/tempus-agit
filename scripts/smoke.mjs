@@ -1,4 +1,4 @@
-import Core from "../src/core.js";
+import Catalog from "../src/modes.js";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_SMOKE_PORT || process.env.CHRONO_SMOKE_PORT || 4175);
-const modeCatalog = Core.MODES;
+const modeCatalog = Catalog.MODES;
 const requestedModes = (process.env.TEMPUS_SMOKE_MODES || "")
   .split(",")
   .map((mode) => mode.trim())
@@ -69,7 +69,7 @@ try {
       playbackReady: document.body.dataset.playbackReady
     }));
     if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
-    if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
+    if (state.mode !== Catalog.META[mode].name) throw new Error(`Mode label failed in ${mode}: ${state.mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);

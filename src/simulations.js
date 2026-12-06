@@ -1,6 +1,6 @@
 (function (root, factory) {
-  root.ChronoSimulations = factory(root.ChronoCore);
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+  root.ChronoSimulations = factory(root.ChronoCore, root.ChronoModes);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Catalog) {
   "use strict";
 
   const TAU = Math.PI * 2;
@@ -51,36 +51,7 @@
     return key;
   }
 
-  const GEOMETRY = Object.freeze({
-    INTERNAL_DOMAIN: "internal-domain",
-    EXTERNAL_FIELD: "external-field",
-    PROXY_OBJECT: "proxy-object"
-  });
-
-  const META = Object.freeze({
-    thermal: { name: "THERMAL DIFFUSION", quantity: "TEMPERATURE", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    thermalfield: { name: "EXTERNAL THERMAL FIELD", quantity: "TEMPERATURE", geometry: GEOMETRY.EXTERNAL_FIELD },
-    wave: { name: "WAVE PROPAGATION", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    wavescattering: { name: "WAVE SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
-    reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    reactionfield: { name: "EXTERNAL REACTION FIELD", quantity: "EXCITATION", geometry: GEOMETRY.EXTERNAL_FIELD },
-    orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY", geometry: GEOMETRY.EXTERNAL_FIELD },
-    aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
-    internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
-    pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
-    magnetism: { name: "MAGNETIC HYSTERESIS", quantity: "MAGNETIZATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    springchain: { name: "ACTUATED SPRING–DAMPER CHAIN", quantity: "DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
-    seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
-    voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
-    voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
-    structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
-    fracture: { name: "FRACTURE MECHANICS", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
-    granular: { name: "GRANULAR MECHANICS", quantity: "MASS TRANSFER", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    granularflow: { name: "EXTERNAL GRANULAR FLOW", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
-    electrostatics: { name: "ELECTROSTATICS", quantity: "POTENTIAL", geometry: GEOMETRY.EXTERNAL_FIELD }
-  });
+  const { MODES, META, GEOMETRY } = Catalog;
 
   const RENDER_PROFILES = Object.freeze({
     [GEOMETRY.INTERNAL_DOMAIN]: Object.freeze({ gridAlpha: 0.024, gridSpacing: 76, transitionAxis: "horizontal", displacement: 22 }),
@@ -146,8 +117,7 @@
   }
 
   function prepareScene(env, mode, overrides = {}) {
-    const geometry = META[mode]?.geometry || GEOMETRY.INTERNAL_DOMAIN;
-    const profile = { ...RENDER_PROFILES[geometry], ...overrides };
+    const profile = { ...profileFor(mode), ...overrides };
     drawCalibrationGrid(env, profile.gridAlpha, profile.gridSpacing);
     return profile;
   }
@@ -3622,8 +3592,14 @@
     electrostatics: drawElectrostatics
   });
 
+  const missingDrawers = MODES.filter(mode => typeof DRAWERS[mode] !== "function");
+  const unlistedDrawers = Object.keys(DRAWERS).filter(mode => !Object.hasOwn(META, mode));
+  if (missingDrawers.length || unlistedDrawers.length) {
+    throw new Error(`Simulation catalog and renderers disagree. Missing: ${missingDrawers.join(", ")}. Unlisted: ${unlistedDrawers.join(", ")}.`);
+  }
+
   function draw(mode, env) {
-    const drawer = DRAWERS[mode] || DRAWERS.structural;
+    const drawer = Object.hasOwn(DRAWERS, mode) ? DRAWERS[mode] : DRAWERS.structural;
     return drawer(env);
   }
 

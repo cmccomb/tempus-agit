@@ -1,4 +1,4 @@
-import Core from "../src/core.js";
+import Catalog from "../src/modes.js";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -10,7 +10,7 @@ const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTP
 const work = path.join(repo, ".review-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_REVIEW_PORT || process.env.CHRONO_REVIEW_PORT || 4174);
-const modeCatalog = Core.MODES;
+const { MODES: modeCatalog, META } = Catalog;
 const requestedModes = (process.env.TEMPUS_REVIEW_MODES || "")
   .split(",")
   .map((mode) => mode.trim())
@@ -18,32 +18,6 @@ const requestedModes = (process.env.TEMPUS_REVIEW_MODES || "")
 const modes = requestedModes.length ? requestedModes : modeCatalog;
 const progress = [0, 0.25, 0.5, 0.75, 0.95];
 const allModesWork = path.join(work, "all-modes");
-const allModes = modes;
-const modeNames = {
-  thermal: "Thermal diffusion",
-  thermalfield: "External thermal field",
-  wave: "Wave propagation",
-  wavescattering: "Wave scattering",
-  reaction: "Reaction–diffusion",
-  reactionfield: "External reaction field",
-  orbital: "Orbital mechanics",
-  aerodynamics: "Aerodynamics",
-  internalflow: "Internal pipe flow",
-  optics: "Glass-numeral optics",
-  pendulums: "Coupled numeral pendulums",
-  magnetism: "Magnetic hysteresis",
-  foam: "Soap-foam coarsening",
-  springchain: "Actuated spring–damper chain",
-  seismic: "Shake-table dynamics",
-  voidcompression: "Negative-space compression",
-  voidfracture: "Negative-space fracture",
-  structural: "Structural mechanics",
-  fracture: "Fracture mechanics",
-  granular: "Granular mechanics",
-  granularflow: "External granular flow",
-  electrostatics: "Electrostatics"
-};
-
 await mkdir(output, { recursive: true });
 await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
@@ -66,7 +40,7 @@ try {
   }
 
   let modeIndex = 0;
-  for (const mode of allModes) {
+  for (const mode of modes) {
     const url = `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=technical&ui=0&p=0.56&start=2026-01-01T12%3A34%3A00`;
     await page.goto(url, { waitUntil: "networkidle" });
     await page.waitForTimeout(180);
@@ -81,16 +55,19 @@ try {
     focused ? `${prefix}-modes-review-v070.png` : "tempus-agit-all-modes-review-v070.png"
   );
   const cards = [];
-  for (let cardIndex = 0; cardIndex < allModes.length; cardIndex += 1) {
-    const mode = allModes[cardIndex];
+  for (let cardIndex = 0; cardIndex < modes.length; cardIndex += 1) {
+    const mode = modes[cardIndex];
     const source = await readFile(path.join(allModesWork, `${String(cardIndex).padStart(2, "0")}-${mode}.png`));
-    cards.push(`<figure><img src="data:image/png;base64,${source.toString("base64")}"><figcaption>${modeNames[mode]}</figcaption></figure>`);
+    const name = META[mode].name.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+    cards.push(`<figure><img src="data:image/png;base64,${source.toString("base64")}"><figcaption>${name}</figcaption></figure>`);
   }
-  await page.setViewportSize({ width: 2400, height: 1080 });
+  const columns = Math.min(5, modes.length);
+  const rows = Math.ceil(modes.length / columns);
+  await page.setViewportSize({ width: columns * 480, height: rows * 270 });
   await page.setContent(`<!doctype html><style>
     * { box-sizing: border-box; }
-    html, body { margin: 0; width: 2400px; height: 1080px; overflow: hidden; background: #080b0e; }
-    body { display: grid; grid-template-columns: repeat(5, 480px); grid-template-rows: repeat(4, 270px); }
+    html, body { margin: 0; background: #080b0e; }
+    body { display: grid; grid-template-columns: repeat(${columns}, 480px); grid-template-rows: repeat(${rows}, 270px); }
     figure { position: relative; width: 480px; height: 270px; margin: 0; overflow: hidden; background: #080b0e; }
     img { display: block; width: 480px; height: 270px; object-fit: cover; }
     figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 24px 16px 12px; color: #d8dde1;
