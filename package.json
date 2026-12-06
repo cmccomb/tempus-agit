@@ -9,6 +9,7 @@
     "test:browser": "node scripts/smoke.mjs",
     "test:settings": "node scripts/settings-check.mjs",
     "test:physics": "node scripts/physics-check.mjs",
+    "test:assets": "node scripts/check-web-assets.mjs",
     "serve": "python3 -m http.server 4173",
     "capture": "node scripts/capture.mjs",
     "capture:all": "node scripts/capture-all.mjs",
