@@ -47,6 +47,14 @@ try {
   }
   console.log("reaction", JSON.stringify(reaction));
 
+  const seismic = await visit("seismic", 0.5);
+  if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
+    || seismic.driveFrequencyHz < 0.9 || seismic.driveFrequencyHz > 1.05
+    || seismic.highFrequencyAmplitudeRatio >= 0.3) {
+    throw new Error(`Shake-table drive and free decay must remain coherently near 1 Hz: ${JSON.stringify(seismic)}`);
+  }
+  console.log("seismic", JSON.stringify(seismic));
+
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
   if (voidCompression?.islandCount < 3 || voidCompression.strutCount < voidCompression.islandCount * 3
     || voidCompression.islandMovement <= 0.05 || voidCompression.loadJointCount < 4) {
@@ -64,9 +72,16 @@ try {
   }
   console.log("voidfracture", JSON.stringify({ rest: voidFractureRest, loaded: voidFractureLoaded }));
 
+  const fracture = await visit("fracture", 0.9);
+  if (!fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
+    || fracture.renderFraction <= 0 || fracture.renderFraction >= 1) {
+    throw new Error(`Internal fracture snap telemetry failed: ${JSON.stringify(fracture)}`);
+  }
+  console.log("fracture", JSON.stringify(fracture));
+
   for (const clock of ["12:34", "20:58"]) {
     const granular = await visit("granular", 1, clock);
-    if (granular?.remainingCount > 4) {
+    if (granular?.remainingCount !== 0) {
       throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
     }
     console.log(`granular-${clock}`, JSON.stringify(granular));

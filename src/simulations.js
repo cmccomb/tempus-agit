@@ -2643,18 +2643,24 @@
       if (!selectedLedges.length) {
         selectedLedges.push({ points: component.points, left: component.left, right: component.right, bottom: component.bottom });
       }
-      outlets.set(component.index, selectedLedges.map((ledge) => {
-        const ledgeCenter = (ledge.left + ledge.right) * 0.5;
-        const outletPoint = ledge.points.reduce((best, point) => (
-          Math.abs(point.x - ledgeCenter) < Math.abs(best.x - ledgeCenter) ? point : best
-        ), ledge.points[0]);
-        return {
-          x: outletPoint.x,
-          bottomY: outletPoint.y + packingStep * 0.55,
-          halfWidth: grainRadius * 3.7,
-          component
-        };
-      }));
+      const componentOutlets = [];
+      for (const ledge of selectedLedges) {
+        const ledgeWidth = Math.max(0, ledge.right - ledge.left);
+        const openingCount = Math.max(1, Math.min(6, Math.ceil(ledgeWidth / (grainRadius * 8))));
+        for (let opening = 0; opening < openingCount; opening += 1) {
+          const targetX = ledge.left + (opening + 0.5) / openingCount * ledgeWidth;
+          const outletPoint = ledge.points.reduce((best, point) => (
+            Math.abs(point.x - targetX) < Math.abs(best.x - targetX) ? point : best
+          ), ledge.points[0]);
+          componentOutlets.push({
+            x: outletPoint.x,
+            bottomY: outletPoint.y + packingStep * 0.55,
+            halfWidth: grainRadius * 4.15,
+            component
+          });
+        }
+      }
+      outlets.set(component.index, componentOutlets);
     }
 
     const particles = selected.map((point, index) => {
@@ -2881,7 +2887,10 @@
         if (nearestOutlet) {
           const supported = Math.abs(particle.vy) < 1.25
             && !state.mask.contains(particle.x, particle.y + particle.radius * 1.45);
-          const maximumAcceleration = supported ? 2.4 : 1.2;
+          const lateDrainAssist = Core.smoothstep(42, 56, state.step * state.dt);
+          const maximumAcceleration = supported
+            ? 2.4 + lateDrainAssist * 4
+            : 1.2 + lateDrainAssist * 2.4;
           particle.vx += Core.clamp(
             (nearestOutlet.x - particle.x) * 0.028,
             -maximumAcceleration,
