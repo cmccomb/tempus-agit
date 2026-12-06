@@ -436,13 +436,16 @@
       layer.drawImage(foreground, 0, 0);
     }
     const source = Transitions.capture(outgoing);
-    const { pitch, centerX, bounds } = outgoing.mask;
-    const digits = nextText ? [0, 1, 3, 4]
-      .filter(index => outgoing.displayText[index] !== nextText[index])
-      .map(index => ({
-        x: centerX + (index - 2.5) * pitch, y: bounds.top - pitch * 0.24,
-        width: pitch, height: bounds.height + pitch * 0.48
-      })) : null;
+    const { pitch, slots, bounds } = outgoing.mask;
+    const digits = nextText ? slots.flatMap((slot, index) => {
+      if (slot.index === null || slot.char === nextText[index]) return [];
+      return [{
+        x: slot.left,
+        y: bounds.top - pitch * 0.24,
+        width: slot.right - slot.left,
+        height: bounds.height + pitch * 0.48
+      }];
+    }) : null;
     transitionState = {
       snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
       revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
@@ -522,10 +525,19 @@
       label = "DISCHARGED";
       measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
     }
+    if (mode === "solidification" || mode === "solidificationfield") {
+      label = "SOLIDIFIED";
+      measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
+    }
+    const waveguide = mode === "waveguide" ? Simulations.getTelemetry(mode) : null;
     const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
-    phaseLabel.textContent = foam
-      ? `BUBBLES ${foam.bubbles} / ${foam.initial}`
-      : `${label} ${Math.round(measuredPercent)}%`;
+    if (waveguide) {
+      phaseLabel.textContent = `FIRST-HIT REFLECTIONS ${waveguide.openingReflections} / ${waveguide.emitters}`;
+    } else if (foam) {
+      phaseLabel.textContent = `BUBBLES ${foam.bubbles} / ${foam.initial}`;
+    } else {
+      phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
+    }
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;

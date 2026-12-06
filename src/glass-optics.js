@@ -100,14 +100,22 @@
     return near < far ? [near, far] : null;
   }
 
-  function trace(field, originX, originY, dx, dy, screen) {
+  function surfaceNormal(field, x, y) {
+    const e = field.cell * 1.6;
+    const gx = field.sample(x + e, y) - field.sample(x - e, y);
+    const gy = field.sample(x, y + e) - field.sample(x, y - e);
+    const length = Math.hypot(gx, gy);
+    return length < 1e-7 ? null : { x: gx / length, y: gy / length };
+  }
+
+  function trace(field, originX, originY, dx, dy, screen, { maxHits = 12, interfaces = null } = {}) {
     let x = originX,
       y = originY,
       hits = 0,
       reflections = 0;
     const points = [[x, y]],
       { sample, cell } = field;
-    for (; hits < 12; hits++) {
+    for (; hits < maxHits; hits++) {
       const range = interval(x, y, dx, dy, field.box);
       let intersected = false;
       if (range) {
@@ -128,14 +136,20 @@
             x += at * dx;
             y += at * dy;
             points.push([x, y]);
-            const e = cell * 1.6;
-            const gx = sample(x + e, y) - sample(x - e, y);
-            const gy = sample(x, y + e) - sample(x, y - e);
-            const length = Math.hypot(gx, gy);
-            if (length < 1e-7) return { points, hits, reflections };
-            const nx = gx / length,
-              ny = gy / length;
-            const dir = refract(dx, dy, nx, ny, f < 0 ? index : 1 / index);
+            const normal = surfaceNormal(field, x, y);
+            if (!normal) return { points, hits, reflections };
+            const inside = f < 0;
+            const nx = normal.x,
+              ny = normal.y;
+            const dir = refract(dx, dy, nx, ny, inside ? index : 1 / index);
+            if (interfaces) {
+              interfaces.push({
+                inside,
+                reflected: dir.reflected,
+                point: points.length - 1,
+                incidence: Math.acos(Math.min(1, Math.abs(dx * nx + dy * ny)))
+              });
+            }
             dx = dir.dx;
             dy = dir.dy;
             if (dir.reflected) reflections++;
@@ -209,6 +223,6 @@
       readout: `GEOMETRIC OPTICS · SNELL REFRACTION · TOTAL INTERNAL REFLECTION\nGLASS INDEX 1.50 · INCIDENCE ${((angle * 180) / Math.PI).toFixed(1)}° FROM VERTICAL · ${reflections} INTERNAL REFLECTIONS`
     };
   }
-  root.GlassOptics = { draw, trace, refract, glassField };
+  root.GlassOptics = { draw, trace, refract, glassField, surfaceNormal, index };
   if (typeof module === "object" && module.exports) module.exports = root.GlassOptics;
 })(globalThis);

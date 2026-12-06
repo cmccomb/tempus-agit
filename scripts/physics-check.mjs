@@ -232,6 +232,35 @@ try {
   }
   console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
 
+  const warmMelt = await visit("solidification", 0.025, "12:48");
+  const earlyGrains = await visit("solidification", 0.19, "12:48");
+  const middleGrains = await visit("solidification", 0.54, "12:48");
+  const fineGrains = await visit("solidification", 0.81, "12:48");
+  const frozen = await visit("solidification", 0.94, "12:48");
+  if (warmMelt.solid !== 0 || earlyGrains.nuclei <= 0 || earlyGrains.rimNuclei !== 0 || fineGrains.rimNuclei <= middleGrains.rimNuclei
+    || fineGrains.deepestSolid > fineGrains.coolingFront || fineGrains.solidPercent <= earlyGrains.solidPercent
+    || frozen.solidPercent !== 100 || frozen.boundaryEdges < fineGrains.boundaryEdges) {
+    throw new Error("Solidification must form new fine grains in liquid behind the front and retain their boundaries");
+  }
+  console.log("solidification: liquid start, center-first growth, fine rim, and persistent boundaries");
+  const warmBath = await visit("solidificationfield", 0.015, "08:06");
+  const chillGrains = await visit("solidificationfield", 0.17, "08:06");
+  const frozenBath = await visit("solidificationfield", 0.98, "08:06");
+  if (warmBath.solid !== 0 || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
+    || chillGrains.counterChambers !== 0 || frozenBath.solidPercent !== 100
+    || frozenBath.boundaryEdges <= chillGrains.boundaryEdges) {
+    throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
+  }
+  console.log("external solidification: cold-wall nucleation, connected Tempus Round pockets, and full bath capture");
+  for (const clock of ["12:48", "08:06"]) {
+    const guidedRays = await visit("waveguide", 0.1, clock);
+    const leakingRays = await visit("waveguide", 0.55, clock);
+    if (guidedRays.emitters !== 4 || guidedRays.openingReflections !== 4 || guidedRays.guided < 2
+      || leakingRays.openingReflections !== 0 || leakingRays.escaped !== 4) {
+      throw new Error(`Internal waveguide must guide or transmit as launch angle changes at ${clock}`);
+    }
+  }
+  console.log("waveguide: internally launched rays reflect or transmit as incidence changes");
   for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     const cutout = await visit("voidcompression", 0.35, "06:48");

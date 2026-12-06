@@ -35,7 +35,10 @@
     pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     magnetism: { name: "MAGNETIC HYSTERESIS", quantity: "MAGNETIZATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "STRAY FIELD", geometry: GEOMETRY.EXTERNAL_FIELD }
+    magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "STRAY FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
+    solidification: { name: "DIRECTIONAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    solidificationfield: { name: "EXTERNAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.EXTERNAL_FIELD },
+    waveguide: { name: "NUMERAL WAVEGUIDE", quantity: "TOTAL INTERNAL REFLECTION", geometry: GEOMETRY.INTERNAL_DOMAIN }
   });
   Object.values(META).forEach(Object.freeze);
 

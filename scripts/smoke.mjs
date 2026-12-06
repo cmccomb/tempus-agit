@@ -24,10 +24,13 @@ const solverSignatures = {
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "FOUR DIGIT PIPES",
   optics: "GEOMETRIC OPTICS",
+  waveguide: "INTERNAL NUMERAL WAVEGUIDE",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magnetism: "RANDOM-FIELD ISING MAGNET",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
+  solidification: "DIRECTIONAL SOLIDIFICATION",
+  solidificationfield: "EXTERNAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",
   seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",
@@ -185,13 +188,23 @@ try {
     }
   }
 
+  await page.evaluate(() => {
+    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
+      enabledModes: ["thermal"],
+      rotationMinutes: 3
+    }));
+  });
   const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
-  await page.goto(`http://127.0.0.1:${port}/?cadence=hour&start=${start}&ui=0`);
+  await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
+  const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
   const sameMode = await page.evaluate(() => ({ ...document.body.dataset }));
-  if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01") {
-    throw new Error(`Minute tick during a held mode: ${JSON.stringify(sameMode)}`);
+  if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
+    || sameMode.selectedMode !== "thermal" || sameMode.rotationMinutes !== "3"
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells") {
+    throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
