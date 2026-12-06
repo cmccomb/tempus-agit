@@ -711,7 +711,13 @@ try {
       throw new Error(`The cold-mold front must advance from walls to cores and retain grain boundaries at ${clock}: ${JSON.stringify({ early, middle, frozen })}`);
     }
   }
-  console.log("solidification: liquid start, cold walls first, warm cores last, and persistent boundaries");
+  const midwayMold = await visit("solidification", 29 / 60, "14:48");
+  const lateMold = await visit("solidification", 0.8, "08:08");
+  if (midwayMold.solidPercent < 50 || midwayMold.solidPercent > 80
+      || lateMold.solidPercent < 75 || lateMold.solidPercent >= 98) {
+    throw new Error("The visible solidification front must continue through the latter half of the minute");
+  }
+  console.log("solidification: liquid start, cold walls first, warm cores last, and visible late progression");
   const warmBath = await visit("solidificationfield", 0.015, "08:06");
   const chillGrains = await visit("solidificationfield", 0.17, "08:06");
   const frozenBath = await visit("solidificationfield", 0.98, "08:06");

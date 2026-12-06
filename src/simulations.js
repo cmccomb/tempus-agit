@@ -4893,7 +4893,8 @@
       ctx.arc(contact.x, contact.y, 0.8 + contact.intensity * 1.25, 0, TAU);
       ctx.fill();
     }
-    drawSmoothMaskContour(ctx, contours, rgba(COLORS.paper, 0.24), skipsOutlet);
+    const outlineAlpha = 0.42;
+    drawSmoothMaskContour(ctx, contours, rgba(COLORS.paper, outlineAlpha), skipsOutlet);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.28);
     ctx.lineWidth = 0.85;
     line(ctx, state.groundLeft, state.groundY + 0.5, state.groundRight, state.groundY + 0.5);
@@ -4941,7 +4942,7 @@
       hiddenRoutingForce: false,
       floorRole: "receiver-only",
       outlineRenderOrder: "after-particles",
-      persistentOutlineAlpha: 0.20
+      persistentOutlineAlpha: outlineAlpha
     };
     return `2D HARD-DISK DEM · GLYPH-WALL GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${particleCount} GRAINS · ${everyOutlet.length} LOW-POINT GLYPH OPENINGS · DISCHARGED ${dischargedPercent.toFixed(1)} % · COLLECTED ${counts.collected}`;
   }
@@ -5102,7 +5103,8 @@
       ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
       ctx.fill();
     }
-    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, 0.4));
+    const outlineAlpha = 0.54;
+    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, outlineAlpha));
     ctx.restore();
     simulationTelemetry.granularflow = {
       particleCount: state.particles.length,
@@ -5111,7 +5113,7 @@
       contourSegmentCount: contourSegments.length,
       wallGeometry: "smooth-mask-contour",
       outlineRenderOrder: "after-particles",
-      persistentOutlineAlpha: 0.4
+      persistentOutlineAlpha: outlineAlpha
     };
     return `EXTERNAL 2D HARD-DISK DEM · NUMERAL COLLISION OBSTACLES\n${state.activeCount}/${state.particles.length} RELEASED · e 0.18 · μ 0.44 · DEPOSITED ${state.depositedCount}`;
   }

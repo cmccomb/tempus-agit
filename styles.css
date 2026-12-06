@@ -407,7 +407,15 @@ body.ui-hidden .settings-toggle:hover { opacity: 1; }
   .playback-footer { bottom: 12px; }
   .technical-readout { display: none; }
   .simulation-legend { padding: 6px 8px; font-size: 10px; }
+  .simulation-legend[data-mode="optics"] .legend-key { column-gap: 5px; }
   .fullscreen-hint { font-size: 10px; margin-top: 5px; }
+  .settings { padding: 18px 20px; }
+  .settings-heading { margin-bottom: 16px; }
+  .settings > label { gap: 5px; margin-bottom: 13px; }
+  .settings select, .settings input[type="number"] { height: 34px; }
+  .mode-selection { margin: 16px 0 18px; padding-top: 14px; }
+  .mode-selection legend { padding-bottom: 5px; }
+  .mode-option { padding: 5px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

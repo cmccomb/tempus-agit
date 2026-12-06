@@ -167,7 +167,9 @@
   // Prescribed molded cooling. All walls cross the liquidus first, and the
   // deepest material crosses last. The clock does not solve heat or latent heat.
   function liquidusTime(depth) {
-    return 3 + 38 * depth + 10 * smoothstep(0.49, 0.87, depth);
+    // Walls reach liquidus at the same onset. Spread the fall in
+    // temperature through the middle thickness before the last core freezes.
+    return 3 + 25 * depth + 24 * smoothstep(0.08, 0.70, depth);
   }
 
   function bathLiquidusTime(depth) {
