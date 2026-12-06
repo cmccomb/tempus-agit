@@ -5,6 +5,7 @@
 
   const TAU = Math.PI * 2;
   const wallLineWidth = 0.75;
+  const liveStepBudgetMs = 8;
   const COLOR_SCHEMES = Object.freeze({
     mineral: Object.freeze({
       paper: "#e7ecee",
@@ -3299,6 +3300,17 @@
     return state;
   }
 
+  function advancePlaybackSteps(state, targetStep, live, reset, step) {
+    // A late entry can show its initial scene before catch-up. After that
+    // always complete at least one step, and yield only between whole states.
+    const catchingUp = live && targetStep > state.step + 1;
+    const goal = catchingUp && reset ? state.step : targetStep;
+    const deadline = catchingUp ? performance.now() + liveStepBudgetMs : Infinity;
+    const firstStep = state.step;
+    while (state.step < goal && (state.step === firstStep || performance.now() < deadline)) step();
+    state.catchingUp = state.step < targetStep;
+  }
+
   function mechanicalState(mask, bounds, seed, w, h, progress, kind, live = false) {
     const fracture = kind === "fracture";
     const key = `${kind}:${seed}:${w}:${h}`;
@@ -3314,14 +3326,7 @@
     const totalSteps = kind === "fracture" ? 72 : 64;
     const targetStep = Math.floor(Core.clamp(progress) * totalSteps);
     const maximumEndStrain = fracture ? 0.055 : 0.042;
-    // On a late live entry paint the initial equilibrium before catching up.
-    // Yield only between complete load steps so the fixtures, mesh and cut
-    // always come from the same solved state. Scrubs resolve synchronously.
-    const liveCatchUp = fracture && live && targetStep > state.step + 1;
-    const firstStep = state.step;
-    const deadline = liveCatchUp ? performance.now() + 8 : Infinity;
-    const goal = liveCatchUp && reset ? 0 : targetStep;
-    while (state.step < goal && (state.step === firstStep || performance.now() < deadline)) {
+    advancePlaybackSteps(state, targetStep, live, reset, () => {
       state.previousEquilibriumX.set(state.x);
       state.previousEquilibriumY.set(state.y);
       state.step += 1;
@@ -3340,10 +3345,9 @@
           }
         }
       } else {
-        relaxMechanicalState(state, kind === "fracture" ? 88 : 72, kind === "fracture");
+        relaxMechanicalState(state, fracture ? 88 : 72, fracture);
       }
-    }
-    state.catchingUp = state.step < targetStep;
+    });
     state.shownProgress = state.catchingUp ? state.step / totalSteps : progress;
     state.renderFraction = state.catchingUp || targetStep >= totalSteps
       ? 1 : Core.clamp(progress * totalSteps - targetStep);
@@ -3513,7 +3517,7 @@
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const highlightCtx = fg || ctx;
     const bounds = mask.bounds;
-    const state = mechanicalState(mask, bounds, seed, w, h, progress, "structural");
+    const state = mechanicalState(mask, bounds, seed, w, h, progress, "structural", env.seek === false);
     const deformationScale = 2.4;
     const memberWidth = Math.max(0.82, Math.min(w, h) / 980) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
@@ -3562,7 +3566,7 @@
     }
     ctx.restore();
     if (state.faceLoad) drawFaceCompression(highlightCtx, state, renderX, renderY, progress);
-    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress);
+    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, state.shownProgress);
     if (mask.negativeSpace) {
       let islandMovement = 0;
       for (let index = 0; index < state.mesh.points.length; index += 1) {
@@ -3600,6 +3604,9 @@
         loadJointCount,
         supportJointCount,
         reactionPerLoadJointN: state.reactionN / Math.max(1, loadJointCount),
+        endStrain: state.endStrain,
+        catchingUp: state.catchingUp,
+        solvedThroughSeconds: state.step * 60 / 64,
         decorativeBoundingBox: false
       };
     }
@@ -4802,24 +4809,24 @@
     state.step += 1;
   }
 
-  function granularState(mask, bounds, seed, w, h, progress) {
+  function granularState(mask, bounds, seed, w, h, progress, live) {
     const key = `${seed}:${w}:${h}`;
-    if (!granularSolverCache || granularSolverCache.key !== key || progress < granularSolverCache.progress) {
-      granularSolverCache = createGranularSolver(mask, bounds, seed, w, h);
-    }
-    const targetStep = Math.floor(Core.clamp(progress) * 60 / granularSolverCache.dt);
-    while (granularSolverCache.step < targetStep) {
-      granularSolverCache.captureContacts = granularSolverCache.step === targetStep - 1;
-      stepGranularSolver(granularSolverCache);
-    }
-    granularSolverCache.captureContacts = false;
-    granularSolverCache.progress = progress;
-    return granularSolverCache;
+    const reset = !granularSolverCache || granularSolverCache.key !== key || progress < granularSolverCache.progress;
+    if (reset) granularSolverCache = createGranularSolver(mask, bounds, seed, w, h);
+    const state = granularSolverCache;
+    const targetStep = Math.floor(Core.clamp(progress) * 60 / state.dt);
+    advancePlaybackSteps(state, targetStep, live, reset, () => {
+      state.captureContacts = live || state.step === targetStep - 1;
+      stepGranularSolver(state);
+    });
+    state.captureContacts = false;
+    state.progress = progress;
+    return state;
   }
 
   function drawGranular(env) {
     const { ctx, w, h, progress, seed, mask } = env;
-    const state = granularState(mask, mask.bounds, seed, w, h, progress);
+    const state = granularState(mask, mask.bounds, seed, w, h, progress, env.seek === false);
     if (env.geometry) Object.assign(env.geometry, {
       wall: mask, edgeWidth: wallLineWidth, particles: state.particles, particleKind: "grains"
     });
@@ -4881,6 +4888,8 @@
     const particleCount = state.particles.length;
     const dischargedPercent = particleCount ? 100 * (particleCount - counts.retained) / particleCount : 0;
     simulationTelemetry.granular = {
+      catchingUp: state.catchingUp,
+      solvedThroughSeconds: state.step * state.dt,
       particleCount,
       initialMass: state.initialMass,
       counts,
@@ -5048,21 +5057,21 @@
     state.step += 1;
   }
 
-  function granularFlowState(mask, seed, w, h, progress) {
+  function granularFlowState(mask, seed, w, h, progress, live) {
     const key = `${seed}:${w}:${h}`;
-    if (!granularFlowCache || granularFlowCache.key !== key || progress < granularFlowCache.progress) {
-      granularFlowCache = createGranularFlowSolver(mask, seed, w, h);
-    }
-    const targetStep = Math.floor(Core.clamp(progress) * 60 / granularFlowCache.dt);
-    while (granularFlowCache.step < targetStep) stepGranularFlow(granularFlowCache, w);
-    granularFlowCache.progress = progress;
-    return granularFlowCache;
+    const reset = !granularFlowCache || granularFlowCache.key !== key || progress < granularFlowCache.progress;
+    if (reset) granularFlowCache = createGranularFlowSolver(mask, seed, w, h);
+    const state = granularFlowCache;
+    const targetStep = Math.floor(Core.clamp(progress) * 60 / state.dt);
+    advancePlaybackSteps(state, targetStep, live, reset, () => stepGranularFlow(state, w));
+    state.progress = progress;
+    return state;
   }
 
   function drawGranularFlow(env) {
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "granularflow");
-    const state = granularFlowState(mask, seed, w, h, progress);
+    const state = granularFlowState(mask, seed, w, h, progress, env.seek === false);
     if (env.geometry) Object.assign(env.geometry, {
       wall: state.mask, particles: state.particles, particleKind: "grains", edgeWidth: wallLineWidth
     });
@@ -5085,6 +5094,8 @@
     drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, outlineAlpha));
     ctx.restore();
     simulationTelemetry.granularflow = {
+      catchingUp: state.catchingUp,
+      solvedThroughSeconds: state.step * state.dt,
       particleCount: state.particles.length,
       activeCount: state.activeCount,
       depositedCount: state.depositedCount,

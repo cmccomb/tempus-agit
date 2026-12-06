@@ -575,6 +575,47 @@ try {
     await liveFracturePage.close();
   }
 
+  for (const mode of ["structural", "granular", "granularflow"]) {
+    const viewport = { width: 640, height: 380 };
+    const livePage = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+    try {
+      await livePage.addInitScript(() => {
+        const pending = [];
+        window.requestAnimationFrame = callback => pending.push(callback);
+        window.takePlaybackFrame = () => {
+          const now = performance.now();
+          pending.splice(0).forEach(callback => callback(now));
+        };
+      });
+      const phase = 4;
+      const liveStart = encodeURIComponent("2026-01-01T08:08:04");
+      await livePage.goto(`http://127.0.0.1:${port}/?mode=${mode}&rate=0.000001&ui=0&start=${liveStart}`);
+      const { entry, recovered } = await livePage.evaluate(async name => {
+        await document.fonts.ready;
+        window.takePlaybackFrame();
+        const entry = window.ChronoSimulations.getTelemetry(name);
+        let previous = entry.solvedThroughSeconds;
+        for (let frame = 0; frame < 240; frame++) {
+          window.takePlaybackFrame();
+          const recovered = window.ChronoSimulations.getTelemetry(name);
+          if (recovered.solvedThroughSeconds <= previous) throw new Error("Live solver did not advance a whole step");
+          if (!recovered.catchingUp) return { entry, recovered };
+          previous = recovered.solvedThroughSeconds;
+        }
+        throw new Error("Live solver did not reach its late-entry target");
+      }, mode);
+      await page.setViewportSize(viewport);
+      const direct = await visit(mode, phase / 60, "08:08");
+      if (!entry.catchingUp || entry.solvedThroughSeconds !== 0
+          || JSON.stringify(recovered) !== JSON.stringify(direct)) {
+        throw new Error(`Bounded live steps must preserve direct-seek telemetry: ${mode}`);
+      }
+    } finally {
+      await livePage.close();
+      await page.setViewportSize({ width: 1280, height: 720 });
+    }
+  }
+
   async function checkHourglass(clock) {
     const startMs = new Date(`2026-01-01T${clock}:00`).getTime();
     const start = encodeURIComponent(new Date(startMs).toISOString());
