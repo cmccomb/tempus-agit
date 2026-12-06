@@ -10,23 +10,23 @@
 
 A physical clock in which numerals become solved fields, domains, vessels, obstacles, and structures.
 
-[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/download/v0.8.0/Tempus-Agit-0.8.0-macOS-universal.zip) · [Run locally](#run) · [Review the physics](#physics-not-effects) · [Build from source](#macos-display-app)
+[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/download/v0.9.0/Tempus-Agit-0.9.0-macOS-universal.zip) · [Run locally](#run) · [Review the physics](#physics-not-effects) · [Build from source](#macos-display-app)
 
 <img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts traveling through and scattering around the four numeral obstacles in Tempus Agit">
 
 </div>
 
-### The v0.8.0 experiments, in motion
+### The v0.9.0 experiments, in motion
 
 <p align="center">
-  <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing all 17 solver-driven Tempus Agit simulation modes">
+  <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing all 26 solver-driven Tempus Agit simulation modes">
 </p>
 
 ---
 
 ## Install on macOS
 
-[Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.8.0/Tempus-Agit-0.8.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
+[Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.9.0/Tempus-Agit-0.9.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
 
 Tempus Agit fills the active display. Open Settings with Command-,; close Settings with Escape; quit with Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
@@ -40,9 +40,9 @@ Each experiment occupies one complete minute. The physics does not restart every
 
 | Geometry relationship | What the numerals become | Experiments |
 | --- | --- | --- |
-| **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, internal pipe flow, granular hourglasses |
-| **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, gravity, electrostatics |
-| **Physical proxy** | The material object, support geometry, or void pattern | compression, cohesive fracture, shake-table dynamics, negative-space compression, negative-space fracture |
+| **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, pipe flow, granular hourglasses, magnetic domains, foam, solidification, optical waveguides |
+| **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, gravity, electrostatics, magnetostatics, cold-wall solidification, glass optics |
+| **Physical proxy** | The material object, support geometry, or void pattern | compression, cohesive fracture, shake-table dynamics, spring–damper chains, coupled pendulums, negative-space mechanics |
 
 The shared renderer owns framing, numeral presence, transition timing, and geometry profiles. Individual modes supply boundary conditions and governing equations. This keeps complementary experiments visually related without pretending that different physical systems should respond identically.
 
@@ -56,10 +56,11 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
-| Ray optics | — | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
+| Ray optics | total internal reflection through numeral waveguides | refraction through solid glass digits and air-filled counters |
 | Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
-| Magnetism | A zero-temperature random-field Ising lattice reverses in avalanches during a full applied-field cycle. | — |
+| Magnetism | a zero-temperature random-field Ising lattice reverses in avalanches | a Poisson-solved stray field generated by the numeral magnetization |
 | Foam | A sealed 2-D lattice foam coarsens through gas exchange and film relaxation. Each stroke confines its own gas. | — |
+| Solidification | directional grain growth through the numeral material | chilled numeral walls solidifying an exterior melt |
 | Actuated motion | Four glyph-mass carriages coupled by five parallel spring–damper links, driven at the left and anchored at the right. A frequency sweep gives way to free decay. | — |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
 | Gravity | — | collisionless velocity-Verlet trajectories in a fixed numeral gravity field |
@@ -77,7 +78,11 @@ Every visible state is produced by a reduced governing model:
 - damped finite-difference shear-wave dynamics under prescribed base motion;
 - irreversible cohesive bond damage;
 - hard-disk discrete-element dynamics with impulse contact, restitution, gravity, and Coulomb friction;
-- successive-over-relaxation solution of the electrostatic Laplace equation with time-varying Dirichlet voltage.
+- successive-over-relaxation solution of the electrostatic Laplace equation with time-varying Dirichlet voltage;
+- zero-temperature random-field Ising hysteresis and a Poisson-solved exterior magnetic scalar potential;
+- lattice foam gas exchange and film relaxation with discrete topological rupture;
+- temperature-driven directional solidification with captured grain orientation;
+- Snell-law ray tracing, total internal reflection, and rigid-body coupled dynamics.
 
 These are honest real-time, reduced-order experiments. They are appropriate for visualization and qualitative comparison, not engineering certification or design analysis. The technical view names the active solver, reports its state, and states the primary assumptions.
 

@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let webRoot = resources.appendingPathComponent("web", isDirectory: true)
         let index = webRoot.appendingPathComponent("index.html")
         writePlaybackReceipt([
-            "version": "0.8.0",
+            "version": "0.9.0",
             "status": "loading-document",
             "source": "native-lifecycle"
         ])
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         writePlaybackReceipt([
-            "version": "0.8.0",
+            "version": "0.9.0",
             "status": "document-loaded",
             "source": "native-lifecycle"
         ])
@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.8.0",
+            "version": "0.9.0",
             "status": "navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -153,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.8.0",
+            "version": "0.9.0",
             "status": "provisional-navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -184,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if let state = result as? [String: Any], state["ready"] as? Bool == true {
                 var receipt = state
                 receipt.removeValue(forKey: "ready")
-                receipt["version"] = "0.8.0"
+                receipt["version"] = "0.9.0"
                 receipt["settingsMenuInstalled"] = self.settingsMenuInstalled
                 receipt["source"] = "native-render-probe"
                 self.writePlaybackReceipt(receipt)
@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
             guard attemptsRemaining > 1, let webView else {
                 var receipt = (result as? [String: Any]) ?? [:]
-                receipt["version"] = "0.8.0"
+                receipt["version"] = "0.9.0"
                 receipt["status"] = "render-timeout"
                 receipt["error"] = error?.localizedDescription ?? "The document did not report rendered frames."
                 receipt["source"] = "native-render-probe"
@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             receipt["source"] = "javascript-bridge"
             writePlaybackReceipt(receipt)
         } else if message.name == "diagnostics" {
-            receipt["version"] = "0.8.0"
+            receipt["version"] = "0.9.0"
             receipt["source"] = "javascript-diagnostics"
             writePlaybackReceipt(receipt)
         }

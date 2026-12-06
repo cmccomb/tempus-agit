@@ -411,7 +411,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.8.0",
+          version: "0.9.0",
           clock: machineText,
           mode: selectedMode,
           width,
