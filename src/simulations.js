@@ -333,7 +333,8 @@
   function drawIntegralCurves(ctx, seeds, sampleVector, options = {}) {
     ctx.save();
     ctx.lineWidth = options.lineWidth ?? 0.8;
-    ctx.lineCap = "round";
+    ctx.lineCap = "square";
+    ctx.lineJoin = "round";
     ctx.lineJoin = "round";
     for (let curve = 0; curve < seeds.length; curve += 1) {
       const points = options.trace
@@ -3703,36 +3704,80 @@
     enforceMechanicalConstraints(state);
   }
 
-  function fracturedFaceGeometry(face, state, renderX, renderY) {
-    const vertices = face.indices.map((index) => ({ x: renderX(index), y: renderY(index) }));
-    const centroid = vertices.reduce((sum, point) => ({
-      x: sum.x + point.x / vertices.length,
-      y: sum.y + point.y / vertices.length
-    }), { x: 0, y: 0 });
-    let crackEdgeCount = 0;
+  function eraseFailedCohesiveOpenings(ctx, state, renderX, renderY) {
     let maximumOpening = 0;
-    for (let edgeIndex = 0; edgeIndex < face.edges.length; edgeIndex += 1) {
-      const bond = face.edges[edgeIndex];
-      if (!bond || bond.damage < 0.985) continue;
-      crackEdgeCount += 1;
+    const renderedBonds = new Set();
+    const samples = [];
+    for (const bond of state.bonds) {
+      if (!state.loaded.has(bond.component) || bond.damage < 0.985) continue;
       const age = bond.failureStep == null
         ? 6 : state.step - bond.failureStep + (bond.failureStep === state.step ? state.renderFraction : 1);
-      const opening = state.gridStep * 0.27 * Core.smoothstep(0, 6, age);
-      maximumOpening = Math.max(maximumOpening, opening * 2);
-      const nextIndex = (edgeIndex + 1) % vertices.length;
-      const midpointX = (vertices[edgeIndex].x + vertices[nextIndex].x) * 0.5;
-      const midpointY = (vertices[edgeIndex].y + vertices[nextIndex].y) * 0.5;
-      const towardX = centroid.x - midpointX;
-      const towardY = centroid.y - midpointY;
-      const distance = Math.max(1e-8, Math.hypot(towardX, towardY));
-      const offsetX = towardX / distance * opening;
-      const offsetY = towardY / distance * opening;
-      vertices[edgeIndex].x += offsetX;
-      vertices[edgeIndex].y += offsetY;
-      vertices[nextIndex].x += offsetX;
-      vertices[nextIndex].y += offsetY;
+      const restDX = state.restX[bond.ib] - state.restX[bond.ia];
+      const restDY = state.restY[bond.ib] - state.restY[bond.ia];
+      const restLength = Math.max(1e-8, Math.hypot(restDX, restDY));
+      const currentDX = renderX(bond.ib) - renderX(bond.ia);
+      const currentDY = renderY(bond.ib) - renderY(bond.ia);
+      const solvedOpening = Math.max(0,
+        (currentDX - restDX) * restDX / restLength
+        + (currentDY - restDY) * restDY / restLength);
+      const opening = Math.min(state.gridStep * 1.6, Math.max(
+        state.gridStep * 0.34 * Core.smoothstep(0, 6, age), solvedOpening
+      ));
+      if (opening <= 0) continue;
+      const tangentX = -restDY / restLength;
+      const tangentY = restDX / restLength;
+      const midpointX = (renderX(bond.ia) + renderX(bond.ib)) * 0.5;
+      const midpointY = (renderY(bond.ia) + renderY(bond.ib)) * 0.5;
+      samples.push({ bond, x: midpointX, y: midpointY, opening, tangentX, tangentY });
+      renderedBonds.add(bond);
+      maximumOpening = Math.max(maximumOpening, opening);
     }
-    return { vertices, crackEdgeCount, maximumOpening };
+    const bucketWidth = state.gridStep * 0.55;
+    const buckets = new Map();
+    for (const sample of samples) {
+      const key = Math.round(sample.x / bucketWidth);
+      const bucket = buckets.get(key) || { x: 0, y: 0, opening: 0, samples: [] };
+      bucket.samples.push(sample);
+      bucket.x += sample.x;
+      bucket.y += sample.y;
+      bucket.opening = Math.max(bucket.opening, sample.opening);
+      buckets.set(key, bucket);
+    }
+    const path = [...buckets.entries()].map(([key, bucket]) => ({
+      ...bucket,
+      x: bucket.x / bucket.samples.length,
+      y: bucket.y / bucket.samples.length
+        + (seeded(state.key, key, "cohesive-surface-roughness") - 0.5) * state.gridStep * 0.16
+    })).sort((left, right) => left.x - right.x);
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.strokeStyle = "#000";
+    ctx.lineCap = "square";
+    ctx.lineJoin = "round";
+    for (let index = 0; index < path.length;) {
+      let end = index + 1;
+      while (end < path.length && path[end].x - path[end - 1].x <= state.gridStep * 1.55) end += 1;
+      if (end - index === 1) {
+        const sample = path[index].samples[0];
+        const halfLength = state.gridStep * 0.46;
+        ctx.lineWidth = sample.opening;
+        ctx.beginPath();
+        ctx.moveTo(sample.x - sample.tangentX * halfLength, sample.y - sample.tangentY * halfLength);
+        ctx.lineTo(sample.x + sample.tangentX * halfLength, sample.y + sample.tangentY * halfLength);
+        ctx.stroke();
+      } else {
+        for (let point = index + 1; point < end; point += 1) {
+          ctx.lineWidth = Math.max(path[point - 1].opening, path[point].opening);
+          ctx.beginPath();
+          ctx.moveTo(path[point - 1].x, path[point - 1].y);
+          ctx.lineTo(path[point].x, path[point].y);
+          ctx.stroke();
+        }
+      }
+      index = end;
+    }
+    ctx.restore();
+    return { maximumOpening, renderedBonds };
   }
 
   function drawFracture(env) {
@@ -3786,7 +3831,7 @@
     }
 
     ctx.save();
-    const renderedCrackBonds = new Set();
+    let renderedCrackBonds = new Set();
     let maximumRenderedCrackOpening = 0;
     if (mask.negativeSpace) {
       for (const face of state.faces) {
@@ -3795,13 +3840,9 @@
         // a short slit, while a connected failed-edge path makes a connected
         // tear. No complete cell disappears because one of its four springs
         // failed, and no decorative crack line or point is painted on top.
-        const geometry = fracturedFaceGeometry(face, state, renderX, renderY);
-        maximumRenderedCrackOpening = Math.max(maximumRenderedCrackOpening, geometry.maximumOpening);
-        face.edges.forEach((bond) => {
-          if (bond?.damage >= 0.985) renderedCrackBonds.add(bond);
-        });
-        const meanStrain = face.bonds.length
-          ? face.bonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / face.bonds.length
+        const intactBonds = face.bonds.filter((bond) => bond.damage < 0.985);
+        const meanStrain = intactBonds.length
+          ? intactBonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / intactBonds.length
           : 0;
         const stress = Core.clamp(meanStrain / 0.035);
         // Color is current tensile strain, not stored damage. Once a ligament
@@ -3809,13 +3850,16 @@
         // the only crack mark.
         ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, stress, 0.22 + stress * 0.14);
         ctx.beginPath();
-        geometry.vertices.forEach((point, faceIndex) => {
-          if (faceIndex === 0) ctx.moveTo(point.x, point.y);
-          else ctx.lineTo(point.x, point.y);
+        face.indices.forEach((index, faceIndex) => {
+          if (faceIndex === 0) ctx.moveTo(renderX(index), renderY(index));
+          else ctx.lineTo(renderX(index), renderY(index));
         });
         ctx.closePath();
         ctx.fill();
       }
+      const erased = eraseFailedCohesiveOpenings(ctx, state, renderX, renderY);
+      renderedCrackBonds = erased.renderedBonds;
+      maximumRenderedCrackOpening = erased.maximumOpening;
     }
     let damageSum = 0;
     let loadedBonds = 0;
@@ -3832,12 +3876,15 @@
       if (bond.damage >= 0.985) {
         continue;
       }
+      if (mask.negativeSpace && !bond.strut) {
+        continue;
+      }
       const strainLevel = Core.clamp(Math.max(0, bond.strain) / Math.max(0.01, bond.failure));
       const intensity = Math.max(bond.damage, strainLevel * 0.62);
       if (mask.negativeSpace) {
-        // The filled faces carry the negative-space plate. Its solver bonds
-        // remain a restrained mesh texture, never a decorative crack overlay.
-        ctx.strokeStyle = rgba(COLORS.cyanDim, 0.035 + strainLevel * 0.045);
+        // The filled faces carry the plate. Only a real island-support strut
+        // remains explicit; ordinary solver bonds never become a crack mark.
+        ctx.strokeStyle = rgba(COLORS.cyanDim, 0.12 + strainLevel * 0.12);
         ctx.lineWidth = memberWidth;
       } else {
         ctx.strokeStyle = bond.strut
@@ -3917,7 +3964,7 @@
           bond.crackPath && bond.damage < 0.985 ? Math.max(maximum, bond.strain) : maximum, 0),
         maximumRenderedCrackOpening,
         fullyErodedFaceCount: 0,
-        renderingModel: "material faces inset from failed cohesive edges",
+        renderingModel: "material removed perpendicular to each failed cohesive bond",
         reactionN: state.reactionN,
         topReactionN: state.topReactionN,
         bottomReactionN: state.bottomReactionN,

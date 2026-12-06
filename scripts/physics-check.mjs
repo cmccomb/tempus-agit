@@ -451,7 +451,7 @@ try {
     || voidFractureLoaded.materialFaceCount < 10
     || voidFractureLoaded.failedFraction <= 0
     || voidFractureLoaded.failedPerimeterBondCount <= 0
-    || voidFractureLoaded.renderedCrackBondCount !== voidFractureLoaded.failedPerimeterBondCount
+    || voidFractureLoaded.renderedCrackBondCount !== voidFractureLoaded.failedBondCount
     || voidFractureLoaded.gripConnected
     || !voidFractureLoaded.throughCrack
     || voidFractureLoaded.firstThroughCrackSeconds == null
