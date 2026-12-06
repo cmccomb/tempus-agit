@@ -1626,7 +1626,9 @@
     if (!internalFlowCache || internalFlowCache.key !== key || progress < internalFlowCache.progress) {
       const grid = buildMaskGrid(mask, w, h, columns, rows);
       const numeralCells = grid.active.slice();
-      const rawComponents = connectedGridComponents(grid.active, columns, rows);
+      const rawComponents = connectedGridComponents(grid.active, columns, rows)
+        .sort((left, right) => Math.min(...left.map((cell) => cell % columns))
+          - Math.min(...right.map((cell) => cell % columns)));
       const componentStats = rawComponents.map((cells, index) => {
         const xs = cells.map((cell) => cell % columns);
         const ys = cells.map((cell) => Math.floor(cell / columns));
@@ -1647,72 +1649,121 @@
           ry: Math.max(1.5, (bottom - top + 1) * 0.5)
         };
       });
-      const punctuation = new Uint8Array(grid.active.length);
       const pipeId = new Int16Array(grid.active.length);
       pipeId.fill(-1);
       const inlet = new Uint8Array(grid.active.length);
       const outlet = new Uint8Array(grid.active.length);
       const numeralComponents = componentStats;
-      const boundaryRun = (component, top) => {
+      const componentForCell = new Int16Array(grid.active.length);
+      componentForCell.fill(-1);
+      for (const component of numeralComponents) {
+        for (const cell of component.cells) componentForCell[cell] = component.index;
+      }
+      const chooseConnectionPair = (component) => {
+        const topCandidates = component.cells.filter((cell) => {
+          const y = Math.floor(cell / columns);
+          return y <= component.top + 2
+            && (y === 0 || componentForCell[cell - columns] !== component.index);
+        });
+        const bottomCandidates = component.cells.filter((cell) => {
+          const y = Math.floor(cell / columns);
+          return y >= component.bottom - 2
+            && (y === rows - 1 || componentForCell[cell + columns] !== component.index);
+        });
         let best = null;
-        for (let offset = 0; offset < 4; offset += 1) {
-          const row = top ? component.top + offset : component.bottom - offset;
-          const xs = component.cells
-            .filter((cell) => Math.floor(cell / columns) === row)
-            .map((cell) => cell % columns)
-            .sort((a, b) => a - b);
-          let runStart = null;
-          let previous = null;
-          const consider = (start, end) => {
-            if (start == null || end == null) return;
-            const candidate = { row, left: start, right: end, width: end - start + 1 };
-            if (!best || candidate.width > best.width) best = candidate;
-          };
-          for (const x of xs) {
-            if (runStart == null || x > previous + 1) {
-              consider(runStart, previous);
-              runStart = x;
-            }
-            previous = x;
-          }
-          consider(runStart, previous);
-        }
-        return best;
-      };
-      const pipes = numeralComponents.map((component, index) => {
-        for (const cell of component.cells) {
-          pipeId[cell] = index;
-        }
-        const topRun = boundaryRun(component, true);
-        const bottomRun = boundaryRun(component, false);
-        const extend = (run, top) => {
-          const channelWidth = Math.max(1, Math.min(6, run.width, Math.round(run.width * 0.58)));
-          const center = Math.round((run.left + run.right) * 0.5);
-          const left = Math.max(run.left, center - Math.floor((channelWidth - 1) * 0.5));
-          const right = Math.min(run.right, left + channelWidth - 1);
-          const startY = top ? 0 : run.row;
-          const endY = top ? run.row : rows - 1;
-          for (let y = startY; y <= endY; y += 1) {
-            for (let x = left; x <= right; x += 1) {
-              const cell = y * columns + x;
-              grid.active[cell] = 1;
-              pipeId[cell] = index;
+        for (const topCell of topCandidates) {
+          const distances = intrinsicDistances(
+            componentForCell,
+            component.index,
+            topCell,
+            columns,
+            rows
+          ).distance;
+          for (const bottomCell of bottomCandidates) {
+            const distance = distances[bottomCell];
+            if (distance < 0) continue;
+            if (!best || distance > best.distance
+              || (distance === best.distance
+                && (topCell < best.topCell
+                  || (topCell === best.topCell && bottomCell < best.bottomCell)))) {
+              best = { topCell, bottomCell, distance };
             }
           }
-          const edgeY = top ? 0 : rows - 1;
-          for (let x = left; x <= right; x += 1) {
-            const cell = edgeY * columns + x;
-            (top ? inlet : outlet)[cell] = 1;
-          }
-          return { left, right, joinRow: run.row };
+        }
+        return best || {
+          topCell: component.cells[0],
+          bottomCell: component.cells.at(-1),
+          distance: 0
         };
+      };
+      const connectionPairs = numeralComponents.map(chooseConnectionPair);
+      const minimumDigitTop = Math.min(...numeralComponents.map((component) => component.top));
+      const maximumDigitBottom = Math.max(...numeralComponents.map((component) => component.bottom));
+      const supplyRow = Math.max(7, minimumDigitTop - 9);
+      const returnRow = Math.min(rows - 8, maximumDigitBottom + 9);
+      const trunkCenter = Math.round(mask.bounds.cx / w * columns);
+      const trunkHalfWidth = 3;
+      const markRectangle = (left, right, top, bottom, id = -2) => {
+        for (let y = Math.max(0, top); y <= Math.min(rows - 1, bottom); y += 1) {
+          for (let x = Math.max(0, left); x <= Math.min(columns - 1, right); x += 1) {
+            const cell = y * columns + x;
+            grid.active[cell] = 1;
+            if (pipeId[cell] < 0) pipeId[cell] = id;
+          }
+        }
+      };
+      const channelForEndpoint = (cell, manifoldRow, pipeIndex, inletSide) => {
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        const halfWidth = 2;
+        markRectangle(
+          x - halfWidth,
+          x + halfWidth,
+          Math.min(y, manifoldRow),
+          Math.max(y, manifoldRow),
+          pipeIndex
+        );
+        return {
+          left: x - halfWidth,
+          right: x + halfWidth,
+          joinRow: y,
+          manifoldRow,
+          sectionRow: inletSide
+            ? Math.min(rows - 1, manifoldRow + 3)
+            : Math.max(0, manifoldRow - 3)
+        };
+      };
+      for (const [index, component] of numeralComponents.entries()) {
+        for (const cell of component.cells) pipeId[cell] = index;
+      }
+      const pipes = numeralComponents.map((component, index) => {
+        const pair = connectionPairs[index];
         return {
           index,
           component,
-          inletExtension: extend(topRun, true),
-          outletExtension: extend(bottomRun, false)
+          geodesicConnectionDistanceCells: pair.distance,
+          inletCell: pair.topCell,
+          outletCell: pair.bottomCell,
+          inletExtension: channelForEndpoint(pair.topCell, supplyRow, index, true),
+          outletExtension: channelForEndpoint(pair.bottomCell, returnRow, index, false)
         };
       });
+      const branchLeft = Math.min(
+        ...pipes.map((pipe) => pipe.inletExtension.left),
+        ...pipes.map((pipe) => pipe.outletExtension.left)
+      );
+      const branchRight = Math.max(
+        ...pipes.map((pipe) => pipe.inletExtension.right),
+        ...pipes.map((pipe) => pipe.outletExtension.right)
+      );
+      markRectangle(branchLeft, branchRight, supplyRow - 2, supplyRow + 2);
+      markRectangle(branchLeft, branchRight, returnRow - 2, returnRow + 2);
+      markRectangle(trunkCenter - trunkHalfWidth, trunkCenter + trunkHalfWidth, 0, supplyRow + 2);
+      markRectangle(trunkCenter - trunkHalfWidth, trunkCenter + trunkHalfWidth, returnRow - 2, rows - 1);
+      for (let x = trunkCenter - trunkHalfWidth; x <= trunkCenter + trunkHalfWidth; x += 1) {
+        inlet[x] = 1;
+        outlet[(rows - 1) * columns + x] = 1;
+      }
       const fluidComponents = connectedGridComponents(grid.active, columns, rows);
       const edgeConnectedPipeCount = fluidComponents.filter((cells) => {
         let touchesTop = false;
@@ -1737,10 +1788,19 @@
         populations,
         inlet,
         outlet,
-        punctuation,
+        punctuation: new Uint8Array(grid.active.length),
         numeralCells,
         pipeId,
         pipes,
+        manifold: {
+          supplyRow,
+          returnRow,
+          trunkLeft: trunkCenter - trunkHalfWidth,
+          trunkRight: trunkCenter + trunkHalfWidth,
+          branchLeft,
+          branchRight
+        },
+        networkComponentCount: fluidComponents.length,
         edgeConnectedPipeCount,
         velocityX: new Float32Array(grid.active.length),
         velocityY: new Float32Array(grid.active.length),
@@ -1891,6 +1951,37 @@
         x: ((cell % state.columns) + 0.5) * cellWidth,
         y: 0.5 * cellHeight
       }));
+    const trunkSeedCount = streamlineSeeds.length;
+    const branchInletSeeds = [];
+    for (const pipe of state.pipes) {
+      const extension = pipe.inletExtension;
+      for (let index = 0; index < 3; index += 1) {
+        branchInletSeeds.push({
+          x: lerp(
+            extension.left + 0.65,
+            extension.right + 0.35,
+            (index + 0.5) / 3
+          ) * cellWidth,
+          y: extension.sectionRow * cellHeight
+        });
+      }
+    }
+    const lowerReturnSeeds = [];
+    for (const pipe of state.pipes) {
+      const extension = pipe.outletExtension;
+      const seedCount = extension.right - extension.left >= 3 ? 2 : 1;
+      for (let index = 0; index < seedCount; index += 1) {
+        lowerReturnSeeds.push({
+          x: lerp(
+            extension.left + 0.7,
+            extension.right + 0.3,
+            (index + 0.5) / seedCount
+          ) * cellWidth,
+          y: Math.min(state.rows - 2, extension.joinRow + 1.5) * cellHeight
+        });
+      }
+    }
+    streamlineSeeds.push(...branchInletSeeds, ...lowerReturnSeeds);
     drawIntegralCurves(
       ctx,
       streamlineSeeds,
@@ -1898,11 +1989,17 @@
       {
         width: w,
         height: h,
-        stepSize: 2.8,
-        maximumSteps: 260,
-        minimumMagnitude: 0.001,
+        stepSize: 2.1,
+        maximumSteps: 520,
+        minimumMagnitude: 0.00035,
         lineWidth: 1.15,
-        strokeStyle: (index) => index % 4 === 0 ? rgba(COLORS.orange, 0.68) : rgba(COLORS.paper, 0.42)
+        strokeStyle: (index) => {
+          if (index >= trunkSeedCount && index < trunkSeedCount + branchInletSeeds.length) {
+            return rgba(COLORS.orange, 0.62);
+          }
+          if (index >= trunkSeedCount + branchInletSeeds.length) return rgba(COLORS.cyan, 0.5);
+          return index % 4 === 0 ? rgba(COLORS.orange, 0.68) : rgba(COLORS.paper, 0.42);
+        }
       }
     );
     ctx.restore();
@@ -1916,6 +2013,53 @@
       }
       return count ? speedSum / count : 0;
     };
+    const sectionFlux = (left, right, row) => {
+      let velocityFlux = 0;
+      let massFlux = 0;
+      let cellCount = 0;
+      for (let x = left; x <= right; x += 1) {
+        const cell = row * state.columns + x;
+        if (!state.active[cell]) continue;
+        velocityFlux += state.velocityY[cell];
+        massFlux += state.density[cell] * state.velocityY[cell];
+        cellCount += 1;
+      }
+      return { row, cellCount, velocityFlux, massFlux };
+    };
+    const branchInletSections = state.pipes.map((pipe) => sectionFlux(
+      pipe.inletExtension.left,
+      pipe.inletExtension.right,
+      pipe.inletExtension.sectionRow
+    ));
+    const branchOutletSections = state.pipes.map((pipe) => sectionFlux(
+      pipe.outletExtension.left,
+      pipe.outletExtension.right,
+      pipe.outletExtension.sectionRow
+    ));
+    const supplySection = sectionFlux(
+      state.manifold.trunkLeft,
+      state.manifold.trunkRight,
+      Math.max(1, state.manifold.supplyRow - 3)
+    );
+    const returnSection = sectionFlux(
+      state.manifold.trunkLeft,
+      state.manifold.trunkRight,
+      Math.min(state.rows - 2, state.manifold.returnRow + 3)
+    );
+    const branchInletMassFluxSum = branchInletSections
+      .reduce((sum, section) => sum + section.massFlux, 0);
+    const branchOutletMassFluxSum = branchOutletSections
+      .reduce((sum, section) => sum + section.massFlux, 0);
+    let returnTrunkSpeedSum = 0;
+    let returnTrunkCellCount = 0;
+    for (let y = state.manifold.returnRow + 3; y < state.rows; y += 1) {
+      for (let x = state.manifold.trunkLeft; x <= state.manifold.trunkRight; x += 1) {
+        const cell = y * state.columns + x;
+        if (!state.active[cell]) continue;
+        returnTrunkSpeedSum += Math.hypot(state.velocityX[cell], state.velocityY[cell]);
+        returnTrunkCellCount += 1;
+      }
+    }
     let punctuationCellCount = 0;
     let punctuationFluidOverlap = 0;
     for (let cell = 0; cell < state.punctuation.length; cell += 1) {
@@ -1925,14 +2069,35 @@
     simulationTelemetry.internalflow = {
       pipeCount: state.pipes.length,
       edgeConnectedPipeCount: state.edgeConnectedPipeCount,
+      networkComponentCount: state.networkComponentCount,
+      manifoldTopology: "one-supply-four-distal-digit-branches-one-return",
       inletEdgeCellCount: inletCells.length,
       outletEdgeCellCount: state.outlet.reduce((sum, value) => sum + value, 0),
       inletMeanSpeed: meanBoundarySpeed(state.inlet),
       outletMeanSpeed: meanBoundarySpeed(state.outlet),
+      returnTrunkMeanSpeed: returnTrunkCellCount
+        ? returnTrunkSpeedSum / returnTrunkCellCount : 0,
+      branchInletVisibleSeedCount: branchInletSeeds.length,
+      lowerReturnVisibleSeedCount: lowerReturnSeeds.length,
+      geodesicConnectionDistancesCells: state.pipes
+        .map((pipe) => pipe.geodesicConnectionDistanceCells),
+      portFluxBasis: "single-state density-weighted section flux rho*u_y",
+      branchInletMassFluxes: branchInletSections.map((section) => section.massFlux),
+      branchOutletMassFluxes: branchOutletSections.map((section) => section.massFlux),
+      trunkSupplyMassFlux: supplySection.massFlux,
+      trunkReturnMassFlux: returnSection.massFlux,
+      branchInletMassFluxSum,
+      branchOutletMassFluxSum,
+      upperPortResidual: supplySection.massFlux - branchInletMassFluxSum,
+      lowerPortResidual: branchOutletMassFluxSum - returnSection.massFlux,
+      overallPortResidual: supplySection.massFlux - returnSection.massFlux,
+      globalMassConservationVerified: false,
+      boundaryScheme: "halfway-bounce-back",
       punctuationCellCount,
-      punctuationFluidOverlap
+      punctuationFluidOverlap,
+      separatorRendered: false
     };
-    return `D2Q9 LATTICE–BOLTZMANN · SCREEN-EDGE INLETS → FOUR DIGIT PIPES → SCREEN-EDGE OUTLETS · SEPARATOR GAP UNMESHED\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
+    return `D2Q9 LATTICE–BOLTZMANN · SINGLE SUPPLY → FOUR DISTAL NUMERAL PATHS → SINGLE RETURN · BLANK SEPARATOR\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · ΣṁBRANCH ${branchInletMassFluxSum.toFixed(3)} · ṁTRUNK ${supplySection.massFlux.toFixed(3)} · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
   function lattice(mask, step, points = mask.points(step)) {
