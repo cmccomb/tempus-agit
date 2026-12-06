@@ -726,6 +726,21 @@ try {
     throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
   }
   console.log("external solidification: cold-wall nucleation, connected Tempus Round pockets, and full bath capture");
+  for (const width of [2240, 640]) {
+    await page.setViewportSize({ width, height: width === 2240 ? 1260 : 380 });
+    for (const progress of [0, 0.98]) {
+      await visit("solidificationfield", progress, "18:08");
+      const hasMeltAtCorners = await page.evaluate(() => {
+        const canvas = document.querySelector("#simulation");
+        const ctx = canvas.getContext("2d");
+        const ink = window.ChronoSimulations.COLORS.ink.match(/[0-9a-f]{2}/gi).map(value => parseInt(value, 16));
+        return [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]]
+          .every(([x, y]) => ctx.getImageData(x, y, 1, 1).data.some((value, i) =>
+            i < 3 && Math.abs(value - ink[i]) >= 8));
+      });
+      if (!hasMeltAtCorners) throw new Error(`Exterior melt leaves an uncovered corner at ${width}px, progress ${progress}`);
+    }
+  }
   for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     const cutout = await visit("voidcompression", 0.35, "06:48");

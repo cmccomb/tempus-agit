@@ -360,18 +360,20 @@
     return { cells, pixels, layer: layerCanvas.getContext("2d") };
   }
 
-  function meltDomain({ mask, w, h }, geo) {
-    const padX = geo.pitch * 0.51;
-    const padY = geo.pitch * 0.56;
-    const left = Math.max(w * 0.05, geo.bounds.left - padX);
-    const right = Math.min(w * 0.95, geo.bounds.right + padX);
-    const top = Math.max(h * 0.17, geo.bounds.top - padY);
-    const bottom = Math.min(h * 0.81, geo.bounds.bottom + padY);
-    const bounds = { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
-    return {
-      bounds,
-      contains: (x, y) => x >= left && x < right && y >= top && y < bottom && !mask.contains(x, y)
-    };
+  function meltGrid({ mask, w, h }, pitch) {
+    // Use square cells throughout the viewport. Center the fractional excess
+    // so the outermost cells straddle the canvas edges without any rescaling.
+    const resolution = Math.min(bathResolution, pitch / Math.sqrt(w * h / 140000));
+    const cell = Math.max(1, pitch / resolution);
+    const width = Math.ceil(w / cell) * cell;
+    const height = Math.ceil(h / cell) * cell;
+    const left = (w - width) / 2;
+    const top = (h - height) / 2;
+    return materialGrid({
+      bounds: { left: left + cell / 2, top: top + cell / 2, width, height },
+      contains: (x, y) => x > left && x < left + width && y > top && y < top + height
+        && !mask.contains(x, y)
+    }, pitch, resolution);
   }
 
   function draw(env, colors, bath = false) {
@@ -381,7 +383,7 @@
     let instance = cache.get(mask);
     if (instance?.seed !== seed) {
       const grid = bath
-        ? materialGrid(meltDomain(env, geo), geo.pitch, bathResolution)
+        ? meltGrid(env, geo.pitch)
         : materialGrid(mask, geo.pitch, simulationResolution);
       const state = solve(grid, seed, bath ? mask.contains : null);
       const sheen = Float32Array.from(grid.cells, ({ x, y }, i) => {
@@ -395,7 +397,7 @@
     const { grid, time, liquidus, orientations, labels, parent, edges, sites, counters } = state;
     const t = 60 * progress;
     const frameChanged = t !== view.time || view.palette !== colors.cyan;
-    const opacity = root.CoupledMotion.apparatusOpacity(progress);
+    const opacity = bath ? 1 : root.CoupledMotion.apparatusOpacity(progress);
     if (frameChanged) {
       const { cells, pixels, layer } = view;
       if (view.palette !== colors.cyan) {
