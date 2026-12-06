@@ -30,6 +30,7 @@ const modeNames = {
   aerodynamics: "Aerodynamics",
   internalflow: "Internal pipe flow",
   optics: "Glass-numeral optics",
+  waveguide: "Numeral waveguide",
   pendulums: "Coupled numeral pendulums",
   magnetism: "Magnetic hysteresis",
   foam: "Soap-foam coarsening",

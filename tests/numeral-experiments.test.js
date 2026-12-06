@@ -162,3 +162,55 @@ test("a free three-film junction balances equal tensions at 120 degrees", () => 
     assert.ok(Math.abs(separation - (2 * Math.PI) / 3) < 0.001);
   }
 });
+
+test("an internally launched slab ray stays guided above the critical angle and escapes below it", () => {
+  const field = {
+    cell: 0.01,
+    box: { left: -16, right: 16, top: -2, bottom: 2 },
+    sample: (_, y) => Math.abs(y) - 1
+  };
+  const screen = { left: -15, right: 15, top: -4, bottom: 4 };
+  const critical = Math.asin(1 / glass.index);
+  for (const [incidence, confined] of [
+    [critical + 0.08, true],
+    [critical - 0.08, false]
+  ]) {
+    const events = [];
+    const ray = glass.trace(field, 0, 0, Math.sin(incidence), Math.cos(incidence), screen, {
+      interfaces: events
+    });
+    assert.equal(events[0].inside, true);
+    assert.equal(events[0].reflected, confined);
+    assert.ok(Math.abs(events[0].incidence - incidence) < 1e-5);
+    if (confined) {
+      assert.ok(ray.reflections > 2);
+      assert.ok(ray.points.every(([, y]) => Math.abs(y) < 1.001));
+    } else {
+      assert.ok(ray.points.at(-1)[1] > 1);
+    }
+  }
+});
+
+test("the inner wall of a counter both reflects and transmits internally launched rays", () => {
+  const box = { left: -3, right: 3, top: -3, bottom: 3 };
+  const field = {
+    cell: 0.01,
+    box,
+    sample: (x, y) => {
+      const radius = Math.hypot(x, y);
+      return Math.max(1 - radius, radius - 2);
+    }
+  };
+  for (const offset of [0, 0.9]) {
+    const events = [];
+    const sine = offset / 1.6;
+    const ray = glass.trace(field, 1.6, 0, -Math.sqrt(1 - sine ** 2), sine, box, {
+      maxHits: 2,
+      interfaces: events
+    });
+    const contact = ray.points[events[0].point];
+    assert.ok(Math.abs(Math.hypot(...contact) - 1) < 0.001);
+    assert.equal(events[0].inside, true);
+    assert.equal(events[0].reflected, Boolean(offset));
+  }
+});

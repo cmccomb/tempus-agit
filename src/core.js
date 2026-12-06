@@ -25,6 +25,7 @@
     "electrostatics",
     "springchain",
     "optics",
+    "waveguide",
     "pendulums",
     "magnetism",
     "foam",

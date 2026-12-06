@@ -56,7 +56,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
-| Ray optics | — | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
+| Ray optics | Sources inside glass strokes steer rays from glancing to near-normal incidence. The view shows repeated reflections and transmission at the numeral walls. | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
 | Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
 | Magnetism | A zero-temperature random-field Ising lattice reverses in avalanches during a full applied-field cycle. | — |
 | Directional solidification | A prescribed temperature field cools Tempus Round strokes from their cores outward. Sparse central nuclei grow into coarse grains, aligned growth forms the intermediate columns, and many small grains nucleate near the walls. Boundaries persist after impingement. | Cold numerals seed fine chill grains in the surrounding melt and in enclosed counters. Directional grains grow away from the walls and meet in the bath. |
