@@ -2980,6 +2980,14 @@
       && y + radius >= surfaceY - (outlet.throatInset || 0);
   }
 
+  function outletContourIsOpen(outlet, x, y) {
+    const verticalTolerance = Math.max(3, outlet.throatInset || 0);
+    return outlet.points?.some((point) => (
+      Math.abs(point.x - x) <= outlet.horizontalTolerance
+      && Math.abs(point.y - y) <= verticalTolerance
+    )) || false;
+  }
+
   function matchingOutlet(outlets, x, y, radius) {
     for (let index = 0; index < outlets.length; index += 1) {
       if (outletIsOpen(outlets[index], x, y, radius)) return outlets[index];
@@ -3201,7 +3209,13 @@
     ctx.save();
     const everyOutlet = Array.from(state.outlets.values()).flat();
     const contourSegments = smoothMaskContour(mask, w, h);
-    const skipsOutlet = (x, y) => Boolean(matchingOutlet(everyOutlet, x, y, 0));
+    const skipsOutlet = (x, y) => everyOutlet.some((outlet) => outletContourIsOpen(outlet, x, y));
+    const openContourSegmentCount = contourSegments.reduce((count, segment) => (
+      count + Number(skipsOutlet(
+        (segment.x1 + segment.x2) * 0.5,
+        (segment.y1 + segment.y2) * 0.5
+      ))
+    ), 0);
     drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.sandDark, 0.4), skipsOutlet);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.32);
     ctx.lineWidth = 0.9;
@@ -3284,6 +3298,7 @@
       wallGeometry: "smooth-mask-contour",
       outlineRenderOrder: "after-particles",
       persistentOutlineAlpha: 0.2,
+      openContourSegmentCount,
       remainingByComponent,
       remainingDiagnostics
     };

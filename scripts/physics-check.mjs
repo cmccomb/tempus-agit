@@ -153,7 +153,8 @@ try {
       || granular.wallGeometry !== "smooth-mask-contour"
       || granular.outlineRenderOrder !== "after-particles"
       || granular.persistentOutlineAlpha < 0.18
-      || granular.contourSegmentCount < 500) {
+      || granular.contourSegmentCount < 500
+      || granular.openContourSegmentCount < 20) {
       throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
     }
     console.log(`granular-${clock}`, JSON.stringify(granular));
