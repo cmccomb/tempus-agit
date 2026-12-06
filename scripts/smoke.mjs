@@ -109,8 +109,11 @@ try {
   if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
   if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
-  const cadenceOptions = await page.locator("#selection-cadence option").evaluateAll((options) => options.map((option) => option.value));
-  if (cadenceOptions.includes("second")) throw new Error("Legacy second cadence remains in settings");
+  if (await page.locator("#selection-cadence").count()) {
+    throw new Error("Legacy cadence selector remains in settings");
+  }
+  const rotationControl = await page.locator("#rotation-minutes").getAttribute("min");
+  if (rotationControl !== "1") throw new Error("Rotation minutes must remain positive");
 
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
   await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 0, 59, 700).getTime());

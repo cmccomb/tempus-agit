@@ -8,6 +8,7 @@ final class TempusAgitWindow: NSWindow {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: TempusAgitWindow?
+    private var webView: WKWebView?
     private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         NSApp.setActivationPolicy(.accessory)
         NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+        installMainMenu()
 
         let configuration = WKWebViewConfiguration()
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
@@ -48,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let webView = WKWebView(frame: screen.frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
+        self.webView = webView
 
         let appWindow = TempusAgitWindow(
             contentRect: screen.frame,
@@ -67,14 +70,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let webRoot = resources.appendingPathComponent("web", isDirectory: true)
         let index = webRoot.appendingPathComponent("index.html")
         writePlaybackReceipt([
-            "version": "0.7.0",
+            "version": "0.8.0",
             "status": "loading-document",
             "source": "native-lifecycle"
         ])
         webView.loadFileURL(index, allowingReadAccessTo: webRoot)
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 || (event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "q") {
+            if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "q" {
                 NSApp.terminate(nil)
                 return nil
             }
@@ -89,9 +92,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSCursor.unhide()
     }
 
+    private func installMainMenu() {
+        let mainMenu = NSMenu(title: "Main Menu")
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Tempus Agit")
+
+        let aboutItem = NSMenuItem(
+            title: "About Tempus Agit",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        aboutItem.target = NSApp
+        appMenu.addItem(aboutItem)
+        appMenu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(
+            title: "Settings…",
+            action: #selector(openSettings(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "Quit Tempus Agit",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.target = NSApp
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openSettings(_ sender: Any?) {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        webView?.evaluateJavaScript("window.__tempusOpenSettings?.()")
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         writePlaybackReceipt([
-            "version": "0.7.0",
+            "version": "0.8.0",
             "status": "document-loaded",
             "source": "native-lifecycle"
         ])
@@ -100,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.7.0",
+            "version": "0.8.0",
             "status": "navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -109,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.7.0",
+            "version": "0.8.0",
             "status": "provisional-navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -139,14 +183,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if let state = result as? [String: Any], state["ready"] as? Bool == true {
                 var receipt = state
                 receipt.removeValue(forKey: "ready")
-                receipt["version"] = "0.7.0"
+                receipt["version"] = "0.8.0"
                 receipt["source"] = "native-render-probe"
                 self.writePlaybackReceipt(receipt)
                 return
             }
             guard attemptsRemaining > 1, let webView else {
                 var receipt = (result as? [String: Any]) ?? [:]
-                receipt["version"] = "0.7.0"
+                receipt["version"] = "0.8.0"
                 receipt["status"] = "render-timeout"
                 receipt["error"] = error?.localizedDescription ?? "The document did not report rendered frames."
                 receipt["source"] = "native-render-probe"
@@ -165,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             receipt["source"] = "javascript-bridge"
             writePlaybackReceipt(receipt)
         } else if message.name == "diagnostics" {
-            receipt["version"] = "0.7.0"
+            receipt["version"] = "0.8.0"
             receipt["source"] = "javascript-diagnostics"
             writePlaybackReceipt(receipt)
         }

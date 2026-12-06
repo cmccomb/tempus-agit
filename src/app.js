@@ -22,14 +22,17 @@
   const settingsToggle = document.getElementById("settings-toggle");
   const settingsClose = document.getElementById("settings-close");
   const clockFormatSelect = document.getElementById("clock-format");
-  const cadenceSelect = document.getElementById("selection-cadence");
-  const fixedModeSelect = document.getElementById("fixed-mode");
+  const colorSchemeSelect = document.getElementById("color-scheme");
+  const rotationMinutesInput = document.getElementById("rotation-minutes");
+  const modeOptions = document.getElementById("mode-options");
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
-  const STORAGE_KEY = "tempus-agit:v0.7:settings";
+  const STORAGE_KEY = "tempus-agit:v0.8:settings";
+  const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
   const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
   const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
+  const forcedMode = Core.MODES.includes(params.get("mode")) ? params.get("mode") : null;
 
   let settings = loadSettings();
   let width = 0;
@@ -46,6 +49,7 @@
   let playbackReported = false;
   let manualNowMs = null;
   let selectionBucket = null;
+  let selectionContract = "";
   let selectedMode = "";
   let lastScene = null;
   let transitionState = null;
@@ -64,8 +68,13 @@
     manualNowMs = Number.isFinite(Number(nextNowMs)) ? Number(nextNowMs) : null;
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   });
+  window.__tempusOpenSettings = () => {
+    setSettingsOpen(true);
+    return true;
+  };
 
   applyQueryOverrides();
+  applyColorScheme();
   buildModeOptions();
   syncControls();
   resize();
@@ -78,10 +87,13 @@
 
   function loadSettings() {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "{}";
+      const stored = localStorage.getItem(STORAGE_KEY)
+        || localStorage.getItem(PREVIOUS_STORAGE_KEY)
+        || localStorage.getItem(LEGACY_STORAGE_KEY)
+        || "{}";
       return Core.sanitizeSettings(JSON.parse(stored));
     } catch (_) {
-      return { ...Core.DEFAULTS };
+      return Core.sanitizeSettings(Core.DEFAULTS);
     }
   }
 
@@ -92,32 +104,45 @@
   function applyQueryOverrides() {
     const query = {};
     if (params.has("format")) query.clockFormat = params.get("format") === "seconds" ? "hhmmss" : params.get("format");
-    if (params.has("cadence")) query.selectionCadence = params.get("cadence");
-    if (params.has("mode")) {
-      query.fixedMode = params.get("mode");
-      query.selectionCadence = "fixed";
-    }
+    if (params.get("cadence") === "minute") query.rotationMinutes = 1;
+    if (params.get("cadence") === "hour") query.rotationMinutes = 60;
+    if (params.get("cadence") === "day") query.rotationMinutes = 1440;
     if (params.has("view")) query.view = params.get("view");
     settings = Core.sanitizeSettings({ ...settings, ...query });
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
   }
 
   function buildModeOptions() {
-    fixedModeSelect.innerHTML = "";
+    modeOptions.innerHTML = "";
     for (const mode of Core.MODES) {
-      const option = document.createElement("option");
-      option.value = mode;
-      option.textContent = modeLabels[mode].replace("–", "-");
-      fixedModeSelect.append(option);
+      const label = document.createElement("label");
+      label.className = "mode-option";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.name = "enabled-mode";
+      input.value = mode;
+      const text = document.createElement("span");
+      text.textContent = modeLabels[mode].replace("–", "-");
+      label.append(input, text);
+      modeOptions.append(label);
     }
   }
 
   function syncControls() {
     clockFormatSelect.value = settings.clockFormat;
-    cadenceSelect.value = settings.selectionCadence;
-    fixedModeSelect.value = settings.fixedMode;
+    colorSchemeSelect.value = settings.colorScheme;
+    rotationMinutesInput.value = String(settings.rotationMinutes);
     viewSelect.value = settings.view;
-    fixedModeSelect.disabled = settings.selectionCadence !== "fixed";
+    const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
+    for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
+    const onlyMode = settings.enabledModes.length === 1 ? settings.enabledModes[0] : null;
+    for (const input of inputs) input.disabled = input.value === onlyMode;
+  }
+
+  function applyColorScheme() {
+    const applied = Simulations.setColorScheme(settings.colorScheme);
+    document.documentElement.dataset.colorScheme = applied;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", Simulations.COLORS.ink);
   }
 
   function installEvents() {
@@ -125,8 +150,9 @@
     settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPanel.hidden));
     settingsClose.addEventListener("click", () => setSettingsOpen(false));
     clockFormatSelect.addEventListener("change", updateFromControls);
-    cadenceSelect.addEventListener("change", updateFromControls);
-    fixedModeSelect.addEventListener("change", updateFromControls);
+    colorSchemeSelect.addEventListener("change", updateFromControls);
+    rotationMinutesInput.addEventListener("change", updateFromControls);
+    modeOptions.addEventListener("change", updateFromControls);
     viewSelect.addEventListener("change", updateFromControls);
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
@@ -138,6 +164,11 @@
   }
 
   function onKeyDown(event) {
+    if (event.metaKey && event.key === ",") {
+      event.preventDefault();
+      setSettingsOpen(true);
+      return;
+    }
     if (event.key.toLowerCase() === "s") {
       setSettingsOpen(settingsPanel.hidden);
       return;
@@ -151,20 +182,12 @@
       else document.exitFullscreen?.();
       return;
     }
-    if (event.code === "Space" && settings.selectionCadence === "fixed" && settingsPanel.hidden) {
-      event.preventDefault();
-      const index = (Core.MODES.indexOf(settings.fixedMode) + 1) % Core.MODES.length;
-      settings.fixedMode = Core.MODES[index];
-      saveSettings();
-      syncControls();
-      lastMode = "";
-      selectionBucket = null;
-    }
   }
 
   function setSettingsOpen(open) {
     settingsPanel.hidden = !open;
     settingsToggle.setAttribute("aria-expanded", String(open));
+    document.body.dataset.settingsOpen = String(open);
     if (open) {
       document.body.classList.remove("ui-hidden");
       window.clearTimeout(uiTimer);
@@ -182,17 +205,23 @@
   }
 
   function updateFromControls() {
+    const enabledModes = [...modeOptions.querySelectorAll('input[name="enabled-mode"]:checked')]
+      .map(input => input.value);
     settings = Core.sanitizeSettings({
       clockFormat: clockFormatSelect.value,
-      selectionCadence: cadenceSelect.value,
-      fixedMode: fixedModeSelect.value,
-      view: viewSelect.value
+      view: viewSelect.value,
+      colorScheme: colorSchemeSelect.value,
+      enabledModes,
+      rotationMinutes: rotationMinutesInput.value
     });
     saveSettings();
+    applyColorScheme();
     syncControls();
     lastMode = "";
     currentMaskKey = "";
     selectionBucket = null;
+    selectionContract = "";
+    endTransition();
   }
 
   function resize() {
@@ -227,26 +256,30 @@
     const date = new Date(nowMs);
     const text = Core.formatClock(date, settings.clockFormat);
     const physicalText = Core.formatClock(date, "hhmm");
-    const nextBucket = settings.selectionCadence === "fixed"
-      ? "fixed"
-      : Core.bucketFor(nowMs, settings.selectionCadence);
-    if (nextBucket !== selectionBucket) {
-      const candidate = Core.pickMode(nowMs, settings.selectionCadence, settings.fixedMode);
-      selectedMode = candidate === selectedMode && settings.selectionCadence !== "fixed"
-        ? Core.MODES[(Core.MODES.indexOf(candidate) + 1) % Core.MODES.length]
-        : candidate;
+    const nextContract = forcedMode
+      ? `forced:${forcedMode}`
+      : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
+    const nextBucket = forcedMode
+      ? nextContract
+      : Core.rotationBucketFor(nowMs, settings.rotationMinutes);
+    if (nextBucket !== selectionBucket || nextContract !== selectionContract) {
+      selectedMode = forcedMode
+        || Core.pickEnabledMode(nowMs, settings.rotationMinutes, settings.enabledModes);
       selectionBucket = nextBucket;
+      selectionContract = nextContract;
     }
     const mode = selectedMode;
     const experiment = Core.experimentState(nowMs, progressOverride);
     // Selection owns the boundary. A clock tick alone never starts a mode morph.
     const switched = lastScene && lastScene.mode !== mode;
-    const sameControls = lastScene && lastScene.cadence === settings.selectionCadence;
-    const boundaryMs = Math.floor(nowMs / 60_000) * 60_000;
+    const sameControls = lastScene && lastScene.selectionContract === selectionContract;
+    const boundaryMs = forcedMode
+      ? Math.floor(nowMs / 60_000) * 60_000
+      : Core.rotationBoundaryMs(nowMs, settings.rotationMinutes);
     if (entranceMinute !== boundaryMs || switched || !sameControls) entranceMinute = null;
     if (switched || (transitionState && nowMs < transitionState.startMs)) {
       endTransition();
-      if (switched && sameControls && settings.selectionCadence !== "fixed"
+      if (switched && sameControls && !forcedMode
         && lastScene.nowMs < boundaryMs && nowMs - lastScene.nowMs < 3000) {
         beginTransition(boundaryMs, lastScene, mode);
         entranceMinute = boundaryMs;
@@ -268,10 +301,10 @@
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
     fg.clearRect(0, 0, width, height);
 
-    const bucket = settings.selectionCadence === "fixed"
-      ? Core.bucketFor(nowMs, experiment.cadence)
-      : Core.bucketFor(nowMs, settings.selectionCadence);
-    const seed = Core.hashString(`${mode}:${bucket}:${physicalText}`);
+    // Solvers always receive a new seed and a complete progression each real
+    // minute. Rotation dwell changes only which mode owns those experiments.
+    const experimentBucket = Core.bucketFor(nowMs, "minute");
+    const seed = Core.hashString(`${mode}:${experimentBucket}:${physicalText}`);
     // Give the first visible solver frame its zero-load state. Spread its
     // remaining steps evenly over this minute, without a burst of catch-up
     // steps during the reveal. Wall-clock selection and later minutes keep
@@ -296,7 +329,8 @@
       mask,
       seed,
       mode,
-      cadence: settings.selectionCadence,
+      cadence: "minute",
+      selectionContract,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
@@ -317,13 +351,18 @@
     telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
+    document.body.dataset.selectedMode = mode;
+    document.body.dataset.selectionBucket = String(selectionBucket);
+    document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
+    document.body.dataset.enabledModes = settings.enabledModes.join(",");
+    document.body.dataset.colorScheme = settings.colorScheme;
     renderedFrames += 1;
     if (!playbackReported && renderedFrames >= 6) {
       document.body.dataset.playbackReady = "true";
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.7.0",
+          version: "0.8.0",
           clock: text,
           mode,
           width,

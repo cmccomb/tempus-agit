@@ -104,22 +104,30 @@ test("Coulomb field respects symmetry for equal charges", () => {
   assert.ok(Math.abs(field.y) < 1e-12);
 });
 
-test("settings validation preserves valid independent choices", () => {
+test("settings validation preserves the new independent choices", () => {
   assert.deepEqual(Core.sanitizeSettings({
     clockFormat: "hhmmss",
-    selectionCadence: "day",
-    fixedMode: "granular",
-    view: "technical"
+    view: "technical",
+    colorScheme: "oxide",
+    enabledModes: ["thermal", "granular", "not-a-mode"],
+    rotationMinutes: 7
   }), {
     clockFormat: "hhmmss",
-    selectionCadence: "day",
-    fixedMode: "granular",
-    view: "technical"
+    view: "technical",
+    colorScheme: "oxide",
+    enabledModes: ["thermal", "granular"],
+    rotationMinutes: 7
   });
 });
 
-test("settings validation removes legacy second cadence", () => {
-  assert.equal(Core.sanitizeSettings({ selectionCadence: "second" }).selectionCadence, "minute");
+test("legacy selection settings migrate without reintroducing second switching", () => {
+  const fixed = Core.sanitizeSettings({ selectionCadence: "fixed", fixedMode: "granular" });
+  assert.deepEqual(fixed.enabledModes, ["granular"]);
+  assert.equal(fixed.rotationMinutes, 1);
+  assert.equal("selectionCadence" in fixed, false);
+  assert.equal("fixedMode" in fixed, false);
+  assert.equal(Core.sanitizeSettings({ selectionCadence: "hour" }).rotationMinutes, 60);
+  assert.equal(Core.sanitizeSettings({ selectionCadence: "day" }).rotationMinutes, 1440);
 });
 
 test("settings validation safely repairs unknown values", () => {
@@ -127,6 +135,36 @@ test("settings validation safely repairs unknown values", () => {
     clockFormat: "bogus",
     selectionCadence: "weekly",
     fixedMode: "telepathy",
-    view: "noisy"
+    view: "noisy",
+    colorScheme: "infrared",
+    enabledModes: [],
+    rotationMinutes: -3
   }), Core.DEFAULTS);
+});
+
+test("rotation uses positive whole minutes and real interval boundaries", () => {
+  assert.equal(Core.sanitizeRotationMinutes(1.6), 2);
+  assert.equal(Core.sanitizeRotationMinutes(0), 1);
+  assert.equal(Core.sanitizeRotationMinutes(9000), 1440);
+  const boundary = Date.parse("2026-01-01T12:00:00Z");
+  assert.equal(Core.rotationBucketFor(boundary + 119_999, 2), Core.rotationBucketFor(boundary, 2));
+  assert.notEqual(Core.rotationBucketFor(boundary + 120_000, 2), Core.rotationBucketFor(boundary, 2));
+  assert.equal(Core.rotationBoundaryMs(boundary + 119_999, 2), boundary);
+});
+
+test("rotation selects only enabled modes and changes when more than one is enabled", () => {
+  const enabled = ["thermal", "granular", "electrostatics"];
+  const start = Date.parse("2026-01-01T12:00:00Z");
+  const selections = Array.from({ length: 30 }, (_, index) => (
+    Core.pickEnabledMode(start + index * 60_000, 1, enabled)
+  ));
+  assert.ok(selections.every(mode => enabled.includes(mode)));
+  assert.ok(selections.slice(1).every((mode, index) => mode !== selections[index]));
+});
+
+test("one enabled mode behaves as a fixed selection", () => {
+  const start = Date.parse("2026-01-01T12:00:00Z");
+  for (let minute = 0; minute < 20; minute += 1) {
+    assert.equal(Core.pickEnabledMode(start + minute * 60_000, 3, ["wave"]), "wave");
+  }
 });

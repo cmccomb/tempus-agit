@@ -26,6 +26,9 @@ jobs:
       - run: npm run test:browser
         env:
           CHROME_PATH: /usr/bin/google-chrome
+      - run: npm run test:settings
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
       - run: npm run test:physics
         env:
           CHROME_PATH: /usr/bin/google-chrome

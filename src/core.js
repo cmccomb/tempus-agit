@@ -25,11 +25,14 @@
     "electrostatics"
   ]);
 
+  const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);
+
   const DEFAULTS = Object.freeze({
     clockFormat: "hhmm",
-    selectionCadence: "minute",
-    fixedMode: "structural",
-    view: "museum"
+    view: "museum",
+    colorScheme: "mineral",
+    enabledModes: MODES,
+    rotationMinutes: 1
   });
 
   const CADENCES = Object.freeze(["minute", "hour", "day"]);
@@ -121,10 +124,58 @@
   }
 
   function pickMode(nowMs, cadence, fixedMode) {
-    if (cadence === "fixed") return MODES.includes(fixedMode) ? fixedMode : DEFAULTS.fixedMode;
+    if (cadence === "fixed") return MODES.includes(fixedMode) ? fixedMode : "structural";
     const bucket = bucketFor(nowMs, cadence);
     const index = hashString(`tempus-agit:${cadence}:${bucket}`) % MODES.length;
     return MODES[index];
+  }
+
+  function sanitizeEnabledModes(input, fallbackMode) {
+    const supplied = Array.isArray(input) ? input : [];
+    const enabled = MODES.filter((mode) => supplied.includes(mode));
+    if (enabled.length) return enabled;
+    if (MODES.includes(fallbackMode)) return [fallbackMode];
+    return [...MODES];
+  }
+
+  function sanitizeRotationMinutes(value, legacyCadence) {
+    const supplied = Number(value);
+    if (Number.isFinite(supplied) && supplied > 0) {
+      return Math.max(1, Math.min(1440, Math.round(supplied)));
+    }
+    if (legacyCadence === "hour") return 60;
+    if (legacyCadence === "day") return 1440;
+    return DEFAULTS.rotationMinutes;
+  }
+
+  function rotationIntervalMs(minutes) {
+    return sanitizeRotationMinutes(minutes) * intervalMs("minute");
+  }
+
+  function rotationBucketFor(nowMs, minutes) {
+    return Math.floor(Number(nowMs) / rotationIntervalMs(minutes));
+  }
+
+  function rotationBoundaryMs(nowMs, minutes) {
+    return rotationBucketFor(nowMs, minutes) * rotationIntervalMs(minutes);
+  }
+
+  function pickEnabledMode(nowMs, minutes, enabledModes) {
+    const enabled = sanitizeEnabledModes(enabledModes);
+    const rotationMinutes = sanitizeRotationMinutes(minutes);
+    const bucket = rotationBucketFor(nowMs, rotationMinutes);
+    if (enabled.length === 1) return enabled[0];
+    const cycle = Math.floor(bucket / enabled.length);
+    const position = ((bucket % enabled.length) + enabled.length) % enabled.length;
+    const anchorIndex = hashString(`tempus-agit:rotation:${rotationMinutes}:${enabled.join(",")}`)
+      % enabled.length;
+    const anchor = enabled[anchorIndex];
+    const rest = enabled.filter(mode => mode !== anchor).sort((a, b) => {
+      const delta = hashString(`tempus-agit:rotation:${rotationMinutes}:${cycle}:${a}`)
+        - hashString(`tempus-agit:rotation:${rotationMinutes}:${cycle}:${b}`);
+      return delta || a.localeCompare(b);
+    });
+    return [anchor, ...rest][position];
   }
 
   function pad(value) {
@@ -172,18 +223,27 @@
 
   function sanitizeSettings(input) {
     const value = input || {};
+    const legacyCadence = ["fixed", ...CADENCES].includes(value.selectionCadence)
+      ? value.selectionCadence : "minute";
+    const enabledModes = Array.isArray(value.enabledModes)
+      ? sanitizeEnabledModes(value.enabledModes)
+      : legacyCadence === "fixed"
+        ? sanitizeEnabledModes([value.fixedMode], "structural")
+        : [...MODES];
     return {
       clockFormat: ["hhmm", "hhmmss"].includes(value.clockFormat)
         ? value.clockFormat : DEFAULTS.clockFormat,
-      selectionCadence: ["fixed", ...CADENCES].includes(value.selectionCadence)
-        ? value.selectionCadence : DEFAULTS.selectionCadence,
-      fixedMode: MODES.includes(value.fixedMode) ? value.fixedMode : DEFAULTS.fixedMode,
-      view: ["museum", "technical"].includes(value.view) ? value.view : DEFAULTS.view
+      view: ["museum", "technical"].includes(value.view) ? value.view : DEFAULTS.view,
+      colorScheme: COLOR_SCHEMES.includes(value.colorScheme)
+        ? value.colorScheme : DEFAULTS.colorScheme,
+      enabledModes,
+      rotationMinutes: sanitizeRotationMinutes(value.rotationMinutes, legacyCadence)
     };
   }
 
   return {
     MODES,
+    COLOR_SCHEMES,
     DEFAULTS,
     CADENCES,
     clamp,
@@ -195,6 +255,12 @@
     progressFor,
     experimentState,
     pickMode,
+    sanitizeEnabledModes,
+    sanitizeRotationMinutes,
+    rotationIntervalMs,
+    rotationBucketFor,
+    rotationBoundaryMs,
+    pickEnabledMode,
     formatClock,
     formatElapsed,
     cohesiveDamage,

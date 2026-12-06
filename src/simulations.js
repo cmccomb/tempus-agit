@@ -4,18 +4,51 @@
   "use strict";
 
   const TAU = Math.PI * 2;
-  const COLORS = Object.freeze({
-    paper: "#e7ecee",
-    cyan: "#9bbfca",
-    cyanDim: "#54747d",
-    blue: "#6689a2",
-    orange: "#d9925b",
-    red: "#b96350",
-    sand: "#cbb88d",
-    sandDark: "#806f50",
-    violet: "#a59abc",
-    ink: "#080b0e"
+  const COLOR_SCHEMES = Object.freeze({
+    mineral: Object.freeze({
+      paper: "#e7ecee",
+      cyan: "#9bbfca",
+      cyanDim: "#54747d",
+      blue: "#6689a2",
+      orange: "#d9925b",
+      red: "#b96350",
+      sand: "#cbb88d",
+      sandDark: "#806f50",
+      violet: "#a59abc",
+      ink: "#080b0e"
+    }),
+    oxide: Object.freeze({
+      paper: "#eee7de",
+      cyan: "#a3b7b1",
+      cyanDim: "#526b68",
+      blue: "#748e9a",
+      orange: "#c98555",
+      red: "#a95745",
+      sand: "#c8aa79",
+      sandDark: "#765c3f",
+      violet: "#9e8eaa",
+      ink: "#0c0908"
+    }),
+    nocturne: Object.freeze({
+      paper: "#e5e7f1",
+      cyan: "#8fb8ca",
+      cyanDim: "#4c687a",
+      blue: "#758ec1",
+      orange: "#d69b64",
+      red: "#b76662",
+      sand: "#bcae92",
+      sandDark: "#6c6557",
+      violet: "#aa98ca",
+      ink: "#060812"
+    })
   });
+  const COLORS = { ...COLOR_SCHEMES.mineral };
+
+  function setColorScheme(name) {
+    const key = Object.prototype.hasOwnProperty.call(COLOR_SCHEMES, name) ? name : "mineral";
+    Object.assign(COLORS, COLOR_SCHEMES[key]);
+    return key;
+  }
 
   const GEOMETRY = Object.freeze({
     INTERNAL_DOMAIN: "internal-domain",
@@ -3540,5 +3573,16 @@
     return RENDER_PROFILES[geometry];
   }
 
-  return { META, DRAWERS, COLORS, GEOMETRY, RENDER_PROFILES, profileFor, draw, getTelemetry };
+  return {
+    META,
+    DRAWERS,
+    COLORS,
+    COLOR_SCHEMES,
+    setColorScheme,
+    GEOMETRY,
+    RENDER_PROFILES,
+    profileFor,
+    draw,
+    getTelemetry
+  };
 });

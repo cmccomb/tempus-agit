@@ -6,7 +6,31 @@
   --line: rgba(218, 229, 233, 0.19);
   --panel: rgba(12, 16, 19, 0.94);
   --accent: #9bbfca;
+  --stage-glow: rgba(31, 39, 43, 0.22);
+  --stage-shade: rgba(0, 0, 0, 0.2);
   font-family: "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace;
+}
+
+html[data-color-scheme="oxide"] {
+  --ink: #0c0908;
+  --paper: #eee7de;
+  --muted: #a08f82;
+  --line: rgba(235, 221, 208, 0.18);
+  --panel: rgba(20, 14, 11, 0.94);
+  --accent: #c98555;
+  --stage-glow: rgba(69, 42, 29, 0.25);
+  --stage-shade: rgba(4, 1, 0, 0.27);
+}
+
+html[data-color-scheme="nocturne"] {
+  --ink: #060812;
+  --paper: #e5e7f1;
+  --muted: #8e94b1;
+  --line: rgba(214, 219, 240, 0.18);
+  --panel: rgba(9, 12, 28, 0.94);
+  --accent: #8fb8ca;
+  --stage-glow: rgba(36, 45, 82, 0.27);
+  --stage-shade: rgba(1, 2, 10, 0.28);
 }
 
 * { box-sizing: border-box; }
@@ -23,7 +47,8 @@ body {
 body { color: var(--paper); }
 
 button,
-select { font: inherit; }
+select,
+input { font: inherit; }
 
 #stage {
   position: relative;
@@ -32,7 +57,7 @@ select { font: inherit; }
   min-height: 420px;
   overflow: hidden;
   background:
-    radial-gradient(circle at 50% 44%, rgba(31, 39, 43, 0.22), transparent 52%),
+    radial-gradient(circle at 50% 44%, var(--stage-glow), transparent 52%),
     var(--ink);
   isolation: isolate;
 }
@@ -43,7 +68,7 @@ select { font: inherit; }
   z-index: 2;
   pointer-events: none;
   content: "";
-  background: linear-gradient(180deg, rgba(255,255,255,0.012), transparent 24%, transparent 76%, rgba(0,0,0,0.2));
+  background: linear-gradient(180deg, rgba(255,255,255,0.012), transparent 24%, transparent 76%, var(--stage-shade));
 }
 
 #simulation,
@@ -207,7 +232,7 @@ select { font: inherit; }
   cursor: pointer;
 }
 
-.settings label {
+.settings > label {
   display: grid;
   gap: 8px;
   margin: 0 0 20px;
@@ -217,7 +242,8 @@ select { font: inherit; }
   color: rgba(225, 234, 237, 0.68);
 }
 
-.settings select {
+.settings select,
+.settings input[type="number"] {
   width: 100%;
   height: 42px;
   padding: 0 12px;
@@ -230,6 +256,61 @@ select { font: inherit; }
 }
 
 .settings select:disabled { opacity: 0.42; }
+
+.settings small,
+.control-note {
+  font-size: 9px;
+  line-height: 1.55;
+  letter-spacing: 0.025em;
+  color: rgba(225, 234, 237, 0.46);
+}
+
+.mode-selection {
+  min-width: 0;
+  margin: 26px 0 24px;
+  padding: 20px 0 0;
+  border: 0;
+  border-top: 1px solid rgba(225, 234, 237, 0.1);
+}
+
+.mode-selection legend {
+  padding: 0 0 11px;
+  font-size: 11px;
+  font-weight: 540;
+  letter-spacing: 0.08em;
+  color: rgba(225, 234, 237, 0.68);
+}
+
+.mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 18px;
+}
+
+.mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 0;
+  color: rgba(235, 240, 242, 0.78);
+  font-size: 10px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+}
+
+.mode-option input {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.mode-option input:disabled + span { opacity: 0.58; }
+
+.control-note { margin: 10px 0 0; }
 
 .settings-note {
   margin: 32px 0 0;
