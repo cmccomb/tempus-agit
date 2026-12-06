@@ -3023,8 +3023,25 @@
     const direction = state.fractureDirection ??= new Float64Array(size);
     const preconditioned = state.fracturePreconditioned ??= new Float64Array(size);
     const fixedDof = state.fractureFixedDof ??= new Uint8Array(size);
+    const reference = state.fractureReference ??= new Float64Array(size);
+
+    const applyDisplacement = () => {
+      for (let index = 0; index < state.x.length; index += 1) {
+        state.x[index] = state.restX[index] + displacement[index * 2];
+        state.y[index] = state.restY[index] + displacement[index * 2 + 1];
+      }
+      enforceMechanicalConstraints(state);
+    };
 
     const solve = () => {
+      // The grip displacement scales with end strain. The equilibrium is
+      // linear until a bond changes stiffness, when a new solve is required.
+      if (state.fractureReferenceStrain) {
+        const scale = state.endStrain / state.fractureReferenceStrain;
+        for (let dof = 0; dof < size; dof += 1) displacement[dof] = scale * reference[dof];
+        applyDisplacement();
+        return;
+      }
       const elements = [];
       const diagonal = new Float64Array(size);
       for (const bond of state.bonds) {
@@ -3112,11 +3129,9 @@
         }
         inner = nextInner;
       }
-      for (let index = 0; index < state.x.length; index += 1) {
-        state.x[index] = state.restX[index] + displacement[index * 2];
-        state.y[index] = state.restY[index] + displacement[index * 2 + 1];
-      }
-      enforceMechanicalConstraints(state);
+      applyDisplacement();
+      reference.set(displacement);
+      state.fractureReferenceStrain = state.endStrain;
       state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, sourceNorm2));
     };
 
@@ -3159,6 +3174,7 @@
           state.failureEvents.push({ step: state.step, ia: bond.ia, ib: bond.ib });
           failureBudget -= 1;
         }
+        if (bond.damage !== previousDamage) state.fractureReferenceStrain = 0;
       }
       if (!changed) break;
     }
@@ -3295,10 +3311,12 @@
     return state;
   }
 
-  function mechanicalState(mask, bounds, seed, w, h, progress, kind) {
+  function mechanicalState(mask, bounds, seed, w, h, progress, kind, live = false) {
+    const fracture = kind === "fracture";
     const key = `${kind}:${seed}:${w}:${h}`;
-    let state = kind === "fracture" ? fractureSolverCache : structuralSolverCache;
-    if (!state || state.key !== key || (progress < state.progress && !state.faceLoad)) {
+    let state = fracture ? fractureSolverCache : structuralSolverCache;
+    const reset = !state || state.key !== key || (progress < state.progress && !state.faceLoad);
+    if (reset) {
       state = createMechanicalSolver(mask, bounds, seed, w, h, kind);
       if (kind === "fracture") fractureSolverCache = state;
       else structuralSolverCache = state;
@@ -3307,8 +3325,15 @@
     const negativeFracture = kind === "fracture" && mask.negativeSpace;
     const totalSteps = kind === "fracture" ? 72 : 64;
     const targetStep = Math.floor(Core.clamp(progress) * totalSteps);
-    const maximumEndStrain = kind === "fracture" ? 0.055 : 0.042;
-    while (state.step < targetStep) {
+    const maximumEndStrain = fracture ? 0.055 : 0.042;
+    // On a late live entry paint the initial equilibrium before catching up.
+    // Yield only between complete load steps so the fixtures, mesh and cut
+    // always come from the same solved state. Scrubs resolve synchronously.
+    const liveCatchUp = fracture && live && targetStep > state.step + 1;
+    const firstStep = state.step;
+    const deadline = liveCatchUp ? performance.now() + 8 : Infinity;
+    const goal = liveCatchUp && reset ? 0 : targetStep;
+    while (state.step < goal && (state.step === firstStep || performance.now() < deadline)) {
       state.previousEquilibriumX.set(state.x);
       state.previousEquilibriumY.set(state.y);
       state.step += 1;
@@ -3330,7 +3355,10 @@
         relaxMechanicalState(state, kind === "fracture" ? 88 : 72, kind === "fracture");
       }
     }
-    state.renderFraction = targetStep >= totalSteps ? 1 : Core.clamp(progress * totalSteps - targetStep);
+    state.catchingUp = state.step < targetStep;
+    state.shownProgress = state.catchingUp ? state.step / totalSteps : progress;
+    state.renderFraction = state.catchingUp || targetStep >= totalSteps
+      ? 1 : Core.clamp(progress * totalSteps - targetStep);
 
     if (negativeFracture) measureNegativeFracture(state);
     else measureMechanicalState(state, kind);
@@ -3821,7 +3849,7 @@
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const fixtureCtx = fg || ctx;
     const bounds = mask.bounds;
-    const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture");
+    const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture", env.seek === false);
     const deformationScale = 2;
     const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (
@@ -3954,7 +3982,7 @@
       topY: top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, top.length) - 9,
       bottomY: bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, bottom.length) + 9
     }));
-    const fullExtension = 23 + progress * 34;
+    const fullExtension = 23 + state.shownProgress * 34;
     // Keep the opposing load marks equally long on short displays, clear
     // of the footer. This scales the arrows, not the applied tensile load.
     const compact = !mask.negativeSpace && (h <= 420 || w <= 720);
@@ -4037,7 +4065,9 @@
           : null,
         seededWeakBondCount: state.seededWeakBondCount,
         materialFaceCount: state.faces.length,
-        strutCount: state.strutCount
+        strutCount: state.strutCount,
+        catchingUp: state.catchingUp,
+        solvedThroughSeconds: state.step * 60 / 72
       };
     } else {
       simulationTelemetry.fracture = {
@@ -4047,7 +4077,9 @@
           ? state.failureEvents[0].step / 72 * 60
           : null,
         seededWeakBondCount: state.seededWeakBondCount,
-        renderFraction: state.renderFraction
+        renderFraction: state.renderFraction,
+        catchingUp: state.catchingUp,
+        solvedThroughSeconds: state.step * 60 / 72
       };
     }
     const condition = mask.negativeSpace
