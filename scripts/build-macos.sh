@@ -5,6 +5,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_dir="$(cd "$script_dir/.." && pwd)"
 build_dir="$repo_dir/build"
 app_dir="$build_dir/Tempus Agit.app"
+mkdir -p "$build_dir"
 native_work="$(mktemp -d "$build_dir/.tempus-native.XXXXXX")"
 trap 'rm -rf "$native_work"' EXIT
 
