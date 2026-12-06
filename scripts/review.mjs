@@ -1,5 +1,6 @@
 import Catalog from "../src/modes.js";
 import { openPreview, previewModes, previewStart, previewTimezone, renderPreviewFrame } from "./preview-config.mjs";
+import { createPreviewSourceReceipt, waitForOwnedPreviewServer } from "./preview-source.mjs";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -19,14 +20,16 @@ await mkdir(output, { recursive: true });
 await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
 await mkdir(allModesWork, { recursive: true });
+const sourceReceipt = await createPreviewSourceReceipt(repo, work, "review");
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
 
 try {
-  await waitForServer(`http://127.0.0.1:${port}/`);
+  const baseUrl = `http://127.0.0.1:${port}/`;
+  await waitForOwnedPreviewServer(baseUrl, sourceReceipt);
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ["--hide-scrollbars"] });
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1, timezoneId: previewTimezone });
   const startMs = Date.parse(previewStart);
-  const openMode = mode => openPreview(page, `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=technical&ui=0`);
+  const openMode = mode => openPreview(page, `${baseUrl}?mode=${mode}&format=hhmm&view=technical&ui=0`, sourceReceipt);
   let index = 0;
   for (const mode of modes) {
     await openMode(mode);
@@ -88,15 +91,4 @@ try {
 } finally {
   server.kill("SIGTERM");
   await rm(work, { recursive: true, force: true });
-}
-
-async function waitForServer(url) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch (_) {}
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error("Local review server did not start");
 }

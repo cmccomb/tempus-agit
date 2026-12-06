@@ -1,5 +1,6 @@
 import Catalog from "../src/modes.js";
 import { openPreview, previewModes, previewStart, previewTimezone, renderPreviewFrame } from "./preview-config.mjs";
+import { createPreviewSourceReceipt, waitForOwnedPreviewServer } from "./preview-source.mjs";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
@@ -17,10 +18,12 @@ const modes = previewModes("TEMPUS_CAPTURE_MODES");
 await mkdir(output, { recursive: true });
 await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
+const sourceReceipt = await createPreviewSourceReceipt(repo, work, "capture-all");
 
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
 try {
-  await waitForServer(`http://127.0.0.1:${port}/`);
+  const baseUrl = `http://127.0.0.1:${port}/`;
+  await waitForOwnedPreviewServer(baseUrl, sourceReceipt);
   const browser = await chromium.launch({
     executablePath: chrome,
     headless: true,
@@ -32,7 +35,7 @@ try {
   let outputFrame = 0;
 
   for (const mode of modes) {
-    await openPreview(page, `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=museum&ui=0`);
+    await openPreview(page, `${baseUrl}?mode=${mode}&format=hhmm&view=museum&ui=0`, sourceReceipt);
     for (let localFrame = 0; localFrame < framesPerMode; localFrame += 1) {
       const progress = (localFrame + 0.5) / framesPerMode;
       await renderPreviewFrame(page, startMs + progress * 59_900);
@@ -59,17 +62,4 @@ try {
 } finally {
   server.kill("SIGTERM");
   await rm(work, { recursive: true, force: true });
-}
-
-async function waitForServer(url) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch (_) {
-      // Retry while the bounded local server starts.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error("Local all-mode preview server did not start");
 }
