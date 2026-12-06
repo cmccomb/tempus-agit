@@ -9,7 +9,106 @@
 
   const { MODES } = Catalog;
 
-  const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);
+  // These paint roles are shared by the simulations, transitions, legends and page controls.
+  const PALETTES = Object.freeze({
+    mineral: Object.freeze({
+      label: "Mineral",
+      colors: Object.freeze({
+        paper: "#e7ecee",
+        cyan: "#9bbfca",
+        cyanDim: "#54747d",
+        blue: "#6689a2",
+        orange: "#d9925b",
+        red: "#b96350",
+        sand: "#cbb88d",
+        sandDark: "#806f50",
+        violet: "#a59abc",
+        ink: "#080b0e"
+      }),
+      ui: Object.freeze({ muted: "#8e9aa0", panel: "#0c1013", control: "#11171a", glow: "#1f272b", accent: "cyan" })
+    }),
+    oxide: Object.freeze({
+      label: "Oxide",
+      colors: Object.freeze({
+        paper: "#eee7de",
+        cyan: "#a3b7b1",
+        cyanDim: "#526b68",
+        blue: "#748e9a",
+        orange: "#c98555",
+        red: "#a95745",
+        sand: "#c8aa79",
+        sandDark: "#765c3f",
+        violet: "#9e8eaa",
+        ink: "#0c0908"
+      }),
+      ui: Object.freeze({ muted: "#a08f82", panel: "#140e0b", control: "#211711", glow: "#452a1d", accent: "orange" })
+    }),
+    nocturne: Object.freeze({
+      label: "Nocturne",
+      colors: Object.freeze({
+        paper: "#e5e7f1",
+        cyan: "#8fb8ca",
+        cyanDim: "#4c687a",
+        blue: "#758ec1",
+        orange: "#d69b64",
+        red: "#b76662",
+        sand: "#bcae92",
+        sandDark: "#6c6557",
+        violet: "#aa98ca",
+        ink: "#060812"
+      }),
+      ui: Object.freeze({ muted: "#8e94b1", panel: "#090c1c", control: "#151b30", glow: "#242d52", accent: "cyan" })
+    }),
+    blueprint: Object.freeze({
+      label: "Blueprint",
+      colors: Object.freeze({
+        paper: "#e5f3ff",
+        cyan: "#80d8ff",
+        cyanDim: "#3e7398",
+        blue: "#6b9cff",
+        orange: "#ffbd69",
+        red: "#ef807d",
+        sand: "#ecdb9f",
+        sandDark: "#7c744e",
+        violet: "#a9a5f2",
+        ink: "#071529"
+      }),
+      ui: Object.freeze({ muted: "#91b2d0", panel: "#0b1d34", control: "#142d49", glow: "#164d7d", accent: "cyan" })
+    }),
+    verdigris: Object.freeze({
+      label: "Verdigris",
+      colors: Object.freeze({
+        paper: "#e7f5e9",
+        cyan: "#87d9b3",
+        cyanDim: "#437c66",
+        blue: "#70b4ac",
+        orange: "#efaf78",
+        red: "#dc7c69",
+        sand: "#d9d58d",
+        sandDark: "#717543",
+        violet: "#adb6df",
+        ink: "#091912"
+      }),
+      ui: Object.freeze({ muted: "#9ebca8", panel: "#10251b", control: "#19382a", glow: "#255d41", accent: "cyan" })
+    }),
+    plum: Object.freeze({
+      label: "Plum",
+      colors: Object.freeze({
+        paper: "#f7ebf5",
+        cyan: "#c7b6ef",
+        cyanDim: "#705c98",
+        blue: "#879ed8",
+        orange: "#ffad8b",
+        red: "#e781a0",
+        sand: "#e3cb9a",
+        sandDark: "#865c5b",
+        violet: "#ce93c8",
+        ink: "#1b0d20"
+      }),
+      ui: Object.freeze({ muted: "#c0a7bc", panel: "#29132d", control: "#3b2340", glow: "#673d66", accent: "cyan" })
+    })
+  });
+  const COLOR_SCHEMES = Object.freeze(Object.keys(PALETTES));
 
   const DEFAULTS = Object.freeze({
     clockFormat: "hhmm",
@@ -287,6 +386,7 @@
   return {
     MODES,
     COLOR_SCHEMES,
+    PALETTES,
     DEFAULTS,
     CADENCES,
     clamp,

@@ -7,38 +7,10 @@
 
 :root {
   color-scheme: dark;
-  --ink: #080b0e;
-  --paper: #e7ecee;
-  --muted: #8e9aa0;
-  --line: rgba(218, 229, 233, 0.19);
-  --panel: rgba(12, 16, 19, 0.94);
-  --accent: #9bbfca;
   --clock-font: "Tempus Round", ui-monospace, monospace;
-  --stage-glow: rgba(31, 39, 43, 0.22);
-  --stage-shade: rgba(0, 0, 0, 0.2);
+  --line: rgba(var(--paper-rgb), 0.19);
+  --stage-shade: rgba(0, 0, 0, 0.24);
   font-family: "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace;
-}
-
-html[data-color-scheme="oxide"] {
-  --ink: #0c0908;
-  --paper: #eee7de;
-  --muted: #a08f82;
-  --line: rgba(235, 221, 208, 0.18);
-  --panel: rgba(20, 14, 11, 0.94);
-  --accent: #c98555;
-  --stage-glow: rgba(69, 42, 29, 0.25);
-  --stage-shade: rgba(4, 1, 0, 0.27);
-}
-
-html[data-color-scheme="nocturne"] {
-  --ink: #060812;
-  --paper: #e5e7f1;
-  --muted: #8e94b1;
-  --line: rgba(214, 219, 240, 0.18);
-  --panel: rgba(9, 12, 28, 0.94);
-  --accent: #8fb8ca;
-  --stage-glow: rgba(36, 45, 82, 0.27);
-  --stage-shade: rgba(1, 2, 10, 0.28);
 }
 
 * { box-sizing: border-box; }
@@ -75,7 +47,7 @@ input { font: inherit; }
   z-index: 2;
   pointer-events: none;
   content: "";
-  background: linear-gradient(180deg, rgba(255,255,255,0.012), transparent 24%, transparent 76%, var(--stage-shade));
+  background: linear-gradient(180deg, rgba(var(--paper-rgb), 0.012), transparent 24%, transparent 76%, var(--stage-shade));
 }
 
 #simulation,
@@ -111,15 +83,15 @@ input { font: inherit; }
   font-size: clamp(9px, 0.68vw, 12px);
   font-weight: 560;
   letter-spacing: 0.19em;
-  color: rgba(225, 234, 237, 0.7);
+  color: rgba(var(--paper-rgb), 0.7);
 }
 
-.brand { color: rgba(225, 234, 237, 0.94); }
+.brand { color: rgba(var(--paper-rgb), 0.94); }
 
 .hairline {
   width: 34px;
   height: 1px;
-  background: rgba(225, 234, 237, 0.28);
+  background: rgba(var(--paper-rgb), 0.28);
 }
 
 .compact-clock {
@@ -127,7 +99,7 @@ input { font: inherit; }
   font-size: inherit;
   font-weight: 400;
   letter-spacing: 0.04em;
-  color: rgba(225, 234, 237, 0.58);
+  color: rgba(var(--paper-rgb), 0.58);
   white-space: nowrap;
 }
 
@@ -148,7 +120,7 @@ input { font: inherit; }
 
 .telemetry {
   width: min(430px, 100%);
-  color: rgba(225, 234, 237, 0.66);
+  color: rgba(var(--paper-rgb), 0.66);
 }
 
 .fullscreen-hint {
@@ -193,7 +165,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   width: 100%;
   height: 1px;
   overflow: hidden;
-  background: rgba(225, 234, 237, 0.18);
+  background: rgba(var(--paper-rgb), 0.18);
 }
 
 #progress-bar {
@@ -201,7 +173,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   width: 0;
   height: 100%;
   transform-origin: left center;
-  background: rgba(225, 234, 237, 0.84);
+  background: rgba(var(--paper-rgb), 0.84);
 }
 
 .telemetry-row {
@@ -224,7 +196,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   height: 36px;
   border: 1px solid transparent;
   border-radius: 22px;
-  color: rgba(231, 236, 238, 0.42);
+  color: rgba(var(--paper-rgb), 0.42);
   background: transparent;
   letter-spacing: 0.1em;
   cursor: pointer;
@@ -233,9 +205,9 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
 
 .settings-toggle:hover,
 .settings-toggle:focus-visible {
-  border-color: rgba(231, 236, 238, 0.2);
-  color: rgba(231, 236, 238, 0.95);
-  background: rgba(255,255,255,0.035);
+  border-color: rgba(var(--paper-rgb), 0.2);
+  color: rgba(var(--paper-rgb), 0.95);
+  background: rgba(var(--paper-rgb), 0.035);
   outline: none;
 }
 
@@ -248,7 +220,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   width: min(390px, calc(100vw - 36px));
   padding: 28px;
   overflow: auto;
-  border: 1px solid rgba(222, 232, 235, 0.14);
+  border: 1px solid rgba(var(--paper-rgb), 0.14);
   border-radius: 10px;
   background: var(--panel);
   box-shadow: 0 24px 90px rgba(0,0,0,0.42);
@@ -282,7 +254,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   width: 34px;
   height: 34px;
   border: 0;
-  color: rgba(231, 236, 238, 0.7);
+  color: rgba(var(--paper-rgb), 0.7);
   background: transparent;
   font-size: 24px;
   cursor: pointer;
@@ -295,7 +267,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   font-size: 11px;
   font-weight: 540;
   letter-spacing: 0.08em;
-  color: rgba(225, 234, 237, 0.68);
+  color: rgba(var(--paper-rgb), 0.68);
 }
 
 .settings select,
@@ -303,10 +275,10 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   width: 100%;
   height: 42px;
   padding: 0 12px;
-  border: 1px solid rgba(225, 234, 237, 0.15);
+  border: 1px solid rgba(var(--paper-rgb), 0.15);
   border-radius: 5px;
-  color: rgba(240, 244, 245, 0.94);
-  background: #11171a;
+  color: rgba(var(--paper-rgb), 0.94);
+  background: var(--control);
   font-size: 13px;
   letter-spacing: 0;
 }
@@ -318,7 +290,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   font-size: 9px;
   line-height: 1.55;
   letter-spacing: 0.025em;
-  color: rgba(225, 234, 237, 0.46);
+  color: rgba(var(--paper-rgb), 0.46);
 }
 
 .mode-selection {
@@ -326,7 +298,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   margin: 26px 0 24px;
   padding: 20px 0 0;
   border: 0;
-  border-top: 1px solid rgba(225, 234, 237, 0.1);
+  border-top: 1px solid rgba(var(--paper-rgb), 0.1);
 }
 
 .mode-selection legend {
@@ -334,7 +306,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   font-size: 11px;
   font-weight: 540;
   letter-spacing: 0.08em;
-  color: rgba(225, 234, 237, 0.68);
+  color: rgba(var(--paper-rgb), 0.68);
 }
 
 .mode-options {
@@ -349,7 +321,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   gap: 9px;
   min-width: 0;
   padding: 7px 0;
-  color: rgba(235, 240, 242, 0.78);
+  color: rgba(var(--paper-rgb), 0.78);
   font-size: 10px;
   line-height: 1.35;
   letter-spacing: 0.01em;
@@ -371,10 +343,10 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
 .settings-note {
   margin: 32px 0 0;
   padding-top: 18px;
-  border-top: 1px solid rgba(225, 234, 237, 0.1);
+  border-top: 1px solid rgba(var(--paper-rgb), 0.1);
   font-size: 10px;
   line-height: 1.6;
-  color: rgba(225, 234, 237, 0.43);
+  color: rgba(var(--paper-rgb), 0.43);
 }
 
 .technical-readout {
@@ -384,7 +356,7 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   line-height: 1.65;
   text-align: right;
   letter-spacing: 0.08em;
-  color: rgba(195, 211, 216, 0.56);
+  color: rgba(var(--paper-rgb), 0.56);
   white-space: pre-line;
 }
 
