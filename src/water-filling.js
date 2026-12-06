@@ -200,7 +200,9 @@
         + ballastFraction * (shoeCenterY ** 2 + shoeWidth ** 2 / 12));
       const initialY = rest - foot;
       const anchorX = x + attachX;
-      return { glyph, points, support, spacing: spacingUnits, area, mass, inertia,
+      const air = root.TankAir.create(mask, slot, x, massOriginY, unit,
+        { left: shoeLeft, right: shoeRight, top: shoeTop, bottom: foot });
+      return { glyph, points, support, spacing: spacingUnits, area, mass, inertia, air,
         originX: x, originY: massOriginY, y0: initialY, x, y: initialY,
         shoeLeft, shoeRight, shoeTop, shoeArea, attachX, attachY: foot, anchorX, length: bottom - rest + 0.19,
         angle: 0, vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true };
@@ -270,22 +272,29 @@
   }
 
   function solveSurface(tank) {
-    // Liquid area = rectangular wetted section minus the actual displaced ink.
-    // The waterplane leaves the counters in the available fluid area.
+    // The interior liquid carried by a cup comes out of the same conserved
+    // tank inventory. The free surface sees submerged rigid material and gas.
+    for (const body of tank.bodies) root.TankAir.pose(body.air, body);
     let surface = tank.surface;
     let error = 0;
-    const emptyTankSurface = tank.bottom - tank.volume / tank.span;
-    for (let i = 0; i < 8; i++) {
+    let low = -tank.span;
+    let high = tank.bottom;
+    for (let i = 0; i < 36; i++) {
       let displaced = 0;
       let waterplane = tank.span;
       for (const body of tank.bodies) {
         const wet = immersion(body, surface);
-        displaced += wet.area;
+        const pockets = root.TankAir.evaluate(body.air, surface);
+        displaced += wet.area + pockets.area;
         waterplane -= wet.width;
+        body.hydro = { wet, pockets };
       }
       error = tank.span * (tank.bottom - surface) - displaced - tank.volume;
       if (Math.abs(error) < 1e-8) break;
-      surface = Math.max(-tank.span, Math.min(emptyTankSurface, surface + error / Math.max(tank.span * 0.25, waterplane)));
+      if (error > 0) low = surface;
+      else high = surface;
+      const candidate = surface + error / Math.max(tank.span * 0.25, waterplane);
+      surface = candidate > low && candidate < high ? candidate : (low + high) * 0.5;
     }
     tank.surface = surface;
     tank.residual = error;
@@ -353,8 +362,11 @@
   function advanceTank(tank, elapsed) {
     const target = Math.floor(elapsed / tankDt + 1e-8);
     if (target < tank.step) {
-      for (const body of tank.bodies) Object.assign(body, { x: body.originX, y: body.y0, angle: 0,
-        vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true });
+      for (const body of tank.bodies) {
+        Object.assign(body, { x: body.originX, y: body.y0, angle: 0,
+          vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true });
+        root.TankAir.reset(body.air);
+      }
       Object.assign(tank, { step: 0, surface: tank.bottom, volume: 0, residual: 0 });
     }
     while (tank.step < target) {
@@ -363,9 +375,13 @@
       const inflow = clamp((time - 2) / 51) * smooth((time - 2) / 4);
       tank.volume = inflow * tank.volumeTarget;
       solveSurface(tank);
+      for (const body of tank.bodies) root.TankAir.exchange(body.air, tank.surface, tankDt, gravity);
+      solveSurface(tank);
       for (const body of tank.bodies) {
-        const { area, moment } = immersion(body, tank.surface);
-        const wet = area / body.area;
+        const { wet: rigid, pockets } = body.hydro;
+        const area = rigid.area + pockets.area;
+        const moment = rigid.moment + pockets.moment;
+        const wet = (rigid.area + Math.max(0, pockets.area)) / body.area;
         // The dry support has exact equilibrium with gravity. Once wet, point
         // contact responds to buoyancy, rising pressure moment, and weight.
         if (wet === 0 && body.floorContact && body.y === body.y0) continue;
@@ -380,7 +396,7 @@
         for (let i = 0; i < 7; i++) constrain(tank, body);
       }
     }
-    if (tank.step) solveSurface(tank);
+    solveSurface(tank);
   }
 
   function line(ctx, ax, ay, bx, by) {
@@ -572,6 +588,7 @@
     }
     ctx.stroke();
     for (const body of tank.bodies) {
+      root.TankAir.draw(ctx, body.air, body, unit, colors, body.hydro.pockets.chambers);
       ctx.save();
       ctx.translate(body.x * unit, body.y * unit);
       ctx.rotate(body.angle);
@@ -583,8 +600,7 @@
       ctx.fillRect(...shoe);
       ctx.strokeRect(...shoe);
       ctx.translate(-body.originX * unit, -body.originY * unit);
-      // An opaque ink fill removes the tank color only from rigid material.
-      // The Tempus Round outline leaves all counters open to the bath.
+      // Rigid material covers the bath. The void paint comes from the solver.
       root.CoupledMotion.plate(ctx, geo, body.glyph, { cyan: colors.cyan, cyanDim: colors.ink });
       ctx.restore();
       drawChain(ctx, body, bottom, unit, colors);
@@ -603,9 +619,20 @@
     const values = tank.bodies.map(body => {
       const [rx, ry] = rotated(body, body.attachX, body.attachY);
       const outline = body.support.map(p => rotated(body, ...p));
-      const wet = immersion(body, tank.surface);
-      return { risePx: (body.y0 - body.y) * unit, angle: body.angle, vyPitchPerS: body.vy,
-        submerged: wet.area / body.area, buoyancyOverWeight: wet.area / body.mass,
+      const { wet, pockets } = body.hydro;
+      const depth = Math.max(0, Math.max(...outline.map(p => p[1])) + body.y - tank.surface);
+      return { digit: body.glyph.char, risePx: (body.y0 - body.y) * unit, angle: body.angle,
+        depthPitch: depth, vyPitchPerS: body.vy, submerged: wet.area / body.area,
+        rigidBuoyancyOverWeight: wet.area / body.mass,
+        buoyancyOverWeight: (wet.area + pockets.area) / body.mass,
+        retainedAirLiftOverWeight: pockets.chambers.reduce((sum, p) => sum + p.excluded, 0) / body.mass,
+        hydroTorqueOverWeightPitch: -(wet.moment + pockets.moment) / body.mass,
+        retainedAirTorqueOverWeightPitch: -pockets.chambers.reduce((sum, p) => sum + p.torqueArea, 0) / body.mass,
+        pockets: pockets.chambers.map(p => ({ type: p.type, status: p.status,
+          volumePitch2: p.gasArea, pressurePa: p.pressurePa, pvPaPitch2: p.gasPV, waterPitch2: p.water,
+          displacedAirPitch2: p.excluded, capacityPitch2: p.capacity,
+          mouthDepthPitch: tank.surface < p.lip ? p.lip - tank.surface : 0,
+          mouthPx: p.lip * unit, meniscusPx: p.inner * unit })),
         floorContact: body.floorContact, floorGapPx: (rest - body.y - Math.max(...outline.map(p => p[1]))) * unit,
         leftPx: (body.x + Math.min(...outline.map(p => p[0]))) * unit,
         rightPx: (body.x + Math.max(...outline.map(p => p[0]))) * unit,
@@ -614,13 +641,14 @@
     });
     const floating = values.filter(body => !body.floorContact).length;
     const taut = values.filter(body => body.tension > 0).length;
+    const retained = values.flatMap(body => body.pockets).filter(pocket => pocket.displacedAirPitch2 > 0.001);
     return {
       values: { surfacePx: surface, floorPx: rest * unit, tankBottomPx: bottom * unit,
-        volume: tank.volume, massResidual: tank.residual, airModel: "passive-atmosphere",
+        volume: tank.volume, massResidual: tank.residual, airModel: "planar-pocket-hydrostatics", metresPerPitch: root.TankAir.metresPerPitch,
         densityRatio: bodyDensity, pitchPx: unit, time, bodies: values },
-      readout: `HYDROSTATIC FILLING TANK · DISPLACED WATER + RIGID-BODY BUOYANCY\n${floating}/${values.length} OFF RESTS · ${taut}/${values.length} TETHERS IN TENSION · ATMOSPHERIC AIR`,
+      readout: `PLANAR FILLING TANK · AIR DISPLACEMENT + RIGID-BODY BUOYANCY\n${floating}/${values.length} OFF RESTS · ${taut}/${values.length} TETHERS IN TENSION · ${retained.length} RETAINED AIR POCKETS`,
       legend: { title: "Filling tank", keys: [["square", colors.blue, "Water"], ["line", colors.paper, "Water surface"],
-        ["outline", colors.cyan, "Rigid numeral"], ["line", colors.orange, "Bottom tether"]] }
+        ["outline", colors.cyan, "Rigid numeral"], ["outline", colors.paper, "Retained air"], ["line", colors.orange, "Bottom tether"]] }
     };
   }
 
