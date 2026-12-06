@@ -1202,9 +1202,11 @@
       ctx.lineWidth = 0.95;
       ctx.beginPath();
       const start = Math.max(0, sample.lower - 145);
-      for (let step = start; step <= sample.lower; step += 1) {
-        const point = trajectory[step];
-        if (step === start) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
+      const tail = trajectory[start], nextTail = trajectory[start + 1];
+      const tailFraction = sample.lower >= 145 ? sample.fraction : 0;
+      ctx.moveTo(lerp(tail.x, nextTail.x, tailFraction), lerp(tail.y, nextTail.y, tailFraction));
+      for (let step = start + 1; step <= sample.lower; step++) {
+        ctx.lineTo(trajectory[step].x, trajectory[step].y);
       }
       ctx.lineTo(x, y);
       ctx.stroke();
