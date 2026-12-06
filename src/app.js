@@ -466,6 +466,10 @@
       label = "DISCHARGED";
       measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
     }
+    if (mode === "solidification") {
+      label = "SOLIDIFIED";
+      measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
+    }
     const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
     phaseLabel.textContent = foam
       ? `BUBBLES ${foam.bubbles} / ${foam.initial}`

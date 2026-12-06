@@ -27,6 +27,7 @@ const solverSignatures = {
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magnetism: "RANDOM-FIELD ISING MAGNET",
   foam: "2D LATTICE FOAM",
+  solidification: "DIRECTIONAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",
   seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",

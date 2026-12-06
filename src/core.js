@@ -27,7 +27,8 @@
     "optics",
     "pendulums",
     "magnetism",
-    "foam"
+    "foam",
+    "solidification"
   ]);
 
   const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);

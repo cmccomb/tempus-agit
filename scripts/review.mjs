@@ -33,6 +33,7 @@ const modeNames = {
   pendulums: "Coupled numeral pendulums",
   magnetism: "Magnetic hysteresis",
   foam: "Soap-foam coarsening",
+  solidification: "Directional solidification",
   springchain: "Actuated spring–damper chain",
   seismic: "Shake-table dynamics",
   voidcompression: "Negative-space compression",
