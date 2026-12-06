@@ -8,6 +8,8 @@
   // Times are elapsed display milliseconds at a selection boundary.
   const revealMs = 4700;
   const durationMs = 6700;
+  const digitMorphMs = 820;
+  const digitDurationMs = 1180;
   const mix = (a, b, t) => a + (b - a) * t;
 
   function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
@@ -52,7 +54,7 @@
       active[cell] = negative ? 0 : 1;
       const x = state.restX[i];
       const y = state.restY[i];
-      return { x, y, dx: renderX(i) - x, dy: renderY(i) - y };
+      return { x, y, dx: renderX(i) - x, dy: renderY(i) - y, key: `${point.gx}:${point.gy}`, slot: slotAt(point.x) };
     });
     // Pull the sampled skin onto the perimeter joints. In a perforated plate
     // those joints belong to the material *outside* each numeral-shaped void.
@@ -179,7 +181,14 @@
         for (const p of loop.points) Object.assign(p, geometry.plateDisplacement(loop.slot, p.x, p.y));
       }
     }
-    return { loops, lattice, cells, edgeWidth: geometry.edgeWidth || Math.max(1, Math.min(1.7, h / 710)) };
+    const particles = geometry.particles?.filter(p => p.active !== false).map(p => ({
+      x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent,
+      key: geometry.particleKind === "mass" ? `${p.gx}:${p.gy}` : null
+    }));
+    return {
+      loops, lattice, cells, particles, particleKind: geometry.particleKind, wall: geometry.wall, plate: geometry.plate,
+      edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
+    };
   }
 
   function neighbors(index, columns, length) {
@@ -363,7 +372,7 @@
       while (segment < points.length - 1 && lengths[segment + 1] <= s) segment++;
       const a = points[segment], b = points[(segment + 1) % points.length];
       const t = (s - lengths[segment]) / (lengths[segment + 1] - lengths[segment] || 1);
-      return { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t) };
+      return { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), dx: mix(a.dx ?? 0, b.dx ?? 0, t), dy: mix(a.dy ?? 0, b.dy ?? 0, t) };
     });
   }
 
@@ -445,7 +454,127 @@
     }
   }
 
-  function contours(ctx, loops, displacement) {
+  function prepare(state) {
+    const { source, target } = state;
+    if (source.lattice && target.lattice) {
+      const nodes = new Map();
+      const members = new Map();
+      for (const [end, mesh] of [["from", source.lattice], ["to", target.lattice]]) {
+        for (const node of mesh.nodes) {
+          if (!nodes.has(node.key)) nodes.set(node.key, {});
+          nodes.get(node.key)[end] = node;
+        }
+        for (const bond of mesh.bonds) {
+          const a = mesh.nodes[bond.a].key, b = mesh.nodes[bond.b].key;
+          const key = a < b ? a + "/" + b : b + "/" + a;
+          if (!members.has(key)) members.set(key, { a, b });
+          members.get(key)[end] = bond;
+        }
+      }
+      state.meshMorph = { nodes, members: [...members.values()] };
+      return "lattice";
+    }
+    state.cellMorph = cellMorph(source, target);
+    if (state.cellMorph) return "cells";
+    if (source.particleKind && source.particleKind === target.particleKind) {
+      state.particlePairs = matchParticles(source, target);
+    }
+    if (source.wall && target.wall) return state.particlePairs ? "walls-and-grains" : "walls";
+    return state.particlePairs ? "particles" : "contours";
+  }
+
+  function paintMesh(ctx, state, morph, recover, colors) {
+    const { nodes, members } = state.meshMorph;
+    const positions = new Map();
+    for (const [key, pair] of nodes) {
+      const a = pair.from || pair.to, b = pair.to || pair.from;
+      const visibility = pair.from && pair.to ? 1 : pair.from ? 1 - morph : morph;
+      positions.set(key, {
+        x: mix(a.x + a.dx * (1 - recover), b.x + b.dx, morph),
+        y: mix(a.y + a.dy * (1 - recover), b.y + b.dy, morph),
+        slot: a.slot, visibility
+      });
+    }
+    ctx.lineWidth = 0.92;
+    ctx.lineCap = "round";
+    for (const slot of [0, 1, 2, 3, null]) {
+      const a = state.sourceColors.get(slot) || rgb(colors.cyanDim);
+      const b = state.targetColors.get(slot) || a;
+      const tone = blendColor(rgb(colors.ink), blendColor(a, b, morph), slot == null ? 0.32 : 0.78);
+      ctx.strokeStyle = cssColor(tone);
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      for (const bond of members) {
+        const p = positions.get(bond.a), q = positions.get(bond.b);
+        if ((p.slot ?? q.slot) !== slot) continue;
+        const from = bond.from ? (bond.from.failed ? recover : 1) : 0;
+        const to = bond.to && !bond.to.failed ? 1 : 0;
+        const span = mix(from, to, morph);
+        if (span <= 0) continue;
+        const trim = (1 - span) / 2;
+        ctx.moveTo(mix(p.x, q.x, trim), mix(p.y, q.y, trim));
+        ctx.lineTo(mix(q.x, p.x, trim), mix(q.y, p.y, trim));
+      }
+      ctx.stroke();
+      ctx.beginPath();
+      for (const p of positions.values()) {
+        if (p.slot !== slot || !p.visibility) continue;
+        const r = 0.9 * p.visibility;
+        ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
+      }
+      ctx.fill();
+    }
+  }
+
+  function matchParticles(source, target) {
+    const remaining = new Set(target.particles);
+    const pairs = source.particles.map(a => {
+      let nearest, best = 24 ** 2;
+      for (const b of remaining) {
+        if (b.slot !== a.slot || b.accent !== a.accent) continue;
+        if (a.key && a.key !== b.key) continue;
+        const distance = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+        if (distance >= best) continue;
+        // Match nearby disks on the same side of both endpoint walls.
+        const clear = [source.wall, target.wall].every(wall => {
+          if (!wall) return true;
+          const inside = wall.contains(a.x, a.y);
+          return [0.25, 0.5, 0.75, 1].every(t =>
+            wall.contains(mix(a.x, b.x, t), mix(a.y, b.y, t)) === inside);
+        });
+        if (clear) { nearest = b; best = distance; }
+      }
+      if (nearest) remaining.delete(nearest);
+      return [a, nearest];
+    });
+    for (const b of remaining) pairs.push([null, b]);
+    return pairs;
+  }
+
+  function paintParticles(ctx, state, morph, colors) {
+    const mass = state.source.particleKind === "mass";
+    const ink = rgb(colors.ink);
+    for (const accent of [false, true]) {
+      const material = rgb(mass ? colors.cyan : accent ? colors.orange : colors.sand);
+      ctx.fillStyle = cssColor(blendColor(ink, material, mass ? 0.27 : 0.32));
+      ctx.beginPath();
+      for (const [from, to] of state.particlePairs) {
+        const a = from || to, b = to || from;
+        if (Boolean(a.accent) !== accent) continue;
+        const r = mix(from ? from.r : 0, to ? to.r : 0, morph);
+        if (r <= 0) continue;
+        const x = mix(a.x, b.x, morph), y = mix(a.y, b.y, morph);
+        if (mass) ctx.rect(x - r, y - r, r * 2, r * 2);
+        else {
+          ctx.moveTo(x + r, y);
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+        }
+      }
+      ctx.fill();
+    }
+  }
+
+  function contours(ctx, loops, displacement, filled) {
     ctx.beginPath();
     for (const loop of loops) {
       const start = loop.points[0];
@@ -461,28 +590,41 @@
         }
         ctx.lineTo(x, y);
       }
+      if (filled) ctx.closePath();
     }
+    if (filled) ctx.fill("evenodd");
     ctx.stroke();
   }
 
   function paint(ctx, state, elapsed, w, h, colors) {
-    const depart = Core.smoothstep(0, 1150, elapsed);
-    const recover = Core.smoothstep(900, 2750, elapsed);
-    const morph = Core.smoothstep(2800, revealMs, elapsed);
+    const local = state.digits;
+    const depart = local ? 1 : Core.smoothstep(0, 1150, elapsed);
+    const recover = local ? Core.smoothstep(0, 360, elapsed) : Core.smoothstep(900, 2750, elapsed);
+    const morph = local ? Core.smoothstep(120, digitMorphMs, elapsed) : Core.smoothstep(2800, revealMs, elapsed);
     ctx.save();
+    if (local) {
+      ctx.beginPath();
+      for (const { x, y, width, height } of local) ctx.rect(x, y, width, height);
+      ctx.clip();
+    }
     // The entire opaque outline layer will be composited over the live scene
     // with one opacity. Intersecting contours cannot add light to the reveal.
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
     if (state.cellMorph) paintCells(ctx, state, morph, recover, rgb(colors.ink));
-    else paintContours(ctx, state, elapsed, colors, morph, recover);
+    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, colors);
+    else {
+      if (state.representation !== "particles") paintContours(ctx, state, elapsed, colors, morph, recover);
+      if (state.particlePairs) paintParticles(ctx, state, morph, colors);
+    }
     if (depart < 1) {
       ctx.globalAlpha = 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
     ctx.restore();
-    return elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
+    return local ? (elapsed < digitMorphMs ? "morph" : "reveal")
+      : elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
   }
 
   function paintContours(ctx, state, elapsed, colors, morph, recover) {
@@ -491,30 +633,40 @@
     const latticeTone = tones.length
       ? [0, 1, 2].map(i => tones.reduce((sum, tone) => sum + tone[i], 0) / tones.length)
       : blendColor(rgb(colors.ink), rgb(colors.cyanDim), 0.32);
-    recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
+    if (state.source.lattice) {
+      recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
+    }
     ctx.lineWidth = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
     ctx.lineJoin = "round";
     ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
     for (const [slot, curves] of state.byDigit) {
       const a = sourceColors.get(slot) || state.targetColors.get(slot);
       const b = state.targetColors.get(slot) || a;
-      ctx.strokeStyle = cssColor(blendColor(a, b, morph));
-      if (morph === 0) contours(ctx, curves.source, 1 - recover);
-      else if (morph === 1) contours(ctx, curves.target, 0);
+      const tone = blendColor(a, b, morph);
+      const plate = state.source.plate && state.target.plate;
+      const fill = plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph);
+      ctx.strokeStyle = cssColor(tone);
+      if (fill) ctx.fillStyle = cssColor(blendColor(rgb(colors.ink), tone, fill));
+      if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
+      else if (morph === 1) contours(ctx, curves.target, 1, fill);
       else {
         ctx.beginPath();
         for (const { from, to } of curves.pairs) {
           for (let i = 0; i < from.length; i++) {
-            const x = mix(from[i].x, to[i].x, morph), y = mix(from[i].y, to[i].y, morph);
+            const a = from[i], b = to[i];
+            const x = mix(a.x + (a.dx || 0) * (1 - recover), b.x + (b.dx || 0), morph);
+            const y = mix(a.y + (a.dy || 0) * (1 - recover), b.y + (b.dy || 0), morph);
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
           ctx.closePath();
         }
+        if (fill) ctx.fill("evenodd");
         ctx.stroke();
       }
     }
   }
 
-  return { capture, cellMorph, correspond, sampleBoundaryColors, paint, revealMs, durationMs };
+  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, paint,
+    revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

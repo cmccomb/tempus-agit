@@ -1168,7 +1168,9 @@
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "orbital");
     const state = numeralGravityState(mask, w, h, seed);
-    if (env.geometry) env.geometry.pitch = state.sourcePitch;
+    if (env.geometry) Object.assign(env.geometry, {
+      pitch: state.sourcePitch, particles: state.masses, particleKind: "mass"
+    });
     const sample = Core.presentationSample(progress, state.steps, env.interpolate);
     let energySum = 0;
     ctx.save();
@@ -3168,7 +3170,9 @@
     const { ctx, w, h, progress, seed, mask } = env;
     const bounds = mask.bounds;
     const state = granularState(mask, bounds, seed, w, h, progress);
-    if (env.geometry) Object.assign(env.geometry, { wall: state.mask, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      wall: state.mask, edgeWidth: wallLineWidth, particles: state.particles, particleKind: "grains"
+    });
     prepareScene(env, "granular");
 
     ctx.save();
@@ -3420,7 +3424,9 @@
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "granularflow");
     const state = granularFlowState(mask, seed, w, h, progress);
-    if (env.geometry) env.geometry.wall = state.mask;
+    if (env.geometry) Object.assign(env.geometry, {
+      wall: state.mask, particles: state.particles, particleKind: "grains", edgeWidth: wallLineWidth
+    });
     ctx.save();
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.34);
     line(ctx, 18, state.groundY + 2, w - 18, state.groundY + 2);
@@ -3590,7 +3596,10 @@
 
   function experimentDrawer(solveAndDraw) {
     return (env) => {
-      if (env.geometry) env.geometry.wall = env.mask;
+      if (env.geometry) {
+        env.geometry.wall = env.mask;
+        env.geometry.plate = { edgeWidth: Math.max(0.9, env.mask.pitch * 0.009), filled: env.mode !== "foam" };
+      }
       const { values, readout } = solveAndDraw(env, COLORS);
       simulationTelemetry[env.mode] = values;
       return readout;
