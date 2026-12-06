@@ -13,6 +13,7 @@
   const stage = document.getElementById("stage");
   const clock = document.getElementById("clock");
   const modeName = document.getElementById("mode-name");
+  const telemetry = document.getElementById("telemetry");
   const progressBar = document.getElementById("progress-bar");
   const phaseLabel = document.getElementById("phase-label");
   const elapsedLabel = document.getElementById("elapsed-label");
@@ -48,6 +49,7 @@
   let selectedMode = "";
   let lastScene = null;
   let transitionState = null;
+  let entranceMinute = null;
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -240,12 +242,14 @@
     // Selection owns the boundary. A clock tick alone never starts a mode morph.
     const switched = lastScene && lastScene.mode !== mode;
     const sameControls = lastScene && lastScene.cadence === settings.selectionCadence;
-    const boundaryMs = nowMs - Core.progressFor(nowMs, "minute") * 60_000;
+    const boundaryMs = Math.floor(nowMs / 60_000) * 60_000;
+    if (entranceMinute !== boundaryMs || switched || !sameControls) entranceMinute = null;
     if (switched || (transitionState && nowMs < transitionState.startMs)) {
       endTransition();
       if (switched && sameControls && settings.selectionCadence !== "fixed"
         && lastScene.nowMs < boundaryMs && nowMs - lastScene.nowMs < 3000) {
         beginTransition(boundaryMs, lastScene, mode);
+        entranceMinute = boundaryMs;
       }
     }
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
@@ -268,10 +272,17 @@
       ? Core.bucketFor(nowMs, experiment.cadence)
       : Core.bucketFor(nowMs, settings.selectionCadence);
     const seed = Core.hashString(`${mode}:${bucket}:${physicalText}`);
-    // Reveal the incoming solver from its initial condition, then rejoin its
-    // normal minute phase continuously by the end of the entrance.
+    // Give the first visible solver frame its zero-load state. Spread its
+    // remaining steps evenly over this minute, without a burst of catch-up
+    // steps during the reveal. Wall-clock selection and later minutes keep
+    // their normal phase, including when the user shows seconds.
     const entrance = transitionState
       ? Core.smoothstep(Transitions.revealMs, Transitions.durationMs, elapsed) : 1;
+    let solverProgress = experiment.progress;
+    if (entranceMinute != null && progressOverride == null) {
+      solverProgress = Core.clamp((nowMs - entranceMinute - Transitions.revealMs)
+        / (experiment.durationMs - Transitions.revealMs));
+    }
     const scene = {
       ctx,
       fg,
@@ -280,7 +291,7 @@
       dpr,
       nowMs,
       deltaMs: Math.min(50, frameTime - lastFrame),
-      progress: experiment.progress * entrance,
+      progress: solverProgress,
       durationMs: experiment.durationMs,
       mask,
       seed,
@@ -303,7 +314,7 @@
       updateTelemetry(mode, { ...experiment, progress: scene.progress }, readout);
     }
     technicalReadout.style.opacity = detailsOpacity;
-    document.getElementById("telemetry").style.opacity = detailsOpacity;
+    telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
     renderedFrames += 1;
@@ -349,7 +360,7 @@
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
-    const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height);
+    const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height, Simulations.COLORS);
     document.body.dataset.transitionPhase = phase;
     document.body.dataset.transitionProgress = (elapsed / Transitions.durationMs * 100).toFixed(1);
   }

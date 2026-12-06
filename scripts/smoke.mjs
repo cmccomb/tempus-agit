@@ -47,10 +47,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
 
+  const shapeClock = encodeURIComponent(new Date(2026, 0, 1, 12, 8, 3).toISOString());
   for (const mode of modes) {
     console.log(`smoke: ${mode}`);
     const progress = ["granular", "granularflow"].includes(mode) ? 0.03 : 0.55;
-    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0&start=${shapeClock}`, { waitUntil: "networkidle" });
     try {
       await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 60_000 });
     } catch (error) {
@@ -71,6 +72,27 @@ try {
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
+
+    // Check the very same draw call whose scene the scheduler captures.
+    const shape = await page.evaluate(() => new Promise(resolve => {
+      const draw = window.ChronoSimulations.draw;
+      window.ChronoSimulations.draw = (activeMode, env) => {
+        const readout = draw(activeMode, env);
+        window.ChronoSimulations.draw = draw;
+        const { loops, lattice } = window.ChronoTransitions.capture(env);
+        resolve({
+          slots: new Set(loops.map(loop => loop.slot)).size,
+          counters: loops.filter(loop => loop.slot === 4 && loop.hole).length,
+          finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
+          mesh: Boolean(lattice),
+          maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
+        });
+        return readout;
+      };
+    }));
+    if (shape.slots !== 5 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+      throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
+    }
   }
 
   for (const mode of ["aerodynamics", "internalflow"]) {
@@ -104,9 +126,21 @@ try {
   if (!(transition.progress > 0 && transition.progress < 100) || !transition.width) {
     throw new Error(`Transition canvas failed: ${JSON.stringify(transition)}`);
   }
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 1, 700).getTime());
-  const transitionFinished = await page.evaluate(() => document.body.dataset.transitionProgress || "");
-  if (transitionFinished) throw new Error(`Transition did not finish: ${transitionFinished}`);
+  const boundary = new Date(2026, 0, 1, 12, 1).getTime();
+  for (const [elapsed, expected] of [[1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
+    await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + elapsed);
+    const phase = await page.evaluate(() => document.body.dataset.transitionPhase);
+    if (phase !== expected) throw new Error(`At +${elapsed} ms expected ${expected}, got ${phase}`);
+  }
+
+  const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
+  await page.goto(`http://127.0.0.1:${port}/?cadence=hour&start=${start}&ui=0`);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
+  const sameMode = await page.evaluate(() => ({ ...document.body.dataset }));
+  if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01") {
+    throw new Error(`Minute tick during a held mode: ${JSON.stringify(sameMode)}`);
+  }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
   console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);

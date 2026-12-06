@@ -25,8 +25,14 @@
   function latticeDomain(env, mesh) {
     const { state, renderX, renderY, step, negative } = mesh;
     const origin = negative ? 0 : Math.floor(step / 2) - step / 2;
-    const grid = sampledGrid(env.mask, env.w, env.h, step, step, origin, origin);
+    const grid = sampledGrid(mesh.mask, env.w, env.h, step, step, origin, origin);
     const joints = new Map();
+    const failedNeighbors = new Map();
+    for (const { ia, ib, damage } of state.bonds) {
+      if (damage < 0.985) continue;
+      if (!failedNeighbors.has(ia)) failedNeighbors.set(ia, new Set());
+      failedNeighbors.get(ia).add(ib);
+    }
     const nodes = state.mesh.points.map((point, i) => {
       joints.set(point.gy * grid.columns + point.gx, i);
       const x = state.restX[i];
@@ -38,13 +44,15 @@
     grid.vertex = (gx, gy, adjacent) => {
       const x = origin + gx * step;
       const y = origin + gy * step;
-      const touching = adjacent.filter(cell => joints.has(cell)).map(cell => nodes[joints.get(cell)]);
+      const indices = adjacent.filter(cell => joints.has(cell)).map(cell => joints.get(cell));
+      const broken = indices.some(i => indices.some(j => failedNeighbors.get(i)?.has(j)));
+      const touching = indices.map(i => nodes[i]);
       if (!touching.length) return { x, y, dx: 0, dy: 0 };
       const mean = key => touching.reduce((sum, node) => sum + node[key], 0) / touching.length;
-      return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy") };
+      return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy"), broken };
     };
     return { grid, nodes, bonds: state.bonds.map(bond => ({
-      a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985, damage: bond.damage || 0
+      a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985
     })) };
   }
 
@@ -146,7 +154,7 @@
       }));
     }
     const loops = boundaries.map(points => describe(points, mask.slotAt));
-    return { loops, lattice, pitch: Math.min(grid.cellWidth, grid.cellHeight) };
+    return { loops, lattice };
   }
 
   function arcSamples(points, count) {
@@ -194,7 +202,6 @@
   }
 
   function correspond(source, target) {
-    const available = new Set(target.loops);
     const pairs = [];
     function pair(a, b) {
       const count = Math.max(32, Math.min(1400, 4 * Math.max(a?.points.length || 0, b?.points.length || 0)));
@@ -203,21 +210,26 @@
       const offset = a && b ? closestPhase(from, to) : 0;
       pairs.push({ from, to: to.slice(offset).concat(to.slice(0, offset)) });
     }
-    for (const a of [...source.loops].sort((u, v) => v.area - u.area)) {
-      let match = null, minimum = Infinity;
-      for (const b of available) {
-        if (a.slot !== b.slot || a.hole !== b.hole) continue;
-        const distance = Math.hypot(a.x - b.x, a.y - b.y) + Math.abs(Math.sqrt(a.area) - Math.sqrt(b.area));
-        if (distance < minimum) { match = b; minimum = distance; }
-      }
-      if (match) available.delete(match);
-      pair(a, match);
+    const candidates = [];
+    for (const a of source.loops) for (const b of target.loops) {
+      if (a.slot !== b.slot || a.hole !== b.hole) continue;
+      const cost = Math.hypot(a.x - b.x, a.y - b.y) + Math.abs(Math.sqrt(a.area) - Math.sqrt(b.area));
+      candidates.push({ a, b, cost });
     }
-    for (const b of available) pair(null, b);
+    // Match the nearest surviving counter before closing the others (8 → 9).
+    const unmatchedFrom = new Set(source.loops), unmatchedTo = new Set(target.loops);
+    for (const { a, b } of candidates.sort((u, v) => u.cost - v.cost)) {
+      if (!unmatchedFrom.has(a) || !unmatchedTo.has(b)) continue;
+      pair(a, b);
+      unmatchedFrom.delete(a);
+      unmatchedTo.delete(b);
+    }
+    for (const a of unmatchedFrom) pair(a, null);
+    for (const b of unmatchedTo) pair(null, b);
     return pairs;
   }
 
-  function recoverLattice(ctx, lattice, recovery, opacity) {
+  function recoverLattice(ctx, lattice, recovery, opacity, colors) {
     if (!lattice || opacity <= 0) return;
     const nodes = lattice.nodes.map(p => ({ x: p.x + p.dx * (1 - recovery), y: p.y + p.dy * (1 - recovery) }));
     ctx.lineWidth = 1;
@@ -233,7 +245,7 @@
         }
         ctx.lineTo(b.x, b.y);
       }
-      ctx.strokeStyle = failed ? "#d9925b" : "#9bbfca";
+      ctx.strokeStyle = failed ? colors.orange : colors.cyan;
       ctx.globalAlpha = opacity * (failed ? 0.75 : 0.46);
       ctx.stroke();
     }
@@ -242,34 +254,42 @@
   function contours(ctx, loops, displacement) {
     ctx.beginPath();
     for (const loop of loops) {
-      loop.points.forEach((p, i) => {
-        const x = p.x + p.dx * displacement, y = p.y + p.dy * displacement;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.closePath();
+      const start = loop.points[0];
+      ctx.moveTo(start.x + start.dx * displacement, start.y + start.dy * displacement);
+      for (let i = 0; i < loop.points.length; i++) {
+        const p = loop.points[i], q = loop.points[(i + 1) % loop.points.length];
+        const x = q.x + q.dx * displacement, y = q.y + q.dy * displacement;
+        if (displacement > 0 && (p.broken || q.broken)) {
+          const px = p.x + p.dx * displacement, py = p.y + p.dy * displacement;
+          const end = (1 - displacement) / 2;
+          ctx.lineTo(mix(px, x, end), mix(py, y, end));
+          ctx.moveTo(mix(x, px, end), mix(y, py, end));
+        }
+        ctx.lineTo(x, y);
+      }
     }
     ctx.stroke();
   }
 
-  function paint(ctx, state, elapsed, w, h) {
+  function paint(ctx, state, elapsed, w, h, colors) {
     const depart = Core.smoothstep(0, 1150, elapsed);
     const recover = Core.smoothstep(900, 2750, elapsed);
     const morph = Core.smoothstep(2800, revealMs, elapsed);
     const reveal = Core.smoothstep(revealMs, durationMs, elapsed);
     ctx.save();
-    ctx.fillStyle = "#080b0e";
+    ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1 - reveal;
     ctx.fillRect(0, 0, w, h);
     if (depart < 1) {
       ctx.globalAlpha = 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
-    recoverLattice(ctx, state.source.lattice, recover, depart * (1 - Core.smoothstep(1850, 2780, elapsed)));
+    recoverLattice(ctx, state.source.lattice, recover, depart * (1 - Core.smoothstep(1850, 2780, elapsed)), colors);
     ctx.lineWidth = Math.max(1.25, Math.min(2.4, h / 500));
     ctx.lineJoin = "round";
-    ctx.strokeStyle = "#b5cdd2";
-    ctx.globalAlpha = depart * (1 - reveal) * 0.85;
+    ctx.strokeStyle = colors.paper;
+    const skin = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
+    ctx.globalAlpha = depart * skin * (1 - reveal) * 0.85;
     if (morph === 0) {
       contours(ctx, state.source.loops, 1 - recover);
     } else if (morph === 1) {
