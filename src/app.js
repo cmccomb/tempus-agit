@@ -377,6 +377,7 @@
       cadence: "minute",
       selectionContract,
       interpolate,
+      seek: manualNowMs !== null || progressOverride !== null,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
@@ -528,6 +529,15 @@
     if (mode === "solidification" || mode === "solidificationfield") {
       label = "SOLIDIFIED";
       measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
+    }
+    const soft = mode.startsWith("soft") ? Simulations.getTelemetry(mode) : null;
+    if (soft && (mode === "softvoidcompression" || mode === "softstructural")) {
+      label = "COMPRESSION";
+      measuredPercent = soft.load * 100;
+    }
+    if (soft && mode.endsWith("fracture")) {
+      label = "OPEN INTERFACE";
+      measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
     }
     const waveguide = mode === "waveguide" ? Simulations.getTelemetry(mode) : null;
     const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;

@@ -38,7 +38,12 @@
     magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "STRAY FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     solidification: { name: "DIRECTIONAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     solidificationfield: { name: "EXTERNAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.EXTERNAL_FIELD },
-    waveguide: { name: "NUMERAL WAVEGUIDE", quantity: "TOTAL INTERNAL REFLECTION", geometry: GEOMETRY.INTERNAL_DOMAIN }
+    waveguide: { name: "NUMERAL WAVEGUIDE", quantity: "TOTAL INTERNAL REFLECTION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    softvoidcompression: { name: "SOFT NEGATIVE-SPACE COMPRESSION", quantity: "AXIAL STRAIN", geometry: GEOMETRY.PROXY_OBJECT },
+    softstructural: { name: "SOFT NUMERAL COMPRESSION", quantity: "AXIAL STRAIN", geometry: GEOMETRY.PROXY_OBJECT },
+    softvoidfracture: { name: "SOFT NEGATIVE-SPACE FRACTURE", quantity: "OPEN INTERFACE", geometry: GEOMETRY.PROXY_OBJECT },
+    softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "OPEN INTERFACE", geometry: GEOMETRY.PROXY_OBJECT },
+    softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRAIN", geometry: GEOMETRY.PROXY_OBJECT }
   });
   Object.values(META).forEach(Object.freeze);
 

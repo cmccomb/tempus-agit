@@ -36,6 +36,11 @@ const solverSignatures = {
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
+  softvoidcompression: "ELASTIC PLANE-STRESS CONTINUUM",
+  softstructural: "ELASTIC PLANE-STRESS CONTINUUM",
+  softvoidfracture: "COHESIVE PLANE-STRESS CONTINUUM",
+  softfracture: "COHESIVE PLANE-STRESS CONTINUUM",
+  softseismic: "DEFORMED MATERIAL SURFACE",
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
   granular: "2D HARD-DISK DEM",
   granularflow: "EXTERNAL 2D HARD-DISK DEM",
@@ -96,7 +101,7 @@ try {
         window.ChronoSimulations.draw = draw;
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
-          platesAligned: !env.geometry.plateDisplacement || (poses.size === 4 && loops.every(loop => {
+          platesAligned: !poses.size || (poses.size === 4 && loops.every(loop => {
             const p = loop.points[0];
             const pose = poses.get(loop.slot);
             if (!pose) return false;
