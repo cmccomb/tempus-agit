@@ -499,7 +499,10 @@
       document.body.dataset.transitionRepresentation = transitionState.representation;
       document.body.dataset.transitionPhase = phase;
       document.body.dataset.transitionProgress = (elapsed / transitionState.durationMs * 100).toFixed(1);
-      if (transitionState.cross) document.body.dataset.transitionStage = transitionState.stage;
+      if (transitionState.cross) {
+        document.body.dataset.transitionStage = transitionState.stage;
+        document.body.dataset.transitionIdentity = transitionState.cross.numerals.representation;
+      }
     }
   }
 
@@ -538,6 +541,7 @@
     delete document.body.dataset.transitionProgress;
     delete document.body.dataset.transitionRepresentation;
     delete document.body.dataset.transitionStage;
+    delete document.body.dataset.transitionIdentity;
     delete document.body.dataset.digitTransition;
   }
 
