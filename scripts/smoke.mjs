@@ -26,6 +26,7 @@ const solverSignatures = {
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magnetism: "RANDOM-FIELD ISING MAGNET",
+  magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
   springchain: "ACTUATED MASS–SPRING CHAIN",
   seismic: "FIRST-MODE SHEAR CONTINUUM",

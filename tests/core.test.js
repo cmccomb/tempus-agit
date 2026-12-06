@@ -11,7 +11,7 @@ test("registers the numeral experiments and the existing physical modes once", (
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
   for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
-    "springchain", "optics", "pendulums", "magnetism", "foam"]) {
+    "springchain", "optics", "pendulums", "magnetism", "magneticfield", "foam"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
 });
