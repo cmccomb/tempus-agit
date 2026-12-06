@@ -3253,7 +3253,6 @@
     let maximumRenderedCrackOpening = 0;
     if (mask.negativeSpace) {
       for (const face of state.faces) {
-        const damage = face.bonds.reduce((maximum, bond) => Math.max(maximum, bond.damage), 0);
         // Failed cohesive edges become actual free surfaces. Each adjoining
         // material face retracts from the failed edge; an isolated break makes
         // a short slit, while a connected failed-edge path makes a connected
@@ -3268,7 +3267,10 @@
           ? face.bonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / face.bonds.length
           : 0;
         const stress = Core.clamp(meanStrain / 0.035);
-        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, Math.max(stress, damage), 0.22 + stress * 0.14);
+        // Color is current tensile strain, not stored damage. Once a ligament
+        // unloads it returns to the material tone; the open free surfaces are
+        // the only crack mark.
+        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, stress, 0.22 + stress * 0.14);
         ctx.beginPath();
         geometry.vertices.forEach((point, faceIndex) => {
           if (faceIndex === 0) ctx.moveTo(point.x, point.y);
@@ -3295,17 +3297,19 @@
       }
       const strainLevel = Core.clamp(Math.max(0, bond.strain) / Math.max(0.01, bond.failure));
       const intensity = Math.max(bond.damage, strainLevel * 0.62);
-      ctx.strokeStyle = bond.strut
-        ? mixColor(COLORS.paper, COLORS.orange, intensity, 0.28 + intensity * 0.48)
-        : mixColor(
-          mask.negativeSpace ? COLORS.cyanDim : COLORS.cyan,
-          COLORS.orange,
-          intensity,
-          (mask.negativeSpace ? 0.055 : 0.24) + intensity * (mask.negativeSpace ? 0.42 : 0.58)
-        );
-      ctx.lineWidth = bond.strut
-        ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
-        : memberWidth + bond.damage * 0.8;
+      if (mask.negativeSpace) {
+        // The filled faces carry the negative-space plate. Its solver bonds
+        // remain a restrained mesh texture, never a decorative crack overlay.
+        ctx.strokeStyle = rgba(COLORS.cyanDim, 0.035 + strainLevel * 0.045);
+        ctx.lineWidth = memberWidth;
+      } else {
+        ctx.strokeStyle = bond.strut
+          ? mixColor(COLORS.paper, COLORS.orange, intensity, 0.28 + intensity * 0.48)
+          : mixColor(COLORS.cyan, COLORS.orange, intensity, 0.24 + intensity * 0.58);
+        ctx.lineWidth = bond.strut
+          ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
+          : memberWidth + bond.damage * 0.8;
+      }
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
     }
     ctx.restore();
