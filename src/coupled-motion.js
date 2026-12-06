@@ -121,16 +121,16 @@
     return Math.max(0, Math.min(1, progress * 37.5, (1 - progress) * 37.5));
   }
 
-  function plate(ctx, geometry, glyph, color, fillOpacity = 1) {
+  function plate(ctx, geometry, glyph, colors, fillOpacity = 1) {
     ctx.font = geometry.font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const alpha = ctx.globalAlpha;
-    ctx.fillStyle = color;
+    ctx.fillStyle = colors.cyanDim;
     ctx.globalAlpha = alpha * fillOpacity;
     ctx.fillText(glyph.char, glyph.cx, geometry.baseline);
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = "#a3bcc3";
+    ctx.strokeStyle = colors.cyan;
     ctx.lineWidth = Math.max(0.9, geometry.pitch * 0.009);
     ctx.strokeText(glyph.char, glyph.cx, geometry.baseline);
   }
@@ -172,7 +172,7 @@
   }
 
   const chains = new WeakMap();
-  function drawChain({ ctx, mask, progress }) {
+  function drawChain({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
     const geometry = glyphGeometry(mask);
     const { digits, glyphs, pitch, bounds } = geometry;
     if (!chains.has(mask)) chains.set(mask, newChain(digits.map((g) => g.mass)));
@@ -185,6 +185,11 @@
     const mount = digits[0].cx - pitch * 1.02;
     const stop = digits[3].cx + pitch * 0.94;
     const positions = digits.map((g, i) => g.cx + state.x[i] * scale);
+    if (sceneGeometry) {
+      const offsets = state.x.map((x) => x * scale);
+      offsets.splice(2, 0, 0);
+      sceneGeometry.plateDisplacement = (slot) => ({ dx: offsets[slot], dy: 0 });
+    }
     const anchors = [mount + scale * drive.x, ...positions, stop];
     const resting = [mount, ...digits.map((g) => g.cx), stop];
     ctx.save();
@@ -192,15 +197,15 @@
     ctx.globalAlpha = opacity;
     ctx.lineJoin = "round";
     ctx.lineWidth = Math.max(1, pitch * 0.011);
-    ctx.strokeStyle = "#4e646d";
+    ctx.strokeStyle = colors.cyanDim;
     line(ctx, mount - pitch * 0.27, railY, stop + pitch * 0.12, railY);
     for (const g of digits) line(ctx, g.cx, railY + 3, g.cx, railY + pitch * 0.058);
     for (let i = 0; i < anchors.length - 1; i++) {
       const x1 = anchors[i] + pitch * 0.031,
         x2 = anchors[i + 1] - pitch * 0.031;
-      ctx.strokeStyle = "#91b4bd";
+      ctx.strokeStyle = colors.cyan;
       spring(ctx, x1, x2, supportY - pitch * 0.05, pitch * 0.03);
-      ctx.strokeStyle = "#657982";
+      ctx.strokeStyle = colors.blue;
       dashpot(
         ctx,
         x1,
@@ -210,17 +215,17 @@
         resting[i + 1] - resting[i] - pitch * 0.062
       );
     }
-    ctx.strokeStyle = "#d9925b";
+    ctx.strokeStyle = colors.orange;
     ctx.strokeRect(mount - pitch * 0.26, supportY - pitch * 0.12, pitch * 0.12, pitch * 0.2);
     line(ctx, mount - pitch * 0.14, supportY, anchors[0], supportY);
     line(ctx, anchors[0], supportY - pitch * 0.085, anchors[0], supportY + pitch * 0.07);
-    ctx.strokeStyle = "#81939b";
+    ctx.strokeStyle = colors.blue;
     line(ctx, stop, supportY - pitch * 0.13, stop, railY);
     for (let j = 0; j < 4; j++)
       line(ctx, stop, supportY + j * pitch * 0.035, stop + pitch * 0.045, supportY + (j - 1) * pitch * 0.035);
     for (const [i, g] of digits.entries()) {
       const x = positions[i];
-      ctx.strokeStyle = "#809ba5";
+      ctx.strokeStyle = colors.cyanDim;
       const foot = g.footX + x - g.cx;
       ctx.beginPath();
       ctx.moveTo(foot, g.bottom);
@@ -228,7 +233,7 @@
       ctx.lineTo(x, supportY - pitch * 0.085);
       ctx.lineTo(x, supportY + pitch * 0.048);
       ctx.stroke();
-      ctx.fillStyle = "#8aa0a9";
+      ctx.fillStyle = colors.cyan;
       ctx.fillRect(x - pitch * 0.087, supportY + pitch * 0.045, pitch * 0.174, pitch * 0.035);
       for (const side of [-1, 1]) {
         ctx.beginPath();
@@ -238,11 +243,11 @@
       ctx.save();
       ctx.globalAlpha = 1;
       ctx.translate(x - g.cx, 0);
-      plate(ctx, geometry, g, "#354e58", opacity);
+      plate(ctx, geometry, g, colors, opacity * 0.65);
       ctx.restore();
     }
     ctx.globalAlpha = 1;
-    plate(ctx, geometry, glyphs[2], "#273940", opacity);
+    plate(ctx, geometry, glyphs[2], colors, opacity * 0.48);
     ctx.restore();
     return {
       values: { displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x },

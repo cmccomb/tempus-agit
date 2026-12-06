@@ -2,6 +2,7 @@
   "use strict";
 
   const Core = window.ChronoCore;
+  const Transitions = window.ChronoTransitions;
   const Simulations = window.ChronoSimulations;
   const canvas = document.getElementById("simulation");
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
@@ -12,6 +13,7 @@
   const stage = document.getElementById("stage");
   const clock = document.getElementById("clock");
   const modeName = document.getElementById("mode-name");
+  const telemetry = document.getElementById("telemetry");
   const progressBar = document.getElementById("progress-bar");
   const phaseLabel = document.getElementById("phase-label");
   const elapsedLabel = document.getElementById("elapsed-label");
@@ -20,14 +22,18 @@
   const settingsToggle = document.getElementById("settings-toggle");
   const settingsClose = document.getElementById("settings-close");
   const clockFormatSelect = document.getElementById("clock-format");
-  const cadenceSelect = document.getElementById("selection-cadence");
-  const fixedModeSelect = document.getElementById("fixed-mode");
+  const colorSchemeSelect = document.getElementById("color-scheme");
+  const rotationMinutesInput = document.getElementById("rotation-minutes");
+  const modeOptions = document.getElementById("mode-options");
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
-  const STORAGE_KEY = "tempus-agit:v0.7:settings";
+  const interpolate = params.get("interpolate") !== "0";
+  const STORAGE_KEY = "tempus-agit:v0.8:settings";
+  const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
   const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
   const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
+  const forcedMode = Core.MODES.includes(params.get("mode")) ? params.get("mode") : null;
 
   let settings = loadSettings();
   let width = 0;
@@ -44,11 +50,12 @@
   let playbackReported = false;
   let manualNowMs = null;
   let selectionBucket = null;
+  let selectionContract = "";
   let selectedMode = "";
-  let lastVisualStateKey = "";
-  let lastRenderedMode = "";
+  let lastScene = null;
   let transitionState = null;
-  const transitionDurationMs = 1450;
+  let plannedSelection = null;
+
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
   const suppliedRate = Number(params.get("rate"));
@@ -62,13 +69,22 @@
     manualNowMs = Number.isFinite(Number(nextNowMs)) ? Number(nextNowMs) : null;
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   });
+  window.__tempusOpenSettings = () => {
+    setSettingsOpen(true);
+    return true;
+  };
 
   applyQueryOverrides();
+  applyColorScheme();
   buildModeOptions();
   syncControls();
   resize();
   installEvents();
-  requestAnimationFrame(frame);
+  function animate(frameTime) {
+    frame(frameTime);
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
   window.setInterval(() => {
     const now = performance.now();
     if (now - lastFrame > 250) frame(now);
@@ -76,10 +92,13 @@
 
   function loadSettings() {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "{}";
+      const stored = localStorage.getItem(STORAGE_KEY)
+        || localStorage.getItem(PREVIOUS_STORAGE_KEY)
+        || localStorage.getItem(LEGACY_STORAGE_KEY)
+        || "{}";
       return Core.sanitizeSettings(JSON.parse(stored));
     } catch (_) {
-      return { ...Core.DEFAULTS };
+      return Core.sanitizeSettings(Core.DEFAULTS);
     }
   }
 
@@ -90,32 +109,45 @@
   function applyQueryOverrides() {
     const query = {};
     if (params.has("format")) query.clockFormat = params.get("format") === "seconds" ? "hhmmss" : params.get("format");
-    if (params.has("cadence")) query.selectionCadence = params.get("cadence");
-    if (params.has("mode")) {
-      query.fixedMode = params.get("mode");
-      query.selectionCadence = "fixed";
-    }
+    if (params.get("cadence") === "minute") query.rotationMinutes = 1;
+    if (params.get("cadence") === "hour") query.rotationMinutes = 60;
+    if (params.get("cadence") === "day") query.rotationMinutes = 1440;
     if (params.has("view")) query.view = params.get("view");
     settings = Core.sanitizeSettings({ ...settings, ...query });
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
   }
 
   function buildModeOptions() {
-    fixedModeSelect.innerHTML = "";
+    modeOptions.innerHTML = "";
     for (const mode of Core.MODES) {
-      const option = document.createElement("option");
-      option.value = mode;
-      option.textContent = modeLabels[mode].replace("–", "-");
-      fixedModeSelect.append(option);
+      const label = document.createElement("label");
+      label.className = "mode-option";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.name = "enabled-mode";
+      input.value = mode;
+      const text = document.createElement("span");
+      text.textContent = modeLabels[mode].replace("–", "-");
+      label.append(input, text);
+      modeOptions.append(label);
     }
   }
 
   function syncControls() {
     clockFormatSelect.value = settings.clockFormat;
-    cadenceSelect.value = settings.selectionCadence;
-    fixedModeSelect.value = settings.fixedMode;
+    colorSchemeSelect.value = settings.colorScheme;
+    rotationMinutesInput.value = String(settings.rotationMinutes);
     viewSelect.value = settings.view;
-    fixedModeSelect.disabled = settings.selectionCadence !== "fixed";
+    const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
+    for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
+    const onlyMode = settings.enabledModes.length === 1 ? settings.enabledModes[0] : null;
+    for (const input of inputs) input.disabled = input.value === onlyMode;
+  }
+
+  function applyColorScheme() {
+    const applied = Simulations.setColorScheme(settings.colorScheme);
+    document.documentElement.dataset.colorScheme = applied;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", Simulations.COLORS.ink);
   }
 
   function installEvents() {
@@ -123,8 +155,9 @@
     settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPanel.hidden));
     settingsClose.addEventListener("click", () => setSettingsOpen(false));
     clockFormatSelect.addEventListener("change", updateFromControls);
-    cadenceSelect.addEventListener("change", updateFromControls);
-    fixedModeSelect.addEventListener("change", updateFromControls);
+    colorSchemeSelect.addEventListener("change", updateFromControls);
+    rotationMinutesInput.addEventListener("change", updateFromControls);
+    modeOptions.addEventListener("change", updateFromControls);
     viewSelect.addEventListener("change", updateFromControls);
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
@@ -136,6 +169,11 @@
   }
 
   function onKeyDown(event) {
+    if (event.metaKey && event.key === ",") {
+      event.preventDefault();
+      setSettingsOpen(true);
+      return;
+    }
     if (event.key.toLowerCase() === "s") {
       setSettingsOpen(settingsPanel.hidden);
       return;
@@ -149,20 +187,12 @@
       else document.exitFullscreen?.();
       return;
     }
-    if (event.code === "Space" && settings.selectionCadence === "fixed" && settingsPanel.hidden) {
-      event.preventDefault();
-      const index = (Core.MODES.indexOf(settings.fixedMode) + 1) % Core.MODES.length;
-      settings.fixedMode = Core.MODES[index];
-      saveSettings();
-      syncControls();
-      lastMode = "";
-      selectionBucket = null;
-    }
   }
 
   function setSettingsOpen(open) {
     settingsPanel.hidden = !open;
     settingsToggle.setAttribute("aria-expanded", String(open));
+    document.body.dataset.settingsOpen = String(open);
     if (open) {
       document.body.classList.remove("ui-hidden");
       window.clearTimeout(uiTimer);
@@ -180,17 +210,25 @@
   }
 
   function updateFromControls() {
+    const enabledModes = [...modeOptions.querySelectorAll('input[name="enabled-mode"]:checked')]
+      .map(input => input.value);
     settings = Core.sanitizeSettings({
       clockFormat: clockFormatSelect.value,
-      selectionCadence: cadenceSelect.value,
-      fixedMode: fixedModeSelect.value,
-      view: viewSelect.value
+      view: viewSelect.value,
+      colorScheme: colorSchemeSelect.value,
+      enabledModes,
+      rotationMinutes: rotationMinutesInput.value
     });
     saveSettings();
+    applyColorScheme();
     syncControls();
     lastMode = "";
     currentMaskKey = "";
     selectionBucket = null;
+    selectionContract = "";
+    plannedSelection = null;
+    endTransition();
+    lastScene = null;
   }
 
   function resize() {
@@ -209,8 +247,10 @@
     transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
     transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
     transitionState = null;
+    plannedSelection = null;
     clearTransitionMetadata();
     currentMaskKey = "";
+    lastScene = null;
   }
 
   function virtualNow(frameTime) {
@@ -219,29 +259,72 @@
     return Date.now();
   }
 
+  function bucketAt(time) {
+    return forcedMode
+      ? `forced:${forcedMode}`
+      : Core.rotationBucketFor(time, settings.rotationMinutes);
+  }
+
+  function chooseMode(time) {
+    return forcedMode
+      || Core.pickEnabledMode(time, settings.rotationMinutes, settings.enabledModes);
+  }
+
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
     const text = Core.formatClock(date, settings.clockFormat);
     const physicalText = Core.formatClock(date, "hhmm");
-    const nextBucket = settings.selectionCadence === "fixed"
-      ? "fixed"
-      : Core.bucketFor(nowMs, settings.selectionCadence);
-    if (nextBucket !== selectionBucket) {
-      const candidate = Core.pickMode(nowMs, settings.selectionCadence, settings.fixedMode);
-      selectedMode = candidate === selectedMode && settings.selectionCadence !== "fixed"
-        ? Core.MODES[(Core.MODES.indexOf(candidate) + 1) % Core.MODES.length]
-        : candidate;
-      selectionBucket = nextBucket;
+    const nextContract = forcedMode
+      ? `forced:${forcedMode}`
+      : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
+    const bucket = bucketAt(nowMs);
+    const changedBucket = selectionBucket !== null
+      && (bucket !== selectionBucket || nextContract !== selectionContract);
+    if (bucket !== selectionBucket || nextContract !== selectionContract) {
+      selectedMode = plannedSelection?.bucket === bucket
+        && plannedSelection.contract === nextContract
+        ? plannedSelection.mode : chooseMode(nowMs);
+      selectionBucket = bucket;
+      selectionContract = nextContract;
+      plannedSelection = null;
     }
-    const mode = selectedMode;
-    const experiment = Core.experimentState(nowMs, progressOverride);
-    const experimentBucket = Core.bucketFor(nowMs, experiment.cadence);
-    const visualStateKey = `${experimentBucket}:${mode}:${physicalText}`;
-    if (lastVisualStateKey && visualStateKey !== lastVisualStateKey && renderedFrames > 0) {
-      beginTransition(nowMs, lastRenderedMode || mode, mode);
+
+    const minute = Math.floor(nowMs / 60_000) * 60_000;
+    const upcoming = minute + 60_000;
+    if (transitionState && (nowMs < transitionState.startMs
+      || nowMs >= transitionState.startMs + Transitions.durationMs)) endTransition();
+    if (lastScene && !transitionState && !forcedMode
+      && lastScene.selectionContract === selectionContract) {
+      if (changedBucket && lastScene.mode !== selectedMode
+        && lastScene.nowMs >= minute - 60_000 && nowMs - minute < Transitions.revealMs) {
+        // Keep the final fractured frame, including a break on the last
+        // displayed step. Also handles a renderer that missed the lead-in.
+        beginTransition(minute, minute, lastScene, selectedMode);
+      } else if (upcoming - nowMs <= Transitions.revealMs
+        && lastScene.mode === selectedMode && !["fracture", "voidfracture"].includes(selectedMode)) {
+        const nextBucket = bucketAt(upcoming);
+        if (!plannedSelection && nextBucket !== bucket) {
+          plannedSelection = {
+            bucket: nextBucket,
+            contract: selectionContract,
+            mode: chooseMode(upcoming)
+          };
+          if (plannedSelection.mode !== selectedMode) {
+            beginTransition(upcoming - Transitions.revealMs, upcoming, lastScene, plannedSelection.mode);
+          }
+        }
+      }
     }
-    lastVisualStateKey = visualStateKey;
+
+    const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
+    const mode = transitionState?.toMode || selectedMode;
+    // Capture the incoming domain at its actual initial condition. During
+    // pickup the solver advances on the same source clock as steady playback.
+    const sceneTime = transitionState && (!transitionState.target || nowMs < transitionState.boundaryMs)
+      ? transitionState.boundaryMs : nowMs;
+    const experiment = Core.experimentState(sceneTime, progressOverride);
+    const sceneText = sceneTime === nowMs ? physicalText : Core.formatClock(new Date(sceneTime), "hhmm");
 
     if (text !== lastClockText) {
       clock.textContent = text;
@@ -249,49 +332,67 @@
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
     }
-    const mask = digitMask(physicalText);
+    const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
     ctx.fillRect(0, 0, width, height);
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
     fg.clearRect(0, 0, width, height);
 
-    const bucket = settings.selectionCadence === "fixed"
-      ? Core.bucketFor(nowMs, experiment.cadence)
-      : Core.bucketFor(nowMs, settings.selectionCadence);
-    const seed = Core.hashString(`${mode}:${bucket}:${physicalText}`);
-    const readout = Simulations.draw(mode, {
+    // Solvers always receive a new seed and a complete progression each real
+    // minute. Rotation dwell changes only which mode owns those experiments.
+    const experimentBucket = Core.bucketFor(sceneTime, "minute");
+    const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
+    const entrance = transitionState
+      ? Core.smoothstep(Transitions.revealMs, Transitions.durationMs, elapsed) : 1;
+    const scene = {
       ctx,
       fg,
       w: width,
       h: height,
       dpr,
-      nowMs,
+      nowMs: sceneTime,
       deltaMs: Math.min(50, frameTime - lastFrame),
       progress: experiment.progress,
       durationMs: experiment.durationMs,
       mask,
       seed,
-      mode
-    });
-
-    const transition = renderTransition(nowMs);
-    const visibleMode = transition && transition.progress < 0.52 ? transition.fromMode : mode;
+      mode,
+      cadence: "minute",
+      selectionContract,
+      interpolate,
+      geometry: {}
+    };
+    const readout = Simulations.draw(mode, scene);
+    if (transitionState) renderTransition(scene, elapsed);
+    const visibleMode = transitionState && elapsed < Transitions.revealMs
+      ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
       lastMode = visibleMode;
     }
 
-    updateTelemetry(mode, experiment, readout);
+    const detailsOpacity = transitionState
+      ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
+    if (!transitionState || elapsed >= Transitions.revealMs) {
+      updateTelemetry(mode, experiment, readout);
+    }
+    technicalReadout.style.opacity = detailsOpacity;
+    telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
+    document.body.dataset.selectedMode = mode;
+    document.body.dataset.selectionBucket = String(selectionBucket);
+    document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
+    document.body.dataset.enabledModes = settings.enabledModes.join(",");
+    document.body.dataset.colorScheme = settings.colorScheme;
     renderedFrames += 1;
     if (!playbackReported && renderedFrames >= 6) {
       document.body.dataset.playbackReady = "true";
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.7.0",
+          version: "0.8.0",
           clock: text,
           mode,
           width,
@@ -301,92 +402,50 @@
       }
       playbackReported = true;
     }
-    lastRenderedMode = mode;
+    lastScene = scene;
     lastFrame = frameTime;
-    requestAnimationFrame(frame);
   }
 
-  function beginTransition(nowMs, fromMode, toMode) {
+  function beginTransition(startMs, boundaryMs, outgoing, toMode) {
     const snapshot = document.createElement("canvas");
     snapshot.width = canvas.width;
     snapshot.height = canvas.height;
-    const snapshotCtx = snapshot.getContext("2d", { alpha: false });
-    snapshotCtx.drawImage(canvas, 0, 0);
-    snapshotCtx.drawImage(foreground, 0, 0);
+    const layer = snapshot.getContext("2d", { alpha: false });
+    layer.drawImage(canvas, 0, 0);
+    layer.drawImage(foreground, 0, 0);
     transitionState = {
-      snapshot,
-      startMs: nowMs,
-      fromMode,
-      toMode,
-      profile: Simulations.profileFor(fromMode),
-      seed: Core.hashString(`${fromMode}:${toMode}:${Math.round(nowMs / 60_000)}`)
+      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source: Transitions.capture(outgoing)
     };
     document.body.classList.add("is-transitioning");
-    document.body.dataset.transitionFrom = fromMode;
+    document.body.dataset.transitionFrom = outgoing.mode;
     document.body.dataset.transitionTo = toMode;
   }
 
-  function renderTransition(nowMs) {
+  function renderTransition(scene, elapsed) {
+    if (!transitionState.target) {
+      transitionState.target = Transitions.capture(scene);
+      transitionState.pairs = Transitions.correspond(transitionState.source, transitionState.target);
+    }
+    transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    transitionCtx.clearRect(0, 0, width, height);
+    const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height, Simulations.COLORS);
+    document.body.dataset.transitionPhase = phase;
+    document.body.dataset.transitionProgress = (elapsed / Transitions.durationMs * 100).toFixed(1);
+  }
+
+  function endTransition() {
+    if (!transitionState) return;
+    transitionState = null;
     transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
     transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
-    if (!transitionState) return null;
-
-    const progress = Core.clamp((nowMs - transitionState.startMs) / transitionDurationMs);
-    if (progress >= 1) {
-      transitionState = null;
-      clearTransitionMetadata();
-      return null;
-    }
-
-    const source = transitionState.snapshot;
-    const widthPx = transitionCanvas.width;
-    const heightPx = transitionCanvas.height;
-    const verticalBands = transitionState.profile.transitionAxis !== "horizontal";
-    const extent = verticalBands ? widthPx : heightPx;
-    const bandWidth = Math.max(24, Math.round(42 * dpr));
-    const sweep = Core.smoothstep(0, 0.78, progress) * extent * 0.5;
-    for (let position = 0, band = 0; position < extent; position += bandWidth, band += 1) {
-      const drawWidth = Math.min(bandWidth + 1, extent - position);
-      const centerDistance = Math.abs((position + drawWidth * 0.5) / extent - 0.5) * 2;
-      const jitter = Core.random01(transitionState.seed + band * 7919);
-      const delay = centerDistance * 0.18 + jitter * 0.035;
-      const local = Core.clamp((progress - delay) / Math.max(0.001, 1 - delay));
-      const alpha = 1 - Core.smoothstep(0, 1, local);
-      const displacement = Math.sin(local * Math.PI) * (jitter - 0.5)
-        * transitionState.profile.displacement * dpr;
-      transitionCtx.globalAlpha = alpha;
-      if (verticalBands) {
-        transitionCtx.drawImage(source, position, 0, drawWidth, heightPx, position, displacement, drawWidth, heightPx);
-      } else {
-        transitionCtx.drawImage(source, 0, position, widthPx, drawWidth, displacement, position, widthPx, drawWidth);
-      }
-    }
-
-    const center = extent * 0.5;
-    const lineAlpha = Math.sin(progress * Math.PI) * 0.2;
-    transitionCtx.globalAlpha = lineAlpha;
-    transitionCtx.fillStyle = Simulations.COLORS.cyan;
-    transitionCtx.fillStyle = Simulations.COLORS.orange;
-    if (verticalBands) {
-      transitionCtx.fillStyle = Simulations.COLORS.cyan;
-      transitionCtx.fillRect(center - sweep, 0, Math.max(1, dpr), heightPx);
-      transitionCtx.fillStyle = Simulations.COLORS.orange;
-      transitionCtx.fillRect(center + sweep, 0, Math.max(1, dpr), heightPx);
-    } else {
-      transitionCtx.fillStyle = Simulations.COLORS.cyan;
-      transitionCtx.fillRect(0, center - sweep, widthPx, Math.max(1, dpr));
-      transitionCtx.fillStyle = Simulations.COLORS.orange;
-      transitionCtx.fillRect(0, center + sweep, widthPx, Math.max(1, dpr));
-    }
-    transitionCtx.globalAlpha = 1;
-    document.body.dataset.transitionProgress = (progress * 100).toFixed(1);
-    return { ...transitionState, progress };
+    clearTransitionMetadata();
   }
 
   function clearTransitionMetadata() {
     document.body.classList.remove("is-transitioning");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;
+    delete document.body.dataset.transitionPhase;
     delete document.body.dataset.transitionProgress;
   }
 
@@ -491,12 +550,12 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
+    const pitch = maskCtx.measureText(text).width / text.length;
+    const textLeft = width / 2 - pitch * text.length / 2;
+    const slotAt = x => Core.clamp(Math.floor((x - textLeft) / pitch), 0, text.length - 1);
     maskCache = {
-      canvas: offscreen, bounds, points, contains, text,
-      font: maskCtx.font,
-      pitch: maskCtx.measureText(text).width / text.length,
-      centerX: width * 0.5,
-      baseline: height * 0.49
+      canvas: offscreen, bounds, points, contains, slotAt, text,
+      font: maskCtx.font, pitch, centerX: width * 0.5, baseline: height * 0.49
     };
     currentMaskKey = key;
     return maskCache;

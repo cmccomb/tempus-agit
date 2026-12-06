@@ -239,7 +239,7 @@
     return path;
   }
 
-  function draw({ ctx, mask, seed, progress }) {
+  function draw({ ctx, mask, seed, progress }, colors) {
     const geo = root.CoupledMotion.glyphGeometry(mask);
     let foam = caches.get(mask);
     if (!foam || foam.seed !== seed) {
@@ -254,9 +254,9 @@
     }
     ctx.save();
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
-    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, "#21343b", opacity);
+    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, opacity * 0.43);
     ctx.globalAlpha = opacity;
-    ctx.strokeStyle = "#b6d0d1";
+    ctx.strokeStyle = colors.paper;
     ctx.lineCap = "round";
     ctx.lineWidth = Math.max(1.65, geo.pitch * 0.013);
     ctx.stroke(foam.path);

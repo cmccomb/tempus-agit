@@ -125,7 +125,7 @@
   }
 
   const magnets = new WeakMap();
-  function drawMagnet({ ctx, mask, seed, progress }) {
+  function drawMagnet({ ctx, mask, seed, progress }, colors) {
     const geo = root.CoupledMotion.glyphGeometry(mask);
     let m = magnets.get(mask);
     if (!m || m.seed !== seed) {
@@ -144,12 +144,16 @@
     }
     advanceMagnet(m, progress * 60);
     const { grid, spins } = m;
-    if (m.painted !== m.changed || m.lastTime > m.time) {
+    if (m.painted !== m.changed || m.lastTime > m.time || m.tint !== colors.cyan) {
+      const rgba = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).concat(255);
+      const positive = rgba(colors.orange),
+        negative = rgba(colors.cyan);
+      m.tint = colors.cyan;
       let sum = 0;
       grid.cells.forEach(({ col, row }, i) => {
         const pos = spins[i] === 1;
         const at = (row * grid.cols + col) * 4;
-        m.pixels.data.set(pos ? [222, 155, 105, 255] : [100, 154, 176, 255], at);
+        m.pixels.data.set(pos ? positive : negative, at);
         sum += spins[i];
       });
       m.layer.getContext("2d").putImageData(m.pixels, 0, 0);
@@ -168,19 +172,19 @@
     const p = geo.pitch,
       mid = geo.bounds.cx,
       y = geo.bounds.bottom + p * 0.48;
-    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, "#243840", opacity);
+    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, opacity * 0.46);
     ctx.globalAlpha = opacity;
     ctx.drawImage(m.skin, grid.left - grid.cell / 2, grid.top - grid.cell / 2);
     const extent = Math.min(geo.bounds.width * 0.4, p * 1.27),
       amp = p * 0.23;
     ctx.lineWidth = Math.max(1.1, p * 0.01);
-    ctx.strokeStyle = "#586d77";
+    ctx.strokeStyle = colors.cyanDim;
     root.CoupledMotion.line(ctx, mid - extent, y, mid + extent, y);
     root.CoupledMotion.line(ctx, mid, y - amp * 1.14, mid, y + amp * 1.14);
     const tipX = mid + (extent * m.field) / 6,
       tipY = y - amp * m.magnetization;
     ctx.lineWidth = Math.max(1.4, p * 0.014);
-    ctx.strokeStyle = "#aabaaf";
+    ctx.strokeStyle = colors.paper;
     ctx.beginPath();
     const samples = Math.floor(m.time * 4);
     for (let i = 0; i <= samples; i++) {
@@ -192,12 +196,12 @@
     }
     ctx.lineTo(tipX, tipY);
     ctx.stroke();
-    ctx.fillStyle = m.magnetization < 0 ? "#82adbe" : "#e1a173";
+    ctx.fillStyle = m.magnetization < 0 ? colors.cyan : colors.orange;
     ctx.beginPath();
     ctx.arc(tipX, tipY, Math.max(2.7, p * 0.025), 0, 2 * Math.PI);
     ctx.fill();
     ctx.font = `${Math.max(11, Math.round(p * 0.088))}px ui-monospace, monospace`;
-    ctx.fillStyle = "#9aabb2";
+    ctx.fillStyle = colors.cyan;
     ctx.textAlign = "left";
     ctx.fillText("H", mid + extent + 7, y + 4);
     ctx.fillText("M", mid + 5, y - amp * 1.13);

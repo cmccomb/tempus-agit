@@ -58,7 +58,7 @@
     return pair;
   }
 
-  function draw({ ctx, mask, progress }) {
+  function draw({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
     const geo = glyphGeometry(mask);
     if (!caches.has(mask))
       caches.set(mask, [
@@ -80,7 +80,7 @@
         dy = points[1].y - points[0].y;
       ctx.translate(points[0].x * unit, points[0].y * unit);
       ctx.rotate(Math.atan2(dy, dx));
-      ctx.strokeStyle = "#b38c6a";
+      ctx.strokeStyle = colors.orange;
       spring(ctx, 0, Math.hypot(dx, dy) * unit, 0, unit * 0.024);
       ctx.restore();
       pair.bodies.forEach((body, i) => {
@@ -90,23 +90,35 @@
         ctx.translate(x, y);
         ctx.rotate(-pair.theta[i]);
         ctx.translate(-x, -y);
-        ctx.strokeStyle = "#8399a1";
+        ctx.strokeStyle = colors.cyan;
         line(ctx, x, y, body.g.x, body.g.y);
         ctx.globalAlpha = 1;
-        plate(ctx, geo, body.g, "#354e58", opacity);
+        plate(ctx, geo, body.g, colors, opacity * 0.65);
         ctx.restore();
-        ctx.fillStyle = "#b4c7ca";
+        ctx.fillStyle = colors.paper;
         ctx.beginPath();
         ctx.arc(x, y, Math.max(2, unit * 0.027), 0, 2 * Math.PI);
         ctx.fill();
-        ctx.strokeStyle = "#576b72";
+        ctx.strokeStyle = colors.cyanDim;
         line(ctx, x - unit * 0.11, y - unit * 0.035, x + unit * 0.11, y - unit * 0.035);
       });
     }
     ctx.globalAlpha = 1;
-    plate(ctx, geo, geo.glyphs[2], "#273940", opacity);
+    plate(ctx, geo, geo.glyphs[2], colors, opacity * 0.48);
     ctx.restore();
     const angles = pairs.flatMap((pair) => pair.theta);
+    if (sceneGeometry) {
+      const bodies = pairs.flatMap((pair) => pair.bodies);
+      sceneGeometry.plateDisplacement = (slot, x, y) => {
+        if (slot === 2) return { dx: 0, dy: 0 };
+        const i = slot < 2 ? slot : slot - 1;
+        const rx = x - bodies[i].px * unit,
+          ry = y - bodies[i].py * unit;
+        const c = Math.cos(angles[i]),
+          s = Math.sin(angles[i]);
+        return { dx: (c - 1) * rx + s * ry, dy: -s * rx + (c - 1) * ry };
+      };
+    }
     return {
       values: { angles, angularVelocity: pairs.flatMap((pair) => pair.v) },
       readout: `COUPLED PHYSICAL PENDULUMS · TWO SPRING-LINKED PAIRS\n${t >= 47 ? "DAMPED RETURN" : "ENERGY EXCHANGE"} · FIRST PAIR ${angles

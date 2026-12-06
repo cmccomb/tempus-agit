@@ -4,18 +4,51 @@
   "use strict";
 
   const TAU = Math.PI * 2;
-  const COLORS = Object.freeze({
-    paper: "#e7ecee",
-    cyan: "#9bbfca",
-    cyanDim: "#54747d",
-    blue: "#6689a2",
-    orange: "#d9925b",
-    red: "#b96350",
-    sand: "#cbb88d",
-    sandDark: "#806f50",
-    violet: "#a59abc",
-    ink: "#080b0e"
+  const COLOR_SCHEMES = Object.freeze({
+    mineral: Object.freeze({
+      paper: "#e7ecee",
+      cyan: "#9bbfca",
+      cyanDim: "#54747d",
+      blue: "#6689a2",
+      orange: "#d9925b",
+      red: "#b96350",
+      sand: "#cbb88d",
+      sandDark: "#806f50",
+      violet: "#a59abc",
+      ink: "#080b0e"
+    }),
+    oxide: Object.freeze({
+      paper: "#eee7de",
+      cyan: "#a3b7b1",
+      cyanDim: "#526b68",
+      blue: "#748e9a",
+      orange: "#c98555",
+      red: "#a95745",
+      sand: "#c8aa79",
+      sandDark: "#765c3f",
+      violet: "#9e8eaa",
+      ink: "#0c0908"
+    }),
+    nocturne: Object.freeze({
+      paper: "#e5e7f1",
+      cyan: "#8fb8ca",
+      cyanDim: "#4c687a",
+      blue: "#758ec1",
+      orange: "#d69b64",
+      red: "#b76662",
+      sand: "#bcae92",
+      sandDark: "#6c6557",
+      violet: "#aa98ca",
+      ink: "#060812"
+    })
   });
+  const COLORS = { ...COLOR_SCHEMES.mineral };
+
+  function setColorScheme(name) {
+    const key = Object.prototype.hasOwnProperty.call(COLOR_SCHEMES, name) ? name : "mineral";
+    Object.assign(COLORS, COLOR_SCHEMES[key]);
+    return key;
+  }
 
   const GEOMETRY = Object.freeze({
     INTERNAL_DOMAIN: "internal-domain",
@@ -330,6 +363,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermal");
     const state = thermalState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let meanTemperature = 0;
@@ -418,6 +452,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermalfield");
     const state = thermalFieldState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.heater });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let maximumTemperature = 0;
@@ -457,7 +492,7 @@
 
   let waveCache = null;
 
-  function waveState(mask, w, h, seed, progress) {
+  function waveState(mask, w, h, seed, progress, interpolate) {
     const key = `${seed}:${w}:${h}`;
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
       const columns = 320;
@@ -481,11 +516,14 @@
           source[index] = 0.82 + 0.18 * Math.sin(x / grid.columns * TAU * 5);
         }
       }
-      waveCache = { key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0 };
+      waveCache = {
+        key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0,
+        interpolated: new Float32Array(current.length)
+      };
     }
 
-    const targetStep = Math.floor(Core.clamp(progress) * waveCache.totalSteps);
-    while (waveCache.step < targetStep) {
+    const sample = Core.presentationSample(progress, waveCache.totalSteps, interpolate);
+    while (waveCache.step < sample.upper) {
       const next = new Float32Array(waveCache.current.length);
       const nextStep = waveCache.step + 1;
       const firstTime = (nextStep - 55) / 13;
@@ -513,6 +551,14 @@
       waveCache.current = next;
       waveCache.step += 1;
     }
+    waveCache.display = waveCache.current;
+    if (sample.fraction > 0) {
+      const { previous, current, interpolated } = waveCache;
+      for (let cell = 0; cell < current.length; cell++) {
+        interpolated[cell] = lerp(previous[cell], current[cell], sample.fraction);
+      }
+      waveCache.display = interpolated;
+    }
     waveCache.progress = progress;
     return waveCache;
   }
@@ -520,24 +566,25 @@
   function drawWave(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wave");
-    const state = waveState(mask, w, h, seed, progress);
+    const state = waveState(mask, w, h, seed, progress, env.interpolate);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let energy = 0;
     let maximumDisplacement = 0;
-    for (let index = 0; index < state.current.length; index += 1) {
+    for (let index = 0; index < state.display.length; index += 1) {
       if (!state.active[index]) continue;
-      energy += state.current[index] * state.current[index];
-      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[index]));
+      energy += state.display[index] * state.display[index];
+      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.display[index]));
     }
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.active[index]) continue;
-        const displacement = state.current[index];
-        const east = domainNeighbor(state.current, state.active, state.columns, state.rows, x + 1, y, displacement, true);
-        const south = domainNeighbor(state.current, state.active, state.columns, state.rows, x, y + 1, displacement, true);
+        const displacement = state.display[index];
+        const east = domainNeighbor(state.display, state.active, state.columns, state.rows, x + 1, y, displacement, true);
+        const south = domainNeighbor(state.display, state.active, state.columns, state.rows, x, y + 1, displacement, true);
         const gradient = Math.hypot(east - displacement, south - displacement);
         const scale = Math.max(0.018, maximumDisplacement * 0.72);
         const normalized = Core.clamp(Math.abs(displacement) / scale);
@@ -610,6 +657,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wavescattering");
     const state = waveScatteringState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let maximum = 0;
@@ -865,6 +913,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "reaction");
     const state = reactionState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     ctx.save();
@@ -966,6 +1015,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "reactionfield");
     const state = reactionFieldState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let excitationSum = 0;
@@ -1012,7 +1062,8 @@
   function numeralGravityState(mask, w, h, seed) {
     const key = `${seed}:${w}:${h}`;
     if (orbitalCache && orbitalCache.key === key) return orbitalCache;
-    const sourcePoints = mask.points(Math.max(10, Math.round(Math.min(w, h) / 82)));
+    const sourcePitch = Math.max(10, Math.round(Math.min(w, h) / 82));
+    const sourcePoints = mask.points(sourcePitch);
     const stride = Math.max(1, Math.ceil(sourcePoints.length / 240));
     const masses = sourcePoints.filter((_, index) => index % stride === 0).slice(0, 240);
     const muTotal = 4.2e6;
@@ -1095,6 +1146,7 @@
     }
     orbitalCache = {
       key,
+      sourcePitch,
       masses,
       bodies,
       steps,
@@ -1115,7 +1167,8 @@
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "orbital");
     const state = numeralGravityState(mask, w, h, seed);
-    const targetStep = Math.min(state.steps, Math.floor(progress * state.steps));
+    if (env.geometry) env.geometry.pitch = state.sourcePitch;
+    const sample = Core.presentationSample(progress, state.steps, env.interpolate);
     let energySum = 0;
     ctx.save();
     const fieldCellWidth = w / state.fieldColumns;
@@ -1147,25 +1200,27 @@
     for (const mass of state.masses) ctx.fillRect(mass.x - 1.25, mass.y - 1.25, 2.5, 2.5);
     for (let index = 0; index < state.bodies.length; index += 1) {
       const trajectory = state.bodies[index];
-      const body = trajectory[targetStep];
-      energySum += body.energy;
+      const a = trajectory[sample.lower], b = trajectory[sample.upper];
+      const x = lerp(a.x, b.x, sample.fraction), y = lerp(a.y, b.y, sample.fraction);
+      energySum += lerp(a.energy, b.energy, sample.fraction);
       ctx.strokeStyle = index % 4 === 0 ? rgba(COLORS.orange, 0.32) : rgba(COLORS.cyan, 0.25);
       ctx.lineWidth = 0.95;
       ctx.beginPath();
-      const start = Math.max(0, targetStep - 145);
-      for (let step = start; step <= targetStep; step += 1) {
+      const start = Math.max(0, sample.lower - 145);
+      for (let step = start; step <= sample.lower; step += 1) {
         const point = trajectory[step];
         if (step === start) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
       }
+      ctx.lineTo(x, y);
       ctx.stroke();
       ctx.fillStyle = index % 4 === 0 ? COLORS.orange : COLORS.cyan;
       ctx.globalAlpha = 0.9;
       ctx.beginPath();
-      ctx.arc(body.x, body.y, 2.2 + (index % 4) * 0.65, 0, TAU);
+      ctx.arc(x, y, 2.2 + (index % 4) * 0.65, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `COLLISIONLESS VELOCITY–VERLET IN FIXED NUMERAL GRAVITY\n${state.bodies.length} TEST PARTICLES · t ${(targetStep * state.dt).toFixed(1)} s · ⟨SPECIFIC ENERGY⟩ ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
+    return `COLLISIONLESS VELOCITY–VERLET IN FIXED NUMERAL GRAVITY\n${state.bodies.length} TEST PARTICLES · t ${((sample.lower + sample.fraction) * state.dt).toFixed(1)} s · ⟨SPECIFIC ENERGY⟩ ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
   }
 
   const LBM_EX = [0, 1, 0, -1, 0, 1, -1, -1, 1];
@@ -1396,6 +1451,7 @@
   function drawAerodynamics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = aerodynamicsState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const kinematicViscosity = (0.518 - 0.5) / 3;
@@ -1470,6 +1526,7 @@
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!internalFlowCache || internalFlowCache.key !== key || progress < internalFlowCache.progress) {
       const grid = buildMaskGrid(mask, w, h, columns, rows);
+      const numeralCells = grid.active.slice();
       const rawComponents = connectedGridComponents(grid.active, columns, rows);
       const componentStats = rawComponents.map((cells, index) => {
         const xs = cells.map((cell) => cell % columns);
@@ -1595,6 +1652,7 @@
         inlet,
         outlet,
         punctuation,
+        numeralCells,
         pipeId,
         pipes,
         edgeConnectedPipeCount,
@@ -1648,6 +1706,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "internalflow");
     const state = internalFlowState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.numeralCells });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const kinematicViscosity = (0.535 - 0.5) / 3;
@@ -2033,6 +2092,7 @@
     return {
       kind,
       mesh,
+      gridStep: step,
       loaded,
       loadedComponents,
       primaryComponent,
@@ -2268,6 +2328,9 @@
     const deformationScale = 2.4;
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
     const renderY = (index) => state.restY[index] + (state.y[index] - state.restY[index]) * deformationScale;
+    if (env.geometry) env.geometry.mesh = {
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
+    };
     prepareScene(env, "structural");
 
     ctx.save();
@@ -2351,6 +2414,9 @@
     const renderY = (index) => state.restY[index] + (
       lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - state.restY[index]
     ) * deformationScale;
+    if (env.geometry) env.geometry.mesh = {
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
+    };
     prepareScene(env, "fracture");
 
     ctx.save();
@@ -2677,6 +2743,9 @@
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const baseShift = state.baseDisplacement * motionScale;
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.active, shiftX: cell => baseShift + state.current[cell] * motionScale
+    });
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -3092,6 +3161,7 @@
     const { ctx, w, h, progress, seed, mask } = env;
     const bounds = mask.bounds;
     const state = granularState(mask, bounds, seed, w, h, progress);
+    if (env.geometry) env.geometry.wall = state.mask;
     prepareScene(env, "granular");
 
     ctx.save();
@@ -3319,6 +3389,7 @@
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "granularflow");
     const state = granularFlowState(mask, seed, w, h, progress);
+    if (env.geometry) env.geometry.wall = state.mask;
     ctx.save();
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.34);
     line(ctx, 18, state.groundY + 2, w - 18, state.groundY + 2);
@@ -3411,6 +3482,7 @@
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = electrostaticState(mask, seed, w, h);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid });
     const drive = Core.smoothstep(0.02, 0.72, progress);
     const appliedVoltage = 120 * drive;
     const cellWidth = w / state.columns;
@@ -3487,7 +3559,8 @@
 
   function experimentDrawer(solveAndDraw) {
     return (env) => {
-      const { values, readout } = solveAndDraw(env);
+      if (env.geometry) env.geometry.wall = env.mask;
+      const { values, readout } = solveAndDraw(env, COLORS);
       simulationTelemetry[env.mode] = values;
       return readout;
     };
@@ -3532,5 +3605,16 @@
     return RENDER_PROFILES[geometry];
   }
 
-  return { META, DRAWERS, COLORS, GEOMETRY, RENDER_PROFILES, profileFor, draw, getTelemetry };
+  return {
+    META,
+    DRAWERS,
+    COLORS,
+    COLOR_SCHEMES,
+    setColorScheme,
+    GEOMETRY,
+    RENDER_PROFILES,
+    profileFor,
+    draw,
+    getTelemetry
+  };
 });

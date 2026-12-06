@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-color-scheme="mineral">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -50,19 +50,25 @@
       </label>
 
       <label>
-        <span>Simulation selection</span>
-        <select id="selection-cadence">
-          <option value="fixed">Fixed</option>
-          <option value="minute">Random each minute</option>
-          <option value="hour">Random each hour</option>
-          <option value="day">Random each day</option>
+        <span>Color scheme</span>
+        <select id="color-scheme">
+          <option value="mineral">Mineral</option>
+          <option value="oxide">Oxide</option>
+          <option value="nocturne">Nocturne</option>
         </select>
       </label>
 
       <label>
-        <span>Fixed simulation</span>
-        <select id="fixed-mode"></select>
+        <span>Minutes between simulation changes</span>
+        <input id="rotation-minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" value="1">
+        <small>Each physical experiment still runs and resets over one full minute.</small>
       </label>
+
+      <fieldset class="mode-selection" aria-describedby="mode-selection-note">
+        <legend>Included simulations</legend>
+        <div id="mode-options" class="mode-options"></div>
+        <p id="mode-selection-note" class="control-note">At least one simulation must remain enabled.</p>
+      </fieldset>
 
       <label>
         <span>View</span>
@@ -72,7 +78,7 @@
         </select>
       </label>
 
-      <p class="settings-note">Press S to configure · Space advances the fixed experiment · F enters fullscreen</p>
+      <p class="settings-note">Press S or ⌘, to configure · F enters fullscreen</p>
     </aside>
 
     <div id="technical-readout" class="technical-readout" hidden></div>
@@ -84,6 +90,7 @@
   <script src="src/glyph-materials.js"></script>
   <script src="src/foam.js"></script>
   <script src="src/simulations.js"></script>
+  <script src="src/transitions.js"></script>
   <script src="src/app.js"></script>
 </body>
 </html>

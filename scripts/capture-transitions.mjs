@@ -1,77 +1,83 @@
 import { chromium } from "playwright-core";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
-const work = path.join(repo, ".transition-capture-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const port = Number(process.env.TEMPUS_TRANSITION_PORT || 4177);
-const fps = 12;
-const segmentSeconds = 4;
-const boundaries = [
-  new Date(2026, 0, 1, 12, 1, 0, 0).getTime(),
-  new Date(2026, 0, 1, 12, 2, 0, 0).getTime(),
-  new Date(2026, 0, 1, 12, 4, 0, 0).getTime()
+const fps = 30;
+
+const examples = [
+  ["00:59", "fracture", "thermal"],
+  ["07:58", "wave", "granular"],
+  ["13:00", "voidcompression", "fracture"]
 ];
 
 await mkdir(output, { recursive: true });
-await rm(work, { recursive: true, force: true });
-await mkdir(work, { recursive: true });
-const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
-
+const browser = await chromium.launch({ executablePath: chrome, headless: true });
+const target = path.join(output, "tempus-agit-minute-transitions-v070.mp4");
+const movie = [];
 try {
-  await waitForServer(`http://127.0.0.1:${port}/`);
-  const browser = await chromium.launch({
-    executablePath: chrome,
-    headless: true,
-    args: ["--hide-scrollbars", "--disable-gpu-vsync"]
-  });
-  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
-  let outputFrame = 0;
-  for (const boundaryMs of boundaries) {
-    const segmentStart = boundaryMs - 1500;
-    const encodedStart = encodeURIComponent(new Date(segmentStart).toISOString());
-    await page.goto(
-      `http://127.0.0.1:${port}/?cadence=minute&format=hhmm&view=technical&ui=0&start=${encodedStart}`,
-      { waitUntil: "networkidle" }
-    );
-    for (let frame = 0; frame < segmentSeconds * fps; frame += 1) {
-      const nowMs = segmentStart + frame / fps * 1000;
-      await page.evaluate((value) => window.__chronoCaptureFrame(value), nowMs);
-      await page.screenshot({
-        path: path.join(work, `frame-${String(outputFrame).padStart(4, "0")}.jpg`),
-        type: "jpeg",
-        quality: 91
-      });
-      outputFrame += 1;
-    }
-  }
-  await browser.close();
+  for (const [time, from, to] of examples) {
+    const page = await browser.newPage({
+      timezoneId: "America/New_York", viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
+    });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const cdp = await page.context().newCDPSession(page);
+    const frames = [];
+    cdp.on("Page.screencastFrame", ({ data, sessionId, metadata }) => {
+      frames.push({ seconds: metadata.timestamp, jpeg: Buffer.from(data, "base64") });
+      void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+    });
 
-  const target = path.join(output, "tempus-agit-minute-transitions-v070.mp4");
+    const before = from === "fracture" || from === "voidfracture" ? 1.5 : 6.2;
+    const after = 10 - before;
+    const boundary = Date.parse(`2026-01-01T${time}:00-05:00`);
+    const url = pathToFileURL(path.join(repo, "index.html"));
+    url.search = new URLSearchParams({
+      cadence: "minute", format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
+    });
+    await page.goto(url.href);
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
+    // Relate the compositor's real timestamps to the app clock once. Let
+    // playback and mode selection run freely for the entire recorded segment.
+    const epoch = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(t => {
+      resolve(performance.timeOrigin + t - Number(document.body.dataset.frameNow));
+    })));
+    const phases = [];
+    for (const phase of ["withdraw", "recover", "morph", "reveal"]) {
+      await page.waitForFunction(([a, b, p]) => {
+        const state = document.body.dataset;
+        return state.transitionFrom === a && state.transitionTo === b && state.transitionPhase === p;
+      }, [from, to, phase], { timeout: 15000 });
+      phases.push(phase);
+    }
+    await page.waitForFunction(end => Number(document.body.dataset.frameNow) >= end, boundary + after * 1000);
+    await cdp.send("Page.stopScreencast");
+    await page.close();
+    if (errors.length) throw new Error(errors.join("\n"));
+    const start = (boundary + epoch) / 1000 - before;
+    if (!frames.length || frames[0].seconds > start || frames.at(-1).seconds < start + before + after - 0.25) {
+      throw new Error(`Incomplete real-time recording at ${time}`);
+    }
+    let i = 0;
+    for (let n = 0; n < (before + after) * fps; n++) {
+      const timestamp = start + n / fps;
+      while (i < frames.length - 1 && frames[i + 1].seconds <= timestamp) i++;
+      movie.push(frames[i].jpeg);
+    }
+    console.log(`${time} ${from} → ${to}: ${phases.join(", ")}`);
+  }
   const result = spawnSync("ffmpeg", [
-    "-y", "-loglevel", "error", "-framerate", String(fps),
-    "-i", path.join(work, "frame-%04d.jpg"),
-    "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-    "-pix_fmt", "yuv420p", "-movflags", "+faststart", target
-  ], { stdio: "inherit" });
-  if (result.status !== 0) throw new Error("ffmpeg failed for transition video");
+    "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-vcodec", "mjpeg",
+    "-i", "pipe:0", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+    "-movflags", "+faststart", target
+  ], { input: Buffer.concat(movie), stdio: ["pipe", "inherit", "inherit"] });
+  if (result.status !== 0) throw new Error(`Video encoding failed: ${result.error || result.status}`);
   console.log(target);
 } finally {
-  server.kill("SIGTERM");
-  await rm(work, { recursive: true, force: true });
-}
-
-async function waitForServer(url) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch (_) {}
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error("Local transition-review server did not start");
+  await browser.close();
 }

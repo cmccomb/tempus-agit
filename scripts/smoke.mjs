@@ -49,10 +49,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
 
+  const shapeClock = encodeURIComponent(new Date(2026, 0, 1, 12, 8, 3).toISOString());
   for (const mode of modes) {
     console.log(`smoke: ${mode}`);
     const progress = ["granular", "granularflow"].includes(mode) ? 0.03 : 0.55;
-    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0&start=${shapeClock}`, { waitUntil: "networkidle" });
     try {
       await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 60_000 });
     } catch (error) {
@@ -73,6 +74,27 @@ try {
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
+
+    // Check the very same draw call whose scene the scheduler captures.
+    const shape = await page.evaluate(() => new Promise(resolve => {
+      const draw = window.ChronoSimulations.draw;
+      window.ChronoSimulations.draw = (activeMode, env) => {
+        const readout = draw(activeMode, env);
+        window.ChronoSimulations.draw = draw;
+        const { loops, lattice } = window.ChronoTransitions.capture(env);
+        resolve({
+          slots: new Set(loops.map(loop => loop.slot)).size,
+          counters: loops.filter(loop => loop.slot === 4 && loop.hole).length,
+          finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
+          mesh: Boolean(lattice),
+          maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
+        });
+        return readout;
+      };
+    }));
+    if (shape.slots !== 5 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+      throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
+    }
   }
 
   for (const mode of ["aerodynamics", "internalflow"]) {
@@ -89,26 +111,35 @@ try {
   if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
   if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
-  const cadenceOptions = await page.locator("#selection-cadence option").evaluateAll((options) => options.map((option) => option.value));
-  if (cadenceOptions.includes("second")) throw new Error("Legacy second cadence remains in settings");
+  if (await page.locator("#selection-cadence").count()) {
+    throw new Error("Legacy cadence selector remains in settings");
+  }
+  const rotationControl = await page.locator("#rotation-minutes").getAttribute("min");
+  if (rotationControl !== "1") throw new Error("Rotation minutes must remain positive");
 
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 0, 59, 700).getTime());
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 100).getTime());
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 350).getTime());
-  const transition = await page.evaluate(() => ({
-    from: document.body.dataset.transitionFrom,
-    to: document.body.dataset.transitionTo,
-    progress: Number(document.body.dataset.transitionProgress),
-    width: document.querySelector("#transition")?.width
-  }));
-  if (!transition.from || !transition.to || transition.from === transition.to) throw new Error(`Transition modes failed: ${JSON.stringify(transition)}`);
-  if (!(transition.progress > 0 && transition.progress < 100) || !transition.width) {
-    throw new Error(`Transition canvas failed: ${JSON.stringify(transition)}`);
+  const boundary = new Date(2026, 0, 1, 12, 1).getTime();
+  const outgoing = await page.locator("#mode-name").textContent();
+  const fracture = /FRACTURE/.test(outgoing);
+  const sequenceStart = fracture ? boundary : boundary - 4700;
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
+  for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
+    await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
+    const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
+      || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
+      throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);
+    }
   }
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 1, 700).getTime());
-  const transitionFinished = await page.evaluate(() => document.body.dataset.transitionProgress || "");
-  if (transitionFinished) throw new Error(`Transition did not finish: ${transitionFinished}`);
+
+  const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
+  await page.goto(`http://127.0.0.1:${port}/?cadence=hour&start=${start}&ui=0`);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
+  const sameMode = await page.evaluate(() => ({ ...document.body.dataset }));
+  if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01") {
+    throw new Error(`Minute tick during a held mode: ${JSON.stringify(sameMode)}`);
+  }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
   console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
