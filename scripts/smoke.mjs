@@ -25,7 +25,6 @@ const solverSignatures = {
   optics: "GEOMETRIC OPTICS",
   waveguide: "INTERNAL NUMERAL WAVEGUIDE",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
-  magnetism: "RANDOM-FIELD ISING MAGNET",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
   solidification: "DIRECTIONAL SOLIDIFICATION",
