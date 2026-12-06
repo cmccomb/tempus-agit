@@ -5,17 +5,29 @@ import { fileURLToPath } from "node:url";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const port = Number(process.env.CHRONO_SMOKE_PORT || 4175);
-const modes = ["thermal", "wave", "reaction", "orbital", "aerodynamics", "structural", "fracture", "granular", "electrostatics"];
+const port = Number(process.env.TEMPUS_SMOKE_PORT || process.env.CHRONO_SMOKE_PORT || 4175);
+const modes = [
+  "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
+  "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
+  "structural", "fracture", "granular", "granularflow", "electrostatics"
+];
 const solverSignatures = {
   thermal: "HEAT EQUATION",
+  thermalfield: "DIRICHLET HEATERS",
   wave: "2D WAVE EQUATION",
+  wavescattering: "ACOUSTIC WAVE SCATTERING",
   reaction: "FITZHUGH–NAGUMO",
+  reactionfield: "EXCITABLE FIELD",
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
+  internalflow: "START FROM REST",
+  seismic: "DAMPED SHEAR-WAVE CONTINUUM",
+  voidcompression: "NUMERAL VOIDS",
+  voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
   granular: "2D HARD-DISK DEM",
+  granularflow: "EXTERNAL 2D HARD-DISK DEM",
   electrostatics: "DISTRIBUTED NUMERAL ELECTRODES"
 };
 const errors = [];
@@ -50,6 +62,14 @@ try {
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
   }
 
+  for (const mode of ["aerodynamics", "internalflow"]) {
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0&view=technical&ui=0`, { waitUntil: "networkidle" });
+    const initialReadout = await page.locator("#technical-readout").textContent();
+    if (!initialReadout?.includes("UIN 0.00 m/s")) {
+      throw new Error(`${mode} did not start from rest: ${initialReadout}`);
+    }
+  }
+
   await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
   await page.waitForFunction(() => /^\d{2}:\d{2}:\d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
   const secondsClock = await page.locator("#clock").textContent();
@@ -58,9 +78,27 @@ try {
   if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
   const cadenceOptions = await page.locator("#selection-cadence option").evaluateAll((options) => options.map((option) => option.value));
   if (cadenceOptions.includes("second")) throw new Error("Legacy second cadence remains in settings");
+
+  await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
+  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 0, 59, 700).getTime());
+  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 100).getTime());
+  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 350).getTime());
+  const transition = await page.evaluate(() => ({
+    from: document.body.dataset.transitionFrom,
+    to: document.body.dataset.transitionTo,
+    progress: Number(document.body.dataset.transitionProgress),
+    width: document.querySelector("#transition")?.width
+  }));
+  if (!transition.from || !transition.to || transition.from === transition.to) throw new Error(`Transition modes failed: ${JSON.stringify(transition)}`);
+  if (!(transition.progress > 0 && transition.progress < 100) || !transition.width) {
+    throw new Error(`Transition canvas failed: ${JSON.stringify(transition)}`);
+  }
+  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 1, 700).getTime());
+  const transitionFinished = await page.evaluate(() => document.body.dataset.transitionProgress || "");
+  if (transitionFinished) throw new Error(`Transition did not finish: ${transitionFinished}`);
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log(`Browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
+  console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
 } finally {
   server.kill("SIGTERM");
 }

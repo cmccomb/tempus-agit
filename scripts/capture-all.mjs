@@ -5,23 +5,36 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = path.resolve(process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
-const work = path.join(repo, ".capture-all-work");
+const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
+const work = path.join(repo, ".capture-all-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const port = Number(process.env.CHRONO_ALL_PORT || 4176);
+const port = Number(process.env.TEMPUS_ALL_PORT || process.env.CHRONO_ALL_PORT || 4176);
 const fps = 12;
 const secondsPerMode = 4;
-const modes = [
+const modeCatalog = [
   "thermal",
+  "thermalfield",
   "wave",
+  "wavescattering",
   "reaction",
+  "reactionfield",
   "orbital",
   "aerodynamics",
+  "internalflow",
+  "seismic",
+  "voidcompression",
+  "voidfracture",
   "structural",
   "fracture",
   "granular",
+  "granularflow",
   "electrostatics"
 ];
+const requestedModes = (process.env.TEMPUS_CAPTURE_MODES || "")
+  .split(",")
+  .map((mode) => mode.trim())
+  .filter((mode) => modeCatalog.includes(mode));
+const modes = requestedModes.length ? requestedModes : modeCatalog;
 
 await mkdir(output, { recursive: true });
 await rm(work, { recursive: true, force: true });
@@ -55,7 +68,12 @@ try {
   }
   await browser.close();
 
-  const target = path.join(output, "chronophysics-all-modes-v060.mp4");
+  const target = path.join(
+    output,
+    modes.length === modeCatalog.length
+      ? "tempus-agit-all-modes-v070.mp4"
+      : `tempus-agit-${modes.join("-")}-preview-v070.mp4`
+  );
   const result = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", String(fps),
     "-i", path.join(work, "frame-%05d.png"),
@@ -66,6 +84,7 @@ try {
   console.log(target);
 } finally {
   server.kill("SIGTERM");
+  await rm(work, { recursive: true, force: true });
 }
 
 async function waitForServer(url) {

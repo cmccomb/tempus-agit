@@ -1,97 +1,135 @@
-# Chronophysics
+<div align="center">
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.6.1 gives every experiment one complete minute and makes the numeral geometry part of every solved domain, obstacle, lattice, vessel, or source distribution.
+# TEMPUS AGIT
 
-## v0.6 controls
+### *Time acts.*
 
-- **Clock:** `HH:MM` or `HH:MM:SS`.
-- **Simulation selection:** fixed, or reproducibly randomized each minute, hour, or day.
-- **Experiment duration:** one full minute.
-- **View:** restrained museum mode or technical annotations.
+[![Tests](https://github.com/cmccomb/tempus-agit/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/cmccomb/tempus-agit/actions/workflows/tests.yml)
+[![macOS 13 and later](https://img.shields.io/badge/macOS-13%2B-30363d)](#install-on-macos)
+[![Code license MIT](https://img.shields.io/badge/code_license-MIT-28613c)](LICENSE)
 
-The default is `HH:MM`, a new random experiment each minute, and a complete one-minute physical cycle. Optional seconds affect only the compact header; the simulated numeral domain remains `HH:MM` and never switches or resets each second.
+A physical clock in which numerals become solved fields, domains, vessels, obstacles, and structures.
 
-## Simulations
+[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/download/v0.7.0/Tempus-Agit-0.7.0-macOS-universal.zip) · [Run locally](#run) · [Review the physics](#physics-not-effects) · [Build from source](#macos-display-app)
 
-The release includes nine simulation modes:
+</div>
 
-1. Thermal diffusion
-2. Wave propagation
-3. Reaction–diffusion
-4. Orbital mechanics
-5. Aerodynamics
-6. Structural mechanics
-7. Fracture mechanics
-8. Granular mechanics
-9. Electrostatics
+![Contact sheet showing all 17 Tempus Agit simulations](docs/media/tempus-agit-overview.png)
 
-The v0.6 mechanics modes are purposefully legible without their labels:
+---
 
-- Aerodynamics sends a solved flow from top to bottom so wakes and vorticity develop around the numeral walls and through their gaps.
-- Structural mechanics compresses the actual numeral spring lattice between independent supports and load platens; geometric imperfection lets the solved network displace laterally under increasing load.
-- Fracture mechanics pulls each digit between its own top and bottom grips. Strain-driven cohesive damage irreversibly removes failed lattice bonds, so the visible gaps are failed connections rather than a drawn crack overlay. Punctuation is unloaded.
-- Granular mechanics fills the numeral strokes with finite-radius DEM grains. Gravity, grain contacts, wall contacts, restitution, and friction create the bottom trails, jams, and deposited piles.
+## Install on macOS
 
-## Physics models and assumptions
+[Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.7.0/Tempus-Agit-0.7.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
 
-Every mode evolves from a governing physical model rather than a decorative motion rule. They are reduced-order experiments intended for real-time display, not engineering-validation or design-certification solvers.
+Tempus Agit fills the active display and leaves with Escape or Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
-| Mode | Governing model | Explicit assumption |
+## The premise
+
+Most animated clocks place motion behind a conventional time display. Tempus Agit instead makes the displayed numerals part of each governing model. A numeral can be a membrane, a pipe, a field source, a no-slip obstacle, a granular vessel, a spring lattice, or a void in a loaded plate.
+
+Each experiment occupies one complete minute. The physics does not restart every second, and the large foreground clock has been removed. The simulation itself must carry the time.
+
+## Three relationships between time and physics
+
+| Geometry relationship | What the numerals become | Experiments |
 | --- | --- | --- |
-| Thermal diffusion | Explicit finite-difference heat equation | Numeral strokes are the solid domain; a time-varying top platen drives two heating/cooling cycles over the minute |
-| Wave propagation | High-resolution finite-difference 2D wave equation | Numeral strokes are fixed-boundary vibrating membranes driven by two Ricker pulses |
-| Reaction–diffusion | Finite-difference FitzHugh–Nagumo excitable-medium PDE integration | Each connected numeral region is a no-flux reaction domain driven by four bounded stimulus pulses |
-| Orbital mechanics | Velocity-Verlet integration of collisionless test bodies in a fixed softened gravity field | Sampled numeral pixels are fixed source masses; this is a restricted field, not mutually interacting N-body dynamics |
-| Aerodynamics | D2Q9 BGK lattice–Boltzmann CFD with halfway bounce-back | A 2D, low-Mach lattice flow enters at the top, exits at the bottom, wraps laterally, and treats numeral cells as no-slip solids |
-| Structural mechanics | Geometrically nonlinear spring-network relaxation under prescribed end shortening | Each digit uses its actual triangulated numeral topology; it is a qualitative quasi-static lattice model, not a calibrated finite-element design analysis |
-| Fracture mechanics | The same equilibrated lattice with heterogeneous irreversible cohesive bond damage | Each digit is an independently gripped notched coupon; failure thresholds are illustrative material parameters |
-| Granular mechanics | 2D hard-disk discrete-element dynamics with gravity, impulse contact, restitution, and Coulomb friction | 800–1100 visible disks are representative macro-grains; trapped grains remain where the numeral geometry physically jams them |
-| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Sampled numeral pixels are prescribed positive and negative point charges, not a conductor-equilibrium solve |
+| **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, internal pipe flow, granular hourglasses |
+| **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, gravity, electrostatics |
+| **Physical proxy** | The material object, support geometry, or void pattern | compression, cohesive fracture, shake-table dynamics, negative-space compression, negative-space fracture |
 
-The technical readout names the active solver and reports its state. Color is normalized for legibility, but the evolving state comes from the equations above. These are honest real-time reduced models, not engineering-validation solvers. In every mode, the numeral is the physical domain, boundary, obstacle, mass, lattice, vessel, or source distribution—not a passive foreground label. Only a compact header timestamp remains as a reference.
+The shared renderer owns framing, numeral presence, transition timing, and geometry profiles. Individual modes supply boundary conditions and governing equations. This keeps complementary experiments visually related without pretending that different physical systems should respond identically.
+
+## Seventeen experiments
+
+| Family | Internal or positive geometry | External or complementary geometry |
+| --- | --- | --- |
+| Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
+| Wave | high-resolution vibrating numeral membranes | acoustic wavefronts scattered by rigid numeral obstacles |
+| Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
+| Fluid | D2Q9 lattice–Boltzmann flow through numeral-shaped pipes | top-to-bottom D2Q9 CFD around no-slip numerals |
+| Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
+| Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
+| Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
+| Gravity | — | collisionless velocity-Verlet trajectories in a fixed numeral gravity field |
+| Electrostatics | — | numeral electrodes with Coulomb superposition and a weak band-limited external field |
+
+## Physics, not effects
+
+Every visible state is produced by a reduced governing model:
+
+- explicit finite-difference heat and wave equations;
+- FitzHugh–Nagumo reaction–diffusion integration;
+- D2Q9 BGK lattice–Boltzmann fluid dynamics with bounce-back walls;
+- velocity-Verlet integration in a softened gravitational field;
+- geometrically nonlinear spring networks under displacement control;
+- damped finite-difference shear-wave dynamics under prescribed base motion;
+- irreversible cohesive bond damage;
+- hard-disk discrete-element dynamics with impulse contact, restitution, gravity, and Coulomb friction;
+- Coulomb field superposition with time-varying external forcing.
+
+These are honest real-time, reduced-order experiments. They are appropriate for visualization and qualitative comparison, not engineering certification or design analysis. The technical view names the active solver, reports its state, and states the primary assumptions.
+
+## Minute boundaries
+
+Experiments still reset on exact minute boundaries, but the screen no longer fades to black. A 1.45-second field handoff preserves the outgoing solved frame while staggered spatial bands reveal the incoming experiment beneath it. The same timing applies to every solver, including fixed-mode resets and changes between geometry categories.
+
+Electrostatics now uses a physical RC step response with a 0.18-second time constant. Once charged, a weak band-limited external electric field shifts the established field lines in the same spirit that inlet perturbations sustain structure in the CFD modes.
+
+Field diagnostics are selected by the governing state rather than added as generic decoration. Vector fields use sparse integral curves (CFD streamlines, electric field lines, and Fourier heat-flux paths); scalar wave and reaction fields remain contour-like; mechanics exposes axial load paths and cohesive failures. The shared tracer uses bilinear field sampling and midpoint integration, and never adds moving marker particles.
+
+## Controls
+
+- **Clock:** `HH:MM` or compact `HH:MM:SS` in the header.
+- **Selection:** fixed, or reproducibly randomized each minute, hour, or day.
+- **Experiment:** always one complete minute.
+- **View:** restrained museum presentation or technical annotations.
+- **Keyboard:** `S` opens settings, `F` enters fullscreen, and Space advances a fixed experiment.
+
+The optional seconds display does not change the simulated `HH:MM` geometry or restart the solver.
 
 ## Run
 
-No runtime dependencies are required:
+The browser application has no runtime dependencies:
 
 ```sh
 python3 -m http.server 4173
 open http://localhost:4173
 ```
 
-Press `S` for settings, `F` for browser fullscreen, and Space to advance a fixed simulation.
-
-## Test and review
+## Test and visual review
 
 ```sh
 npm install
 npm test
+npm run test:browser
 npm run review
-npm run capture
 npm run capture:all
 ```
 
-The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. Each individual MP4 is 60 seconds long and uses explicit one-to-one virtual-time stepping, so a full-minute experiment cannot drift across interval boundaries while screenshots are encoded.
+The automated browser test opens every active solver. The review workflow samples early, middle, late, and boundary states for all modes. Video capture drives the actual application with explicit virtual-time stepping so pacing, resets, and the complete minute can be reviewed without wall-clock drift.
+
+Useful deterministic URLs include:
+
+```text
+?mode=internalflow&view=technical
+?mode=voidfracture&p=0.75&view=technical
+?cadence=minute&format=seconds
+?start=2026-01-01T12:34:00&rate=7.5
+```
 
 ## macOS display app
 
 ```sh
 npm run build:mac
-open build/Chronophysics.app
+open "build/Tempus Agit.app"
 ```
 
-The native wrapper uses WKWebView, fills the current display, and exits with Escape. It is a stand-alone display app rather than a ScreenSaverEngine plug-in.
+The native wrapper uses WKWebView, fills the active display, and exits with Escape or Command-Q. It is a stand-alone display application rather than a ScreenSaverEngine plug-in.
 
-## Reproducible review URLs
+## Name
 
-The app accepts query parameters for validation and capture:
-
-- `mode=granular`
-- `cadence=minute|hour|day|fixed`
-- `format=hhmm|seconds`
-- `view=museum|technical`
-- `p=0.5` to freeze experiment progress
-- `start=2026-01-01T12:34:00&rate=7.5` for accelerated wall-clock playback
+*Tempus agit* means “time acts” or “time drives.” The name shifts the familiar *tempus fugit* away from passive passage: here, the minute applies load, launches waves, moves matter, and changes fields.
 
 ## License
 

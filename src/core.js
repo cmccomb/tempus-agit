@@ -7,13 +7,21 @@
 
   const MODES = Object.freeze([
     "thermal",
+    "thermalfield",
     "wave",
+    "wavescattering",
     "reaction",
+    "reactionfield",
     "orbital",
     "aerodynamics",
+    "internalflow",
+    "seismic",
+    "voidcompression",
+    "voidfracture",
     "structural",
     "fracture",
     "granular",
+    "granularflow",
     "electrostatics"
   ]);
 
@@ -115,7 +123,7 @@
   function pickMode(nowMs, cadence, fixedMode) {
     if (cadence === "fixed") return MODES.includes(fixedMode) ? fixedMode : DEFAULTS.fixedMode;
     const bucket = bucketFor(nowMs, cadence);
-    const index = hashString(`chronophysics:${cadence}:${bucket}`) % MODES.length;
+    const index = hashString(`tempus-agit:${cadence}:${bucket}`) % MODES.length;
     return MODES[index];
   }
 
@@ -140,6 +148,12 @@
     const onset = Number(onsetStrain);
     const failure = Math.max(onset + 1e-12, Number(failureStrain));
     return smoothstep(onset, failure, Number(strain));
+  }
+
+  function rcStepResponse(elapsedSeconds, timeConstantSeconds) {
+    const elapsed = Math.max(0, Number(elapsedSeconds) || 0);
+    const timeConstant = Math.max(1e-6, Number(timeConstantSeconds) || 0);
+    return clamp(1 - Math.exp(-elapsed / timeConstant));
   }
 
   function electricField(x, y, charges) {
@@ -184,6 +198,7 @@
     formatClock,
     formatElapsed,
     cohesiveDamage,
+    rcStepResponse,
     electricField,
     sanitizeSettings
   };

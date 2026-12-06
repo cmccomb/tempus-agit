@@ -5,21 +5,21 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Chronophysics</string>
+  <string>Tempus Agit</string>
   <key>CFBundleExecutable</key>
-  <string>Chronophysics</string>
+  <string>TempusAgit</string>
   <key>CFBundleIdentifier</key>
-  <string>com.mccomb.chronophysics</string>
+  <string>com.mccomb.tempusagit</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Chronophysics</string>
+  <string>Tempus Agit</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-	<string>0.6.1</string>
+	<string>0.7.0</string>
   <key>CFBundleVersion</key>
-  <string>11</string>
+  <string>13</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>

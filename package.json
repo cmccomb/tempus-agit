@@ -1,8 +1,8 @@
 {
-  "name": "chronophysics",
-  "version": "0.6.1",
+  "name": "tempus-agit",
+  "version": "0.7.0",
   "private": false,
-  "description": "A clock whose passage of time is expressed through physical experiments.",
+  "description": "A physical clock in which numerals become solved fields, domains, and structures.",
   "type": "commonjs",
   "scripts": {
     "test": "node --test tests/*.test.js",
@@ -10,6 +10,7 @@
     "serve": "python3 -m http.server 4173",
     "capture": "node scripts/capture.mjs",
     "capture:all": "node scripts/capture-all.mjs",
+    "capture:transitions": "node scripts/capture-transitions.mjs",
     "review": "node scripts/review.mjs",
     "build:mac": "bash scripts/build-macos.sh"
   },

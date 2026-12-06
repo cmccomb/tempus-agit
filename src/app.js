@@ -7,6 +7,8 @@
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const foreground = document.getElementById("foreground");
   const fg = foreground.getContext("2d", { alpha: true, desynchronized: true });
+  const transitionCanvas = document.getElementById("transition");
+  const transitionCtx = transitionCanvas.getContext("2d", { alpha: true, desynchronized: true });
   const stage = document.getElementById("stage");
   const clock = document.getElementById("clock");
   const modeName = document.getElementById("mode-name");
@@ -23,7 +25,8 @@
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
-  const STORAGE_KEY = "chronophysics:v0.6:settings";
+  const STORAGE_KEY = "tempus-agit:v0.7:settings";
+  const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
   const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
 
   let settings = loadSettings();
@@ -42,6 +45,10 @@
   let manualNowMs = null;
   let selectionBucket = null;
   let selectedMode = "";
+  let lastVisualStateKey = "";
+  let lastRenderedMode = "";
+  let transitionState = null;
+  const transitionDurationMs = 1450;
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
   const suppliedRate = Number(params.get("rate"));
@@ -62,10 +69,15 @@
   resize();
   installEvents();
   requestAnimationFrame(frame);
+  window.setInterval(() => {
+    const now = performance.now();
+    if (now - lastFrame > 250) frame(now);
+  }, 100);
 
   function loadSettings() {
     try {
-      return Core.sanitizeSettings(JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"));
+      const stored = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "{}";
+      return Core.sanitizeSettings(JSON.parse(stored));
     } catch (_) {
       return { ...Core.DEFAULTS };
     }
@@ -144,6 +156,7 @@
       saveSettings();
       syncControls();
       lastMode = "";
+      selectionBucket = null;
     }
   }
 
@@ -189,8 +202,14 @@
     canvas.height = Math.round(height * dpr);
     foreground.width = Math.round(width * dpr);
     foreground.height = Math.round(height * dpr);
+    transitionCanvas.width = Math.round(width * dpr);
+    transitionCanvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
+    transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
+    transitionState = null;
+    clearTransitionMetadata();
     currentMaskKey = "";
   }
 
@@ -217,6 +236,12 @@
     }
     const mode = selectedMode;
     const experiment = Core.experimentState(nowMs, progressOverride);
+    const experimentBucket = Core.bucketFor(nowMs, experiment.cadence);
+    const visualStateKey = `${experimentBucket}:${mode}:${physicalText}`;
+    if (lastVisualStateKey && visualStateKey !== lastVisualStateKey && renderedFrames > 0) {
+      beginTransition(nowMs, lastRenderedMode || mode, mode);
+    }
+    lastVisualStateKey = visualStateKey;
 
     if (text !== lastClockText) {
       clock.textContent = text;
@@ -224,11 +249,6 @@
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
     }
-    if (mode !== lastMode) {
-      modeName.textContent = Simulations.META[mode].name;
-      lastMode = mode;
-    }
-
     const mask = digitMask(physicalText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
@@ -255,6 +275,13 @@
       mode
     });
 
+    const transition = renderTransition(nowMs);
+    const visibleMode = transition && transition.progress < 0.52 ? transition.fromMode : mode;
+    if (visibleMode !== lastMode) {
+      modeName.textContent = Simulations.META[visibleMode].name;
+      lastMode = visibleMode;
+    }
+
     updateTelemetry(mode, experiment, readout);
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
@@ -264,7 +291,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.6.1",
+          version: "0.7.0",
           clock: text,
           mode,
           width,
@@ -274,8 +301,93 @@
       }
       playbackReported = true;
     }
+    lastRenderedMode = mode;
     lastFrame = frameTime;
     requestAnimationFrame(frame);
+  }
+
+  function beginTransition(nowMs, fromMode, toMode) {
+    const snapshot = document.createElement("canvas");
+    snapshot.width = canvas.width;
+    snapshot.height = canvas.height;
+    const snapshotCtx = snapshot.getContext("2d", { alpha: false });
+    snapshotCtx.drawImage(canvas, 0, 0);
+    snapshotCtx.drawImage(foreground, 0, 0);
+    transitionState = {
+      snapshot,
+      startMs: nowMs,
+      fromMode,
+      toMode,
+      profile: Simulations.profileFor(fromMode),
+      seed: Core.hashString(`${fromMode}:${toMode}:${Math.round(nowMs / 60_000)}`)
+    };
+    document.body.classList.add("is-transitioning");
+    document.body.dataset.transitionFrom = fromMode;
+    document.body.dataset.transitionTo = toMode;
+  }
+
+  function renderTransition(nowMs) {
+    transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
+    transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
+    if (!transitionState) return null;
+
+    const progress = Core.clamp((nowMs - transitionState.startMs) / transitionDurationMs);
+    if (progress >= 1) {
+      transitionState = null;
+      clearTransitionMetadata();
+      return null;
+    }
+
+    const source = transitionState.snapshot;
+    const widthPx = transitionCanvas.width;
+    const heightPx = transitionCanvas.height;
+    const verticalBands = transitionState.profile.transitionAxis !== "horizontal";
+    const extent = verticalBands ? widthPx : heightPx;
+    const bandWidth = Math.max(24, Math.round(42 * dpr));
+    const sweep = Core.smoothstep(0, 0.78, progress) * extent * 0.5;
+    for (let position = 0, band = 0; position < extent; position += bandWidth, band += 1) {
+      const drawWidth = Math.min(bandWidth + 1, extent - position);
+      const centerDistance = Math.abs((position + drawWidth * 0.5) / extent - 0.5) * 2;
+      const jitter = Core.random01(transitionState.seed + band * 7919);
+      const delay = centerDistance * 0.18 + jitter * 0.035;
+      const local = Core.clamp((progress - delay) / Math.max(0.001, 1 - delay));
+      const alpha = 1 - Core.smoothstep(0, 1, local);
+      const displacement = Math.sin(local * Math.PI) * (jitter - 0.5)
+        * transitionState.profile.displacement * dpr;
+      transitionCtx.globalAlpha = alpha;
+      if (verticalBands) {
+        transitionCtx.drawImage(source, position, 0, drawWidth, heightPx, position, displacement, drawWidth, heightPx);
+      } else {
+        transitionCtx.drawImage(source, 0, position, widthPx, drawWidth, displacement, position, widthPx, drawWidth);
+      }
+    }
+
+    const center = extent * 0.5;
+    const lineAlpha = Math.sin(progress * Math.PI) * 0.2;
+    transitionCtx.globalAlpha = lineAlpha;
+    transitionCtx.fillStyle = Simulations.COLORS.cyan;
+    transitionCtx.fillStyle = Simulations.COLORS.orange;
+    if (verticalBands) {
+      transitionCtx.fillStyle = Simulations.COLORS.cyan;
+      transitionCtx.fillRect(center - sweep, 0, Math.max(1, dpr), heightPx);
+      transitionCtx.fillStyle = Simulations.COLORS.orange;
+      transitionCtx.fillRect(center + sweep, 0, Math.max(1, dpr), heightPx);
+    } else {
+      transitionCtx.fillStyle = Simulations.COLORS.cyan;
+      transitionCtx.fillRect(0, center - sweep, widthPx, Math.max(1, dpr));
+      transitionCtx.fillStyle = Simulations.COLORS.orange;
+      transitionCtx.fillRect(0, center + sweep, widthPx, Math.max(1, dpr));
+    }
+    transitionCtx.globalAlpha = 1;
+    document.body.dataset.transitionProgress = (progress * 100).toFixed(1);
+    return { ...transitionState, progress };
+  }
+
+  function clearTransitionMetadata() {
+    document.body.classList.remove("is-transitioning");
+    delete document.body.dataset.transitionFrom;
+    delete document.body.dataset.transitionTo;
+    delete document.body.dataset.transitionProgress;
   }
 
   function updateTelemetry(mode, experiment, readout) {

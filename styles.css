@@ -47,7 +47,8 @@ select { font: inherit; }
 }
 
 #simulation,
-#foreground {
+#foreground,
+#transition {
   position: absolute;
   inset: 0;
   display: block;
@@ -58,6 +59,11 @@ select { font: inherit; }
 #simulation { z-index: 1; }
 
 #foreground {
+  z-index: 3;
+  pointer-events: none;
+}
+
+#transition {
   z-index: 4;
   pointer-events: none;
 }

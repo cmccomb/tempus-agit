@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 — Tempus Agit
+
+- Renamed Chronophysics to Tempus Agit: *time acts*.
+- Organized the renderer around three geometry relationships: internal domains, external fields, and physical proxies.
+- Added complementary external thermal, wave-scattering, reaction-field, and granular-flow experiments.
+- Added internal numeral-pipe CFD using the same D2Q9 lattice–Boltzmann kernel as external aerodynamics.
+- Added base-excited shake-table dynamics as a damped shear-wave continuum with prescribed numeral-base motion.
+- Added negative-space compression and cohesive fracture of plates containing numeral-shaped voids.
+- Replaced black minute resets with a 1.45-second direct field handoff between outgoing and incoming experiments.
+- Replaced the minute-long electrostatic fade with an RC step response and added a weak band-limited external electric field.
+- Added a shared bilinear, midpoint-integrated field-line tracer; CFD streamlines are smoother and no longer carry decorative moving particles.
+- Added Fourier heat-flux paths selected automatically for internal and external thermal fields.
+- Added a weak band-limited pulsatile inlet to internal numeral-pipe flow so the solved field remains active across the minute.
+- Added explicit, labeled deformation magnification to compression and fracture while preserving solved strains and reactions.
+- Expanded deterministic browser, frame, and video review across all 17 modes.
+- Added a stale-frame fallback for WKWebView hosts that suspend `requestAnimationFrame`, with native playback receipts for installed-build verification.
+- Added a labeled 17-mode README contact sheet, universal Intel/Apple-silicon packaging, CI, secret scanning, and a security policy.
+
 ## 0.6.1
 
 - Expanded thermal diffusion to a 192-column physical grid with a time-varying top platen and two complete heating/cooling cycles across the minute.

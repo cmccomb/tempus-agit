@@ -3,5 +3,6 @@ build/
 artifacts/
 .capture-work/
 .capture-all-work/
+.transition-capture-work/
 .review-work/
 .DS_Store

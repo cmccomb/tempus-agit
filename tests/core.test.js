@@ -2,9 +2,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Core = require("../src/core.js");
 
-test("ships the complete nine-mode simulation library", () => {
-  assert.equal(Core.MODES.length, 9);
-  assert.deepEqual(Core.MODES.slice(-3), ["fracture", "granular", "electrostatics"]);
+test("ships the complete seventeen-mode simulation library", () => {
+  assert.equal(Core.MODES.length, 17);
+  assert.deepEqual(Core.MODES.slice(-3), ["granular", "granularflow", "electrostatics"]);
+  assert.ok(Core.MODES.includes("internalflow"));
+  assert.ok(Core.MODES.includes("seismic"));
+  assert.ok(Core.MODES.includes("voidfracture"));
 });
 
 test("formats HH:MM without seconds", () => {
@@ -83,6 +86,13 @@ test("cohesive damage follows its traction-separation thresholds", () => {
   assert.equal(Core.cohesiveDamage(0.001, 0.002, 0.004), 0);
   assert.equal(Core.cohesiveDamage(0.004, 0.002, 0.004), 1);
   assert.ok(Core.cohesiveDamage(0.003, 0.002, 0.004) > 0);
+});
+
+test("RC step response charges rapidly and remains bounded", () => {
+  assert.equal(Core.rcStepResponse(0, 0.18), 0);
+  assert.ok(Core.rcStepResponse(0.18, 0.18) > 0.63);
+  assert.ok(Core.rcStepResponse(0.9, 0.18) > 0.99);
+  assert.ok(Core.rcStepResponse(60, 0.18) <= 1);
 });
 
 test("Coulomb field respects symmetry for equal charges", () => {

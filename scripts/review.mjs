@@ -1,18 +1,46 @@
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = path.resolve(process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
-const work = path.join(repo, ".review-work");
+const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
+const work = path.join(repo, ".review-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const port = Number(process.env.CHRONO_REVIEW_PORT || 4174);
-const modes = ["structural", "fracture", "granular"];
-const progress = [0.02, 0.24, 0.5, 0.76, 0.98];
+const port = Number(process.env.TEMPUS_REVIEW_PORT || process.env.CHRONO_REVIEW_PORT || 4174);
+const modeCatalog = [
+  "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
+  "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
+  "structural", "fracture", "granular", "granularflow", "electrostatics"
+];
+const requestedModes = (process.env.TEMPUS_REVIEW_MODES || "")
+  .split(",")
+  .map((mode) => mode.trim())
+  .filter((mode) => modeCatalog.includes(mode));
+const modes = requestedModes.length ? requestedModes : modeCatalog;
+const progress = [0, 0.25, 0.5, 0.75, 0.95];
 const allModesWork = path.join(work, "all-modes");
-const allModes = ["thermal", "wave", "reaction", "orbital", "aerodynamics", "structural", "fracture", "granular", "electrostatics"];
+const allModes = modes;
+const modeNames = {
+  thermal: "Thermal diffusion",
+  thermalfield: "External thermal field",
+  wave: "Wave propagation",
+  wavescattering: "Wave scattering",
+  reaction: "Reaction–diffusion",
+  reactionfield: "External reaction field",
+  orbital: "Orbital mechanics",
+  aerodynamics: "Aerodynamics",
+  internalflow: "Internal pipe flow",
+  seismic: "Shake-table dynamics",
+  voidcompression: "Negative-space compression",
+  voidfracture: "Negative-space fracture",
+  structural: "Structural mechanics",
+  fracture: "Fracture mechanics",
+  granular: "Granular mechanics",
+  granularflow: "External granular flow",
+  electrostatics: "Electrostatics"
+};
 
 await mkdir(output, { recursive: true });
 await rm(work, { recursive: true, force: true });
@@ -43,29 +71,47 @@ try {
     await page.screenshot({ path: path.join(allModesWork, `${String(modeIndex).padStart(2, "0")}-${mode}.png`) });
     modeIndex += 1;
   }
+
+  const focused = modes.length !== modeCatalog.length;
+  const prefix = focused ? `tempus-agit-${modes.join("-")}` : "tempus-agit";
+  const allModesContact = path.join(
+    output,
+    focused ? `${prefix}-modes-review-v070.png` : "tempus-agit-all-modes-review-v070.png"
+  );
+  const cards = [];
+  for (let cardIndex = 0; cardIndex < allModes.length; cardIndex += 1) {
+    const mode = allModes[cardIndex];
+    const source = await readFile(path.join(allModesWork, `${String(cardIndex).padStart(2, "0")}-${mode}.png`));
+    cards.push(`<figure><img src="data:image/png;base64,${source.toString("base64")}"><figcaption>${modeNames[mode]}</figcaption></figure>`);
+  }
+  await page.setViewportSize({ width: 2400, height: 1080 });
+  await page.setContent(`<!doctype html><style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 2400px; height: 1080px; overflow: hidden; background: #080b0e; }
+    body { display: grid; grid-template-columns: repeat(5, 480px); grid-template-rows: repeat(4, 270px); }
+    figure { position: relative; width: 480px; height: 270px; margin: 0; overflow: hidden; background: #080b0e; }
+    img { display: block; width: 480px; height: 270px; object-fit: cover; }
+    figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 24px 16px 12px; color: #d8dde1;
+      background: linear-gradient(transparent, rgba(8, 11, 14, 0.94)); font: 600 16px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em; text-transform: uppercase; }
+  </style>${cards.join("")}`);
+  await page.screenshot({ path: allModesContact });
   await browser.close();
 
-  const contact = path.join(output, "chronophysics-mechanics-review-v060.png");
+  const contact = path.join(output, `${prefix}-full-interval-review-v070.png`);
   const result = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", "1", "-pattern_type", "glob",
     "-i", path.join(work, "*.png"),
-    "-vf", "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2:color=#080b0e,tile=5x3",
+    "-vf", `scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2:color=#080b0e,tile=5x${modes.length}`,
     "-frames:v", "1", contact
   ], { stdio: "inherit" });
   if (result.status !== 0) throw new Error("ffmpeg contact sheet failed");
   console.log(contact);
 
-  const allModesContact = path.join(output, "chronophysics-all-modes-review-v060.png");
-  const allModesResult = spawnSync("ffmpeg", [
-    "-y", "-loglevel", "error", "-framerate", "1", "-pattern_type", "glob",
-    "-i", path.join(allModesWork, "*.png"),
-    "-vf", "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2:color=#080b0e,tile=3x3",
-    "-frames:v", "1", allModesContact
-  ], { stdio: "inherit" });
-  if (allModesResult.status !== 0) throw new Error("ffmpeg all-modes contact sheet failed");
   console.log(allModesContact);
 } finally {
   server.kill("SIGTERM");
+  await rm(work, { recursive: true, force: true });
 }
 
 async function waitForServer(url) {
