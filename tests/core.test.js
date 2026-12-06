@@ -18,10 +18,10 @@ test("formats HH:MM:SS with tabular padding", () => {
 });
 
 test("defines exact physical experiment intervals", () => {
-  assert.equal(Core.intervalMs("second"), 1000);
   assert.equal(Core.intervalMs("minute"), 60_000);
   assert.equal(Core.intervalMs("hour"), 3_600_000);
   assert.equal(Core.intervalMs("day"), 86_400_000);
+  assert.throws(() => Core.intervalMs("second"), /Unknown cadence/);
 });
 
 test("minute progress covers the complete minute", () => {
@@ -48,15 +48,6 @@ test("calendar buckets include the local UTC offset at repeated hours", () => {
   assert.match(key, /^2026-07-04T12@-?\d+$/);
 });
 
-test("sync duration follows a random selection cadence", () => {
-  assert.equal(Core.resolveDuration("sync", "second"), "second");
-  assert.equal(Core.resolveDuration("sync", "hour"), "hour");
-});
-
-test("sync duration falls back to a minute for fixed selection", () => {
-  assert.equal(Core.resolveDuration("sync", "fixed"), "minute");
-});
-
 test("fixed selection returns the requested simulation", () => {
   assert.equal(Core.pickMode(Date.now(), "fixed", "granular"), "granular");
 });
@@ -74,29 +65,24 @@ test("random selection responds to cadence boundaries", () => {
   assert.notEqual(Core.bucketFor(start + 59_999, "minute"), Core.bucketFor(start + 60_000, "minute"));
 });
 
-test("rapid experiment exposes four distinct phases", () => {
-  assert.equal(Core.rapidPhase(0.05).name, "charge");
-  assert.equal(Core.rapidPhase(0.3).name, "act");
-  assert.equal(Core.rapidPhase(0.75).name, "settle");
-  assert.equal(Core.rapidPhase(0.96).name, "reset");
-});
-
 test("progress override remains deterministic for visual review", () => {
-  const state = Core.experimentState(Date.now(), "minute", "minute", 0.37);
+  const state = Core.experimentState(Date.now(), 0.37);
   assert.equal(state.progress, 0.37);
   assert.equal(state.elapsedMs, 22_200);
+  assert.equal(state.cadence, "minute");
+  assert.equal(state.durationMs, 60_000);
 });
 
 test("invalid progress overrides fall back to the live interval", () => {
   const now = new Date(2026, 6, 4, 12, 9, 30, 0).getTime();
-  const state = Core.experimentState(now, "minute", "minute", Number.NaN);
+  const state = Core.experimentState(now, Number.NaN);
   assert.equal(state.progress, 0.5);
 });
 
 test("granular metering conserves every grain", () => {
   for (const p of [0, 0.1, 0.5, 0.9, 1]) {
     const meter = Core.granularMeter(p, 400);
-    assert.equal(meter.top + meter.stream + meter.bottom, 400);
+    assert.equal(meter.top + meter.internal + meter.bottom + meter.outlet + meter.collected, 400);
   }
 });
 
@@ -105,13 +91,34 @@ test("granular metering drains monotonically", () => {
   assert.deepEqual(values, [...values].sort((a, b) => b - a));
 });
 
+test("granular discharge accumulates monotonically below the numerals", () => {
+  const values = [0, 0.2, 0.4, 0.6, 0.8, 1].map((p) => Core.granularMeter(p, 300).collected);
+  assert.deepEqual(values, [...values].sort((a, b) => a - b));
+});
+
 test("granular flow fully settles at the interval boundary", () => {
   assert.deepEqual(Core.granularMeter(1, 400), {
     total: 400,
     top: 0,
+    internal: 0,
+    bottom: 0,
+    outlet: 0,
+    collected: 400,
     stream: 0,
-    bottom: 400
+    released: 400
   });
+});
+
+test("granular flight phases use literal one-minute gravity timing", () => {
+  const internalFallS = Core.GRANULAR_PHASES.internalTransit * 60;
+  const outletFallS = Core.GRANULAR_PHASES.outletTransit * 60;
+  assert.ok(Math.abs(Core.ballisticFallDistance(internalFallS) - 0.09) < 1e-12);
+  assert.ok(Math.abs(Core.ballisticFallDistance(outletFallS) - 0.28) < 1e-12);
+  const finalArrival = Core.GRANULAR_PHASES.releaseEnd
+    + Core.GRANULAR_PHASES.internalTransit
+    + Core.GRANULAR_PHASES.lowerResidence
+    + Core.GRANULAR_PHASES.outletTransit;
+  assert.ok(finalArrival < 1);
 });
 
 test("fracture damage is gradual and monotonic", () => {
@@ -147,15 +154,39 @@ test("structural compression increases with controlled load", () => {
   assert.ok(high.lateral > low.lateral);
 });
 
-test("Euler column response crosses its critical load near the end", () => {
-  assert.ok(Core.structuralLoad(0.5).loadRatio < 1);
-  assert.ok(Core.structuralLoad(1).loadRatio > 1);
-  assert.ok(Core.structuralLoad(1).bucklingAmplitudeM > 0);
+test("imperfect Euler column enters the post-critical shortening regime", () => {
+  const middle = Core.structuralLoad(0.5);
+  const final = Core.structuralLoad(1);
+  assert.equal(middle.postCritical, false);
+  assert.equal(final.postCritical, true);
+  assert.ok(final.loadRatio < 1);
+  assert.ok(final.loadRatio > 0.9);
+  assert.ok(final.bucklingAmplitudeM > middle.bucklingAmplitudeM * 4);
+});
+
+test("beam-column shortening separates into axial and geometric strain", () => {
+  const state = Core.structuralLoad(0.86);
+  assert.ok(Math.abs(state.commandedStrain - state.axialStrain - state.geometricStrain) < 1e-12);
+  const forceBalance = state.loadN * state.totalLateralAmplitudeM;
+  const restoring = state.criticalLoadN * state.bucklingAmplitudeM;
+  assert.ok(Math.abs(forceBalance - restoring) / restoring < 1e-5);
 });
 
 test("Beverloo discharge closes below the effective aperture", () => {
   assert.equal(Core.beverlooMassFlow(1500, 9.81, 0.002, 0.002), 0);
   assert.ok(Core.beverlooMassFlow(1500, 9.81, 0.012, 0.002) > 0);
+});
+
+test("Beverloo aperture inversion recovers the requested mass flow", () => {
+  const requested = 0.018;
+  const aperture = Core.beverlooApertureForFlow(requested, 1550, 9.81, 0.0018);
+  const recovered = Core.beverlooMassFlow(1550, 9.81, aperture, 0.0018);
+  assert.ok(Math.abs(recovered - requested) / requested < 1e-12);
+});
+
+test("outlet grains follow constant-gravity ballistic fall", () => {
+  assert.equal(Core.ballisticFallDistance(0), 0);
+  assert.ok(Math.abs(Core.ballisticFallDistance(2, 9.81) - 19.62) < 1e-12);
 });
 
 test("Coulomb field respects symmetry for equal charges", () => {
@@ -172,15 +203,17 @@ test("settings validation preserves valid independent choices", () => {
     clockFormat: "hhmmss",
     selectionCadence: "day",
     fixedMode: "granular",
-    experimentDuration: "second",
     view: "technical"
   }), {
     clockFormat: "hhmmss",
     selectionCadence: "day",
     fixedMode: "granular",
-    experimentDuration: "second",
     view: "technical"
   });
+});
+
+test("settings validation removes legacy second cadence", () => {
+  assert.equal(Core.sanitizeSettings({ selectionCadence: "second" }).selectionCadence, "minute");
 });
 
 test("settings validation safely repairs unknown values", () => {
@@ -188,7 +221,6 @@ test("settings validation safely repairs unknown values", () => {
     clockFormat: "bogus",
     selectionCadence: "weekly",
     fixedMode: "telepathy",
-    experimentDuration: "forever",
     view: "noisy"
   }), Core.DEFAULTS);
 });

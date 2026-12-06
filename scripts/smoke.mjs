@@ -20,7 +20,7 @@ try {
   });
 
   for (const mode of modes) {
-    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&duration=minute&p=0.55&ui=0`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.55&ui=0`, { waitUntil: "networkidle" });
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     const state = await page.evaluate(() => ({
       clock: document.querySelector("#clock")?.textContent,
@@ -37,13 +37,17 @@ try {
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
   }
 
-  await page.goto(`http://127.0.0.1:${port}/?cadence=second&duration=second&format=seconds&ui=0`, { waitUntil: "networkidle" });
+  await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
   await page.waitForFunction(() => /^\d{2}:\d{2}:\d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
   const secondsClock = await page.locator("#clock").textContent();
   if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
+  if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
+  const cadenceOptions = await page.locator("#selection-cadence option").evaluateAll((options) => options.map((option) => option.value));
+  if (cadenceOptions.includes("second")) throw new Error("Legacy second cadence remains in settings");
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log(`Browser smoke passed: ${modes.length} modes plus second cadence`);
+  console.log(`Browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
 } finally {
   server.kill("SIGTERM");
 }

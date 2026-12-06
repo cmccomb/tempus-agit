@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.3
+
+- Replaced the imposed structural bend with a displacement-controlled, initially imperfect pinned beam-column solved by Rayleigh–Ritz energy minimization.
+- Applied the solved buckling mode independently to each load-bearing numeral component while leaving punctuation unloaded.
+- Extended numeral hourglasses through a mass-conserving lower outlet state and visible constant-gravity sand trails.
+- Added external angle-of-repose collection piles so discharged grains remain visible below their source numerals.
+- Added invariant tests for beam-column force balance, axial/geometric shortening, Beverloo inversion, ballistic fall, and five-state grain conservation.
+- Removed per-second simulation switching and rapid experiments; every physical cycle now occupies one full minute.
+- Aligned the granular model time with that literal minute, including gravity-derived internal and outlet flight times.
+- Decoupled optional header seconds from the simulated `HH:MM` numeral geometry so solvers remain continuous for the whole minute.
+
 ## 0.5.2
 
 - Removed the dominant white clock layer and its dark readability halo.

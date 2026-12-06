@@ -20,7 +20,6 @@
   const clockFormatSelect = document.getElementById("clock-format");
   const cadenceSelect = document.getElementById("selection-cadence");
   const fixedModeSelect = document.getElementById("fixed-mode");
-  const durationSelect = document.getElementById("experiment-duration");
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
@@ -84,7 +83,6 @@
       query.fixedMode = params.get("mode");
       query.selectionCadence = "fixed";
     }
-    if (params.has("duration")) query.experimentDuration = params.get("duration");
     if (params.has("view")) query.view = params.get("view");
     settings = Core.sanitizeSettings({ ...settings, ...query });
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
@@ -104,7 +102,6 @@
     clockFormatSelect.value = settings.clockFormat;
     cadenceSelect.value = settings.selectionCadence;
     fixedModeSelect.value = settings.fixedMode;
-    durationSelect.value = settings.experimentDuration;
     viewSelect.value = settings.view;
     fixedModeSelect.disabled = settings.selectionCadence !== "fixed";
   }
@@ -116,7 +113,6 @@
     clockFormatSelect.addEventListener("change", updateFromControls);
     cadenceSelect.addEventListener("change", updateFromControls);
     fixedModeSelect.addEventListener("change", updateFromControls);
-    durationSelect.addEventListener("change", updateFromControls);
     viewSelect.addEventListener("change", updateFromControls);
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
@@ -175,7 +171,6 @@
       clockFormat: clockFormatSelect.value,
       selectionCadence: cadenceSelect.value,
       fixedMode: fixedModeSelect.value,
-      experimentDuration: durationSelect.value,
       view: viewSelect.value
     });
     saveSettings();
@@ -209,6 +204,7 @@
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
     const text = Core.formatClock(date, settings.clockFormat);
+    const physicalText = Core.formatClock(date, "hhmm");
     const nextBucket = settings.selectionCadence === "fixed"
       ? "fixed"
       : Core.bucketFor(nowMs, settings.selectionCadence);
@@ -220,26 +216,20 @@
       selectionBucket = nextBucket;
     }
     const mode = selectedMode;
-    const experiment = Core.experimentState(
-      nowMs,
-      settings.experimentDuration,
-      settings.selectionCadence,
-      progressOverride
-    );
+    const experiment = Core.experimentState(nowMs, progressOverride);
 
     if (text !== lastClockText) {
       clock.textContent = text;
       clock.setAttribute("aria-label", `Current time ${text}`);
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
-      currentMaskKey = "";
     }
     if (mode !== lastMode) {
       modeName.textContent = Simulations.META[mode].name;
       lastMode = mode;
     }
 
-    const mask = digitMask(text);
+    const mask = digitMask(physicalText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
     ctx.fillRect(0, 0, width, height);
@@ -249,7 +239,7 @@
     const bucket = settings.selectionCadence === "fixed"
       ? Core.bucketFor(nowMs, experiment.cadence)
       : Core.bucketFor(nowMs, settings.selectionCadence);
-    const seed = Core.hashString(`${mode}:${bucket}:${text}`);
+    const seed = Core.hashString(`${mode}:${bucket}:${physicalText}`);
     const readout = Simulations.draw(mode, {
       ctx,
       fg,
@@ -259,32 +249,22 @@
       nowMs,
       deltaMs: Math.min(50, frameTime - lastFrame),
       progress: experiment.progress,
-      rapid: experiment.rapid,
+      durationMs: experiment.durationMs,
       mask,
       seed,
       mode
     });
 
-    if (experiment.cadence === "second") {
-      const resetAlpha = Math.max(
-        1 - Core.smoothstep(0, 0.055, experiment.progress),
-        Core.smoothstep(0.9, 1, experiment.progress)
-      ) * 0.72;
-      if (resetAlpha > 0.005) {
-        ctx.fillStyle = `rgba(8, 11, 14, ${resetAlpha})`;
-        ctx.fillRect(0, 0, width, height);
-      }
-    }
-
     updateTelemetry(mode, experiment, readout);
     document.body.dataset.frameNow = String(Math.round(nowMs));
+    document.body.dataset.physicalClock = physicalText;
     renderedFrames += 1;
     if (!playbackReported && renderedFrames >= 6) {
       document.body.dataset.playbackReady = "true";
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.5.2",
+          version: "0.5.3",
           clock: text,
           mode,
           width,
@@ -304,30 +284,29 @@
     let label = "EXPERIMENT";
     let measuredPercent = percent;
     if (mode === "structural") {
-      label = "LOAD";
-      measuredPercent = Core.structuralLoad(experiment.progress).load * 100;
+      label = "P / PCR";
+      measuredPercent = Core.structuralLoad(experiment.progress).loadRatio * 100;
     }
     if (mode === "fracture") {
       label = "DAMAGE";
       measuredPercent = Core.fractureDamage(experiment.progress) * 100;
     }
     if (mode === "granular") {
-      label = "TRANSFER";
+      label = "DISCHARGED";
       const meter = Core.granularMeter(experiment.progress, 1000);
-      measuredPercent = meter.bottom / meter.total * 100;
+      measuredPercent = meter.collected / meter.total * 100;
     }
-    const rapid = experiment.cadence === "second" ? `RAPID · ${experiment.rapid.name.toUpperCase()} · ` : "";
-    phaseLabel.textContent = `${rapid}${label} ${Math.round(measuredPercent)}%`;
+    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;
     if (technical) {
-      technicalReadout.textContent = `${readout}\nINTERVAL  ${experiment.cadence.toUpperCase()}\nPHASE  ${experiment.rapid.name.toUpperCase()}`;
+      technicalReadout.textContent = `${readout}\nINTERVAL  ONE FULL MINUTE`;
     }
   }
 
   function digitMask(text) {
-    const fontSize = settings.clockFormat === "hhmmss"
+    const fontSize = text.length > 5
       ? Math.min(height * 0.31, width * 0.134, 258)
       : Math.min(height * 0.35, width * 0.19, 360);
     const key = `${width}:${height}:${text}:${fontSize.toFixed(1)}`;

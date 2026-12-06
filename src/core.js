@@ -21,11 +21,10 @@
     clockFormat: "hhmm",
     selectionCadence: "minute",
     fixedMode: "structural",
-    experimentDuration: "minute",
     view: "museum"
   });
 
-  const CADENCES = Object.freeze(["second", "minute", "hour", "day"]);
+  const CADENCES = Object.freeze(["minute", "hour", "day"]);
 
   function clamp(value, low = 0, high = 1) {
     return Math.max(low, Math.min(high, value));
@@ -56,7 +55,6 @@
   }
 
   function intervalMs(cadence) {
-    if (cadence === "second") return 1000;
     if (cadence === "minute") return 60_000;
     if (cadence === "hour") return 3_600_000;
     if (cadence === "day") return 86_400_000;
@@ -72,7 +70,6 @@
     if (cadence === "hour") return hourKey;
     const minuteKey = `${hourKey}:${pad(date.getMinutes())}`;
     if (cadence === "minute") return minuteKey;
-    if (cadence === "second") return `${minuteKey}:${pad(date.getSeconds())}`;
     throw new Error(`Unknown cadence: ${cadence}`);
   }
 
@@ -83,7 +80,6 @@
 
   function progressFor(nowMs, cadence) {
     const date = new Date(nowMs);
-    if (cadence === "second") return date.getMilliseconds() / 1000;
     if (cadence === "minute") {
       return (date.getSeconds() * 1000 + date.getMilliseconds()) / intervalMs("minute");
     }
@@ -102,38 +98,18 @@
     throw new Error(`Unknown cadence: ${cadence}`);
   }
 
-  function resolveDuration(duration, selectionCadence) {
-    if (duration === "sync") {
-      return CADENCES.includes(selectionCadence) ? selectionCadence : "minute";
-    }
-    return CADENCES.includes(duration) ? duration : "minute";
-  }
-
-  function experimentState(nowMs, duration, selectionCadence, progressOverride) {
-    const resolved = resolveDuration(duration, selectionCadence);
+  function experimentState(nowMs, progressOverride) {
     const suppliedProgress = Number(progressOverride);
     const progress = progressOverride == null || !Number.isFinite(suppliedProgress)
-      ? progressFor(nowMs, resolved)
+      ? progressFor(nowMs, "minute")
       : clamp(suppliedProgress);
-    const date = new Date(nowMs);
-    const durationMs = resolved === "day"
-      ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - localDayStartMs(nowMs)
-      : intervalMs(resolved);
+    const durationMs = intervalMs("minute");
     return {
-      cadence: resolved,
+      cadence: "minute",
       durationMs,
       progress,
-      elapsedMs: progress * durationMs,
-      rapid: rapidPhase(progress)
+      elapsedMs: progress * durationMs
     };
-  }
-
-  function rapidPhase(progress) {
-    const p = clamp(progress);
-    if (p < 0.14) return { name: "charge", local: p / 0.14 };
-    if (p < 0.68) return { name: "act", local: (p - 0.14) / 0.54 };
-    if (p < 0.9) return { name: "settle", local: (p - 0.68) / 0.22 };
-    return { name: "reset", local: (p - 0.9) / 0.1 };
   }
 
   function pickMode(nowMs, cadence, fixedMode) {
@@ -154,26 +130,54 @@
 
   function formatElapsed(milliseconds, cadence) {
     const seconds = Math.max(0, milliseconds / 1000);
-    if (cadence === "second") return `${seconds.toFixed(2)} s`;
     if (cadence === "minute") return `${Math.floor(seconds).toString().padStart(2, "0")} s`;
     if (cadence === "hour") return `${Math.floor(seconds / 60).toString().padStart(2, "0")} min`;
     const hours = Math.floor(seconds / 3600);
     return `${hours.toString().padStart(2, "0")} h`;
   }
 
+  const GRANULAR_PHASES = Object.freeze({
+    releaseEnd: 0.88,
+    internalTransit: Math.sqrt(2 * 0.09 / 9.81) / 60,
+    lowerResidence: 3.6 / 60,
+    outletTransit: Math.sqrt(2 * 0.28 / 9.81) / 60
+  });
+
+  function granularGrainPhase(progress, index, count) {
+    const total = Math.max(1, Math.floor(count));
+    const grain = clamp(Math.floor(index), 0, total - 1);
+    const p = clamp(progress);
+    const release = ((grain + 0.5) / total) * GRANULAR_PHASES.releaseEnd;
+    const internalEnd = release + GRANULAR_PHASES.internalTransit;
+    const residenceEnd = internalEnd + GRANULAR_PHASES.lowerResidence;
+    const outletEnd = residenceEnd + GRANULAR_PHASES.outletTransit;
+    if (p < release) return { name: "top", local: clamp(p / Math.max(release, 1e-9)), release };
+    if (p < internalEnd) {
+      return { name: "internal", local: clamp((p - release) / GRANULAR_PHASES.internalTransit), release };
+    }
+    if (p < residenceEnd) {
+      return { name: "lower", local: clamp((p - internalEnd) / GRANULAR_PHASES.lowerResidence), release };
+    }
+    if (p < outletEnd) {
+      return { name: "outlet", local: clamp((p - residenceEnd) / GRANULAR_PHASES.outletTransit), release };
+    }
+    return { name: "collected", local: 1, release };
+  }
+
   function granularMeter(progress, count) {
     const total = Math.max(0, Math.floor(count));
-    const p = clamp(progress);
-    const transferred = clamp(p / 0.92);
-    const released = Math.min(total, Math.floor(total * transferred));
-    const streamCapacity = Math.ceil(total * 0.055 * (1 - smoothstep(0.92, 0.985, p)));
-    const stream = Math.min(released, streamCapacity);
-    return {
-      total,
-      top: total - released,
-      stream,
-      bottom: Math.max(0, released - stream)
-    };
+    const state = { total, top: 0, internal: 0, bottom: 0, outlet: 0, collected: 0 };
+    for (let index = 0; index < total; index += 1) {
+      const phase = granularGrainPhase(progress, index, total).name;
+      if (phase === "top") state.top += 1;
+      else if (phase === "internal") state.internal += 1;
+      else if (phase === "lower") state.bottom += 1;
+      else if (phase === "outlet") state.outlet += 1;
+      else state.collected += 1;
+    }
+    state.stream = state.internal + state.outlet;
+    state.released = total - state.top;
+    return state;
   }
 
   function fractureDamage(progress) {
@@ -209,24 +213,72 @@
     const elasticModulusPa = 69e9;
     const lengthM = 1.4;
     const widthM = 0.18;
-    const thicknessM = 0.012;
+    const thicknessM = 0.05;
     const areaM2 = widthM * thicknessM;
     const secondMomentM4 = widthM * Math.pow(thicknessM, 3) / 12;
     const criticalLoadN = Math.PI * Math.PI * elasticModulusPa * secondMomentM4 / (lengthM * lengthM);
-    const load = smoothstep(0, 1, p);
-    const loadRatio = load * 1.35;
-    const loadN = criticalLoadN * loadRatio;
-    const axialStrain = loadN / (areaM2 * elasticModulusPa);
-    const bucklingAmplitudeM = lengthM * 0.018 * Math.sqrt(Math.max(0, loadRatio - 1));
+    const criticalStrain = criticalLoadN / (areaM2 * elasticModulusPa);
+    const loadProgram = smoothstep(0, 1, p);
+    const commandedStrain = criticalStrain * 1.55 * loadProgram;
+    const initialImperfectionM = lengthM / 1000;
+    const geometricCoefficient = Math.PI * Math.PI / (4 * lengthM * lengthM);
+
+    // Rayleigh–Ritz solution for an initially imperfect, pinned beam-column.
+    // The total centerline is W sin(pi x/L); axial shortening is split between
+    // Hookean strain and the geometric arc-length contribution.
+    function potentialEnergy(totalAmplitudeM) {
+      const bendingIncrementM = totalAmplitudeM - initialImperfectionM;
+      const geometricStrain = geometricCoefficient
+        * (totalAmplitudeM * totalAmplitudeM - initialImperfectionM * initialImperfectionM);
+      const materialStrain = commandedStrain - geometricStrain;
+      const axialEnergyJ = 0.5 * elasticModulusPa * areaM2 * lengthM * materialStrain * materialStrain;
+      const bendingEnergyJ = elasticModulusPa * secondMomentM4 * Math.pow(Math.PI, 4)
+        * bendingIncrementM * bendingIncrementM / (4 * Math.pow(lengthM, 3));
+      return axialEnergyJ + bendingEnergyJ;
+    }
+
+    let lower = initialImperfectionM;
+    let upper = lengthM * 0.08;
+    const ratio = (Math.sqrt(5) - 1) / 2;
+    let left = upper - ratio * (upper - lower);
+    let right = lower + ratio * (upper - lower);
+    for (let iteration = 0; iteration < 72; iteration += 1) {
+      if (potentialEnergy(left) < potentialEnergy(right)) {
+        upper = right;
+        right = left;
+        left = upper - ratio * (upper - lower);
+      } else {
+        lower = left;
+        left = right;
+        right = lower + ratio * (upper - lower);
+      }
+    }
+    const totalLateralAmplitudeM = p === 0
+      ? initialImperfectionM
+      : (lower + upper) * 0.5;
+    const geometricStrain = geometricCoefficient
+      * (totalLateralAmplitudeM * totalLateralAmplitudeM - initialImperfectionM * initialImperfectionM);
+    const axialStrain = Math.max(0, commandedStrain - geometricStrain);
+    const loadN = elasticModulusPa * areaM2 * axialStrain;
+    const loadRatio = loadN / criticalLoadN;
+    const bucklingAmplitudeM = Math.max(0, totalLateralAmplitudeM - initialImperfectionM);
     return {
-      load,
+      load: clamp(loadRatio),
+      loadProgram,
       loadN,
       loadRatio,
       criticalLoadN,
+      criticalStrain,
+      commandedStrain,
       axialStrain,
+      geometricStrain,
+      endShorteningM: commandedStrain * lengthM,
+      initialImperfectionM,
+      totalLateralAmplitudeM,
       bucklingAmplitudeM,
-      compression: clamp(axialStrain * 700),
-      lateral: clamp(bucklingAmplitudeM / lengthM * 12)
+      postCritical: commandedStrain >= criticalStrain,
+      compression: clamp(commandedStrain / (criticalStrain * 1.55)),
+      lateral: clamp(bucklingAmplitudeM / (lengthM * 0.02))
     };
   }
 
@@ -242,6 +294,17 @@
       * Number(bulkDensityKgM3)
       * Math.sqrt(Number(gravityMS2))
       * Math.pow(effectiveDiameter, 2.5);
+  }
+
+  function beverlooApertureForFlow(massFlowKgS, bulkDensityKgM3, gravityMS2, grainDiameterM, coefficient = 0.58, shapeFactor = 1.5) {
+    const scale = Number(coefficient) * Number(bulkDensityKgM3) * Math.sqrt(Number(gravityMS2));
+    const effectiveDiameter = Math.pow(Math.max(0, Number(massFlowKgS)) / Math.max(1e-12, scale), 0.4);
+    return Number(shapeFactor) * Number(grainDiameterM) + effectiveDiameter;
+  }
+
+  function ballisticFallDistance(timeS, gravityMS2 = 9.81) {
+    const time = Math.max(0, Number(timeS));
+    return 0.5 * Number(gravityMS2) * time * time;
   }
 
   function electricField(x, y, charges) {
@@ -266,8 +329,6 @@
       selectionCadence: ["fixed", ...CADENCES].includes(value.selectionCadence)
         ? value.selectionCadence : DEFAULTS.selectionCadence,
       fixedMode: MODES.includes(value.fixedMode) ? value.fixedMode : DEFAULTS.fixedMode,
-      experimentDuration: ["sync", ...CADENCES].includes(value.experimentDuration)
-        ? value.experimentDuration : DEFAULTS.experimentDuration,
       view: ["museum", "technical"].includes(value.view) ? value.view : DEFAULTS.view
     };
   }
@@ -283,18 +344,20 @@
     intervalMs,
     bucketFor,
     progressFor,
-    resolveDuration,
     experimentState,
-    rapidPhase,
     pickMode,
     formatClock,
     formatElapsed,
+    GRANULAR_PHASES,
+    granularGrainPhase,
     granularMeter,
     fractureDamage,
     fractureState,
     structuralLoad,
     cohesiveDamage,
     beverlooMassFlow,
+    beverlooApertureForFlow,
+    ballisticFallDistance,
     electricField,
     sanitizeSettings
   };

@@ -538,6 +538,49 @@
     const points = mask.points(step);
     const byKey = new Map();
     for (const point of points) byKey.set(`${point.gx}:${point.gy}`, point);
+    const components = [];
+    const visited = new Set();
+    const connectivity = [
+      [-1, -1], [0, -1], [1, -1],
+      [-1, 0], [1, 0],
+      [-1, 1], [0, 1], [1, 1]
+    ];
+    for (const origin of points) {
+      const originKey = `${origin.gx}:${origin.gy}`;
+      if (visited.has(originKey)) continue;
+      const componentPoints = [];
+      const queue = [origin];
+      visited.add(originKey);
+      while (queue.length) {
+        const point = queue.pop();
+        componentPoints.push(point);
+        for (const [dx, dy] of connectivity) {
+          const key = `${point.gx + dx}:${point.gy + dy}`;
+          const neighbor = byKey.get(key);
+          if (!neighbor || visited.has(key)) continue;
+          visited.add(key);
+          queue.push(neighbor);
+        }
+      }
+      const left = Math.min(...componentPoints.map((point) => point.x));
+      const right = Math.max(...componentPoints.map((point) => point.x));
+      const top = Math.min(...componentPoints.map((point) => point.y));
+      const bottom = Math.max(...componentPoints.map((point) => point.y));
+      const component = {
+        index: components.length,
+        points: componentPoints,
+        left,
+        right,
+        top,
+        bottom,
+        width: Math.max(step, right - left),
+        height: Math.max(step, bottom - top),
+        cx: (left + right) * 0.5,
+        cy: (top + bottom) * 0.5
+      };
+      for (const point of componentPoints) point.component = component;
+      components.push(component);
+    }
     const bonds = [];
     const offsets = [[1, 0], [0, 1], [1, 1], [1, -1]];
     for (const point of points) {
@@ -546,35 +589,37 @@
         if (neighbor) bonds.push([point, neighbor]);
       }
     }
-    return { points, bonds };
+    return { points, bonds, components };
   }
 
-  function drawSupports(ctx, bounds, load) {
-    const y = bounds.bottom + 22;
+  function drawSupports(ctx, components, globalBounds, load) {
     ctx.save();
     ctx.strokeStyle = rgba(COLORS.paper, 0.34);
     ctx.fillStyle = rgba(COLORS.paper, 0.1);
     ctx.lineWidth = 1;
-    for (const x of [bounds.left + bounds.width * 0.16, bounds.right - bounds.width * 0.16]) {
+    for (const component of components) {
+      if (component.height < globalBounds.height * 0.34) continue;
+      const y = component.bottom + 22;
+      const supportWidth = Core.clamp(component.width * 0.32, 13, 26);
       ctx.beginPath();
-      ctx.moveTo(x, y - 12);
-      ctx.lineTo(x - 11, y + 6);
-      ctx.lineTo(x + 11, y + 6);
+      ctx.moveTo(component.cx, y - 12);
+      ctx.lineTo(component.cx - supportWidth, y + 6);
+      ctx.lineTo(component.cx + supportWidth, y + 6);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      line(ctx, x - 17, y + 8, x + 17, y + 8);
-    }
-    ctx.strokeStyle = rgba(COLORS.orange, 0.52);
-    const arrowLength = 36 + load * 42;
-    for (let x = bounds.left + 24; x <= bounds.right - 24; x += Math.max(54, bounds.width / 8)) {
-      arrow(ctx, x, bounds.top - arrowLength, x, bounds.top - 8, 7);
+      line(ctx, component.cx - supportWidth - 6, y + 8, component.cx + supportWidth + 6, y + 8);
+      line(ctx, component.left - 4, component.top - 8, component.right + 4, component.top - 8);
+      ctx.strokeStyle = rgba(COLORS.orange, 0.52);
+      const arrowLength = 30 + load * 34;
+      arrow(ctx, component.cx, component.top - arrowLength, component.cx, component.top - 10, 7);
+      ctx.strokeStyle = rgba(COLORS.paper, 0.34);
     }
     ctx.restore();
   }
 
   function drawStructural(env) {
-    const { ctx, fg, w, h, progress, mask } = env;
+    const { ctx, fg, w, h, progress, mask, seed } = env;
     const highlightCtx = fg || ctx;
     const response = Core.structuralLoad(progress);
     const bounds = mask.bounds;
@@ -586,13 +631,18 @@
     ctx.restore();
 
     function deformed(point) {
-      const yn = Core.clamp((point.y - bounds.top) / Math.max(1, bounds.height));
-      const xn = (point.x - bounds.cx) / Math.max(1, bounds.width * 0.5);
-      const deformationScale = 700;
+      const component = point.component;
+      const yn = Core.clamp((point.y - component.top) / Math.max(1, component.height));
+      const xn = (point.x - component.cx) / Math.max(1, component.width * 0.5);
+      const deformationScale = 8;
       const poissonRatio = 0.33;
-      const contraction = response.axialStrain * deformationScale * bounds.height * (1 - yn);
-      const poissonExpansion = xn * poissonRatio * response.axialStrain * deformationScale * bounds.width * 0.5;
-      const buckling = response.bucklingAmplitudeM / 1.4 * bounds.height * 12 * Math.sin(Math.PI * yn);
+      const contraction = response.commandedStrain * deformationScale * component.height * (1 - yn);
+      const poissonExpansion = xn * poissonRatio * response.axialStrain * deformationScale * component.width * 0.5;
+      const isColumn = component.height >= bounds.height * 0.34;
+      const direction = seeded(seed, component.index, "buckling-direction") < 0.5 ? -1 : 1;
+      const buckling = isColumn
+        ? direction * response.totalLateralAmplitudeM / 1.4 * component.height * deformationScale * Math.sin(Math.PI * yn)
+        : 0;
       return { x: point.x + poissonExpansion + buckling, y: point.y + contraction };
     }
 
@@ -602,9 +652,10 @@
       const [a, b] = mesh.bonds[index];
       const da = deformed(a);
       const db = deformed(b);
-      const yn = Core.clamp(((a.y + b.y) * 0.5 - bounds.top) / bounds.height);
-      const bending = Math.abs(Math.sin(Math.PI * yn)) * Math.max(0, response.loadRatio - 1);
-      const strain = Core.clamp(response.loadRatio * 0.58 + bending * 0.72);
+      const component = a.component;
+      const yn = Core.clamp(((a.y + b.y) * 0.5 - component.top) / component.height);
+      const bending = Math.abs(Math.sin(Math.PI * yn)) * response.lateral;
+      const strain = Core.clamp(response.loadRatio * 0.55 + bending * 0.58);
       ctx.strokeStyle = mixColor(COLORS.cyanDim, COLORS.orange, Core.clamp(strain * 0.9), 0.18 + response.load * 0.22);
       line(ctx, da.x, da.y, db.x, db.y);
 
@@ -627,14 +678,15 @@
       ctx.fillRect(point.x - 1, point.y - 1, 2, 2);
     }
     ctx.restore();
-    drawSupports(highlightCtx, bounds, response.load);
+    drawSupports(highlightCtx, mesh.components, bounds, response.load);
 
     ctx.save();
     ctx.strokeStyle = rgba(COLORS.paper, 0.16);
     ctx.setLineDash([5, 8]);
     ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
     ctx.restore();
-    return `P / Pcr  ${response.loadRatio.toFixed(2)} · P ${(response.loadN / 1000).toFixed(1)} kN\nEULER COLUMN · DEFORMATION ×700`;
+    const regime = response.postCritical ? "POST-CRITICAL" : "PRE-CRITICAL";
+    return `P / Pcr  ${response.loadRatio.toFixed(2)} · P ${(response.loadN / 1000).toFixed(0)} kN · ${regime}\nIMPERFECT PINNED BEAM–COLUMN · RAYLEIGH–RITZ · DISP ×8`;
   }
 
   function bondWeakness(a, b, bounds, seed, index) {
@@ -767,7 +819,7 @@
   }
 
   function drawGranular(env) {
-    const { ctx, w, h, progress, seed, mask } = env;
+    const { ctx, w, h, progress, seed, mask, durationMs } = env;
     const bounds = mask.bounds;
     const mid = bounds.cy;
     const slots = mask.points(Math.max(5, Math.round(Math.min(w, h) / 145)));
@@ -790,29 +842,51 @@
     const safeTopSlots = topSlots.length ? topSlots : slots.map((slot) => ({ ...slot, segment: 0 }));
     const safeBottomSlots = bottomSlots.length ? bottomSlots : safeTopSlots;
     const bottomBySegment = new Map();
-    const centers = new Map();
+    const segmentSlots = new Map();
     for (const slot of slots) {
       const slotSegment = segmentByColumn.get(slot.gx) || 0;
-      if (!centers.has(slotSegment)) centers.set(slotSegment, []);
-      centers.get(slotSegment).push(slot.x);
+      if (!segmentSlots.has(slotSegment)) segmentSlots.set(slotSegment, []);
+      segmentSlots.get(slotSegment).push(slot);
     }
     for (const slot of bottomSlots) {
       if (!bottomBySegment.has(slot.segment)) bottomBySegment.set(slot.segment, []);
       bottomBySegment.get(slot.segment).push(slot);
     }
-    for (const [key, values] of centers) {
-      centers.set(key, values.reduce((sum, value) => sum + value, 0) / values.length);
+    const segmentGeometry = new Map();
+    for (const [key, values] of segmentSlots) {
+      const left = Math.min(...values.map((slot) => slot.x));
+      const right = Math.max(...values.map((slot) => slot.x));
+      const bottom = Math.max(...values.map((slot) => slot.y));
+      const bottomBand = values.filter((slot) => slot.y >= bottom - 8);
+      const center = (left + right) * 0.5;
+      const outlet = bottomBand.reduce((best, slot) => (
+        Math.abs(slot.x - center) < Math.abs(best.x - center) ? slot : best
+      ), bottomBand[0]);
+      segmentGeometry.set(key, {
+        left,
+        right,
+        width: Math.max(12, right - left),
+        center,
+        outletX: outlet.x,
+        bottomY: bottom
+      });
     }
 
-    const desiredCount = Math.round(Core.clamp(Math.min(w, h) / 650, 0.8, 1.8) * 650);
+    const desiredCount = Math.round(Core.clamp(Math.min(w, h) / 650, 0.8, 1.8) * 850);
     const count = Math.max(1, Math.min(desiredCount, safeTopSlots.length));
     const meter = Core.granularMeter(progress, count);
-    const physicalDurationS = 6;
+    const physicalDurationS = (durationMs || 60_000) / 1000;
     const gravity = 9.81;
-    const fallDistanceM = 0.09;
+    const fallDistanceM = 0.28;
     const fallTimeS = Math.sqrt(2 * fallDistanceM / gravity);
-    const transitDuration = fallTimeS / physicalDurationS;
-    const massFlowKgS = Core.beverlooMassFlow(1550, gravity, 0.011, 0.0018);
+    const bulkDensityKgM3 = 1550;
+    const grainDiameterM = 0.0018;
+    const apertureM = 0.011;
+    const massFlowKgS = Core.beverlooMassFlow(bulkDensityKgM3, gravity, apertureM, grainDiameterM);
+    const totalMassKg = massFlowKgS * physicalDurationS * Core.GRANULAR_PHASES.releaseEnd;
+    const grainMassKg = bulkDensityKgM3 * Math.PI / 6 * Math.pow(grainDiameterM, 3);
+    const physicalGrainCount = totalMassKg / grainMassKg;
+    const trailPx = Math.min(h * 0.1, bounds.height * fallDistanceM / 1.4);
     drawCalibrationGrid(env, 0.022, 76);
 
     ctx.save();
@@ -825,31 +899,52 @@
       const start = safeTopSlots[Math.floor(index / count * safeTopSlots.length)];
       const candidates = bottomBySegment.get(start.segment) || safeBottomSlots;
       const target = candidates[(index * 17 + Math.floor(seeded(seed, index, "target") * candidates.length)) % candidates.length];
-      const neckX = centers.get(start.segment) || start.x;
-      const release = ((index + 0.5) / count) * 0.92;
-      const transit = Core.clamp((progress - release) / transitDuration);
+      const geometry = segmentGeometry.get(start.segment) || {
+        center: start.x,
+        outletX: start.x,
+        bottomY: bounds.bottom,
+        width: 24
+      };
+      const neckX = geometry.center;
+      const phase = Core.granularGrainPhase(progress, index, count);
       const radius = 1.1 + seeded(seed, index, "grain-r") * 1.25;
       let x;
       let y;
       let alpha = 0.74;
-      if (progress < release) {
-        const preload = Core.clamp(progress / Math.max(release, 0.02));
+      if (phase.name === "top") {
+        const preload = phase.local;
         x = lerp(start.x, neckX, preload * 0.035);
         y = start.y + preload * 2.5;
-      } else if (transit < 1) {
-        if (transit < 0.42) {
-          const local = transit / 0.42;
+      } else if (phase.name === "internal") {
+        if (phase.local < 0.42) {
+          const local = phase.local / 0.42;
           x = lerp(start.x, neckX, local);
           y = lerp(start.y, mid, local * local);
         } else {
-          const local = (transit - 0.42) / 0.58;
+          const local = (phase.local - 0.42) / 0.58;
           x = lerp(neckX, target.x, local);
           y = lerp(mid, target.y, local * local);
         }
-        alpha = 0.5 + transit * 0.3;
-      } else {
+        alpha = 0.5 + phase.local * 0.3;
+      } else if (phase.name === "lower") {
         x = target.x;
         y = target.y;
+      } else if (phase.name === "outlet") {
+        const chute = Core.clamp(phase.local / 0.26);
+        const fall = Core.clamp((phase.local - 0.26) / 0.74);
+        x = lerp(target.x, geometry.outletX, chute);
+        y = lerp(target.y, geometry.bottomY + 2, chute);
+        if (fall > 0) {
+          const physicalTimeS = fall * fallTimeS;
+          y = geometry.bottomY + Core.ballisticFallDistance(physicalTimeS, gravity) / fallDistanceM * trailPx;
+          x = geometry.outletX + (seeded(seed, index, "outlet-vx") - 0.5) * 3.5 * fall;
+        }
+      } else {
+        const halfWidth = Math.min(geometry.width * 0.32, 44);
+        const offset = (seeded(seed, index, "pile-a") - seeded(seed, index, "pile-b")) * halfWidth;
+        const reposeHeight = (halfWidth - Math.abs(offset)) * Math.tan(32 * Math.PI / 180);
+        x = geometry.outletX + offset;
+        y = geometry.bottomY + trailPx + 10 - seeded(seed, index, "pile-depth") * reposeHeight;
       }
       ctx.fillStyle = index % 13 === 0 ? rgba(COLORS.orange, alpha) : rgba(COLORS.sand, alpha);
       ctx.beginPath();
@@ -857,15 +952,34 @@
       ctx.fill();
     }
 
-    if (progress > 0.01 && progress < 0.975) {
-      const streamAlpha = 0.42 * (1 - Core.smoothstep(0.9, 0.975, progress));
-      ctx.fillStyle = rgba(COLORS.sand, streamAlpha);
-      for (const centerX of centers.values()) {
-        ctx.fillRect(centerX - 1, mid - 7, 2, 14);
+    const firstOutlet = Core.GRANULAR_PHASES.internalTransit + Core.GRANULAR_PHASES.lowerResidence;
+    const lastOutlet = Core.GRANULAR_PHASES.releaseEnd + firstOutlet + Core.GRANULAR_PHASES.outletTransit;
+    const outletAlpha = Core.smoothstep(firstOutlet, firstOutlet + 0.025, progress)
+      * (1 - Core.smoothstep(lastOutlet - 0.035, lastOutlet, progress));
+    if (outletAlpha > 0.002) {
+      const segments = Math.max(1, segmentGeometry.size);
+      const grainsInFlight = massFlowKgS / segments * fallTimeS / grainMassKg;
+      const markerCount = Math.round(Core.clamp(grainsInFlight / 9, 13, 28));
+      for (const [segmentIndex, geometry] of segmentGeometry) {
+        for (let marker = 0; marker < markerCount; marker += 1) {
+          const age = (marker + 0.5) / markerCount * fallTimeS;
+          const phaseOffset = (progress * physicalDurationS * 9.7 + seeded(seed, marker + segmentIndex * 41, "stream")) % 1;
+          const time = ((age / fallTimeS + phaseOffset) % 1) * fallTimeS;
+          const distance = Core.ballisticFallDistance(time, gravity);
+          const x = geometry.outletX
+            + (seeded(seed, marker + segmentIndex * 67, "stream-vx") - 0.5) * 5 * (time / fallTimeS);
+          const y = geometry.bottomY + 2 + distance / fallDistanceM * trailPx;
+          ctx.fillStyle = marker % 9 === 0
+            ? rgba(COLORS.orange, outletAlpha * 0.66)
+            : rgba(COLORS.sand, outletAlpha * 0.58);
+          ctx.beginPath();
+          ctx.arc(x, y, 0.65 + seeded(seed, marker, "stream-r") * 0.55, 0, TAU);
+          ctx.fill();
+        }
       }
     }
     ctx.restore();
-    return `NUMERAL HOPPERS · BEVERLOO ṁ ${(massFlowKgS * 1000).toFixed(1)} g/s\nTRANSFERRED  ${Math.round(meter.bottom / count * 100)} % · ${count} GRAINS`;
+    return `NUMERAL HOURGLASS · BEVERLOO ṁ ${(massFlowKgS * 1000).toFixed(1)} g/s · D ${(apertureM * 1000).toFixed(1)} mm\nDISCHARGED  ${Math.round(meter.collected / count * 100)} % · ≈${Math.round(physicalGrainCount / 100) / 10}k GRAINS`;
   }
 
   function drawElectrostatics(env) {
