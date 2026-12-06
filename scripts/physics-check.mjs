@@ -52,6 +52,8 @@ try {
     || internalFlow.portFluxBasis !== "single-state density-weighted section flux rho*u_y"
     || internalFlow.globalMassConservationVerified !== false
     || internalFlow.boundaryScheme !== "halfway-bounce-back"
+    || internalFlow.manifoldCornerCount < 16
+    || internalFlow.manifoldRoundedCellCount < 8
     || internalFlow.punctuationCellCount !== 0
     || internalFlow.punctuationFluidOverlap !== 0
     || internalFlow.separatorRendered !== false) {
