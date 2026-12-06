@@ -22,7 +22,7 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
-  waterfill: "CONSERVATIVE FREE-SURFACE CELL FLOW",
+  waterfill: "PRESSURE-DRIVEN FRONTS",
   watertank: "HYDROSTATIC FILLING TANK",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
