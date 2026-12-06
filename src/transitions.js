@@ -145,10 +145,10 @@
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (geometry.grid) {
+    } else if (geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
-      if (!geometry.wall) cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
+      cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
         ? Float32Array.from(grid.active, (active, index) => active ? geometry.shiftX(index) : 0)
         : null };
       if (geometry.shiftX) {
@@ -184,10 +184,13 @@
     const particles = geometry.particles?.filter(p => p.active !== false).map(p => ({
       x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent
     }));
+    const continuum = geometry.continuum || (env.mode?.startsWith("soft") && Boolean(geometry.plateDisplacement));
+    // The continuum exposes the aperture skin, which bounds a void.
+    const plate = continuum && env.mode.startsWith("softvoid") && geometry.plate
+      ? { ...geometry.plate, filled: false } : geometry.plate;
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
-      wall: geometry.wall, plate: geometry.plate,
-      continuum: geometry.continuum || (env.mode?.startsWith("soft") && Boolean(geometry.plateDisplacement)),
+      wall: geometry.wall, plate, continuum,
       edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
