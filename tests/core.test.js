@@ -65,8 +65,9 @@ test("calendar buckets include the local UTC offset at repeated hours", () => {
   assert.match(key, /^2026-07-04T12@-?\d+$/);
 });
 
-test("fixed selection returns the requested simulation", () => {
+test("fixed selection uses the requested simulation or the established fallback", () => {
   assert.equal(Core.pickMode(Date.now(), "fixed", "granular"), "granular");
+  assert.equal(Core.pickMode(Date.now(), "fixed", "orbital"), "structural");
 });
 
 test("random selection is reproducible inside its bucket", () => {

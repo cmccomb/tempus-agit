@@ -19,7 +19,6 @@
     wavescattering: { name: "WAVE SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     reactionfield: { name: "EXTERNAL REACTION FIELD", quantity: "EXCITATION", geometry: GEOMETRY.EXTERNAL_FIELD },
-    orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
     seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },

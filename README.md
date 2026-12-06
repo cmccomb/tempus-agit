@@ -19,7 +19,7 @@ A physical clock in which numerals become solved fields, domains, vessels, obsta
 ### The v0.9.0 experiments, in motion
 
 <p align="center">
-  <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing all 26 solver-driven Tempus Agit simulation modes">
+  <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing the 26 simulation modes shipped in Tempus Agit v0.9.0">
 </p>
 
 ---
@@ -41,12 +41,14 @@ Each experiment occupies one complete minute. The physics does not restart every
 | Geometry relationship | What the numerals become | Experiments |
 | --- | --- | --- |
 | **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, pipe flow, granular hourglasses, magnetic domains, foam, solidification, optical waveguides |
-| **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, gravity, electrostatics, magnetostatics, cold-wall solidification, glass optics |
+| **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, electrostatics, magnetostatics, cold-wall solidification, glass optics |
 | **Physical proxy** | The material object, support geometry, or void pattern | compression, cohesive fracture, shake-table dynamics, spring–damper chains, coupled pendulums, negative-space mechanics |
 
 The shared renderer owns framing, numeral presence, transition timing, and geometry profiles. Individual modes supply boundary conditions and governing equations. This keeps complementary experiments visually related without pretending that different physical systems should respond identically.
 
 ## Experiments
+
+The current source includes 25 full-minute experiments.
 
 | Family | Internal or positive geometry | External or complementary geometry |
 | --- | --- | --- |
@@ -63,7 +65,6 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Solidification | directional grain growth through the numeral material | chilled numeral walls solidifying an exterior melt |
 | Actuated motion | Four glyph-mass carriages coupled by five parallel spring–damper links, driven at the left and anchored at the right. A frequency sweep gives way to free decay. | — |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
-| Gravity | — | collisionless velocity-Verlet trajectories in a fixed numeral gravity field |
 | Electrostatics | — | grounded numeral conductors inside a solved Dirichlet Laplace field |
 
 ## Physics, not effects
@@ -73,7 +74,6 @@ Every visible state is produced by a reduced governing model:
 - explicit finite-difference heat and wave equations;
 - FitzHugh–Nagumo reaction–diffusion integration;
 - D2Q9 BGK lattice–Boltzmann fluid dynamics with bounce-back walls;
-- velocity-Verlet integration in a softened gravitational field;
 - geometrically nonlinear spring networks under displacement control;
 - damped finite-difference shear-wave dynamics under prescribed base motion;
 - irreversible cohesive bond damage;
