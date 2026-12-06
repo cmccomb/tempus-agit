@@ -434,14 +434,17 @@
       transitionState.target = Transitions.capture(scene);
       const state = transitionState;
       state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, false);
-      const pairs = Transitions.correspond(state.source, state.target);
-      state.byDigit = new Map();
-      for (const slot of new Set(pairs.map(pair => pair.slot))) {
-        state.byDigit.set(slot, {
-          source: state.source.loops.filter(loop => loop.slot === slot),
-          target: state.target.loops.filter(loop => loop.slot === slot),
-          pairs: pairs.filter(pair => pair.slot === slot)
-        });
+      state.cellMorph = Transitions.cellMorph(state.source, state.target);
+      if (!state.cellMorph) {
+        const pairs = Transitions.correspond(state.source, state.target);
+        state.byDigit = new Map();
+        for (const slot of new Set(pairs.map(pair => pair.slot))) {
+          state.byDigit.set(slot, {
+            source: state.source.loops.filter(loop => loop.slot === slot),
+            target: state.target.loops.filter(loop => loop.slot === slot),
+            pairs: pairs.filter(pair => pair.slot === slot)
+          });
+        }
       }
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);

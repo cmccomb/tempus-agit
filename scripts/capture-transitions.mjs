@@ -27,6 +27,7 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
 }
 
 const examples = [
+  { ...findChange("reaction", "thermal", 5, ["reaction", "thermal"], after => after === "13:00"), voxelized: true },
   findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
   findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
@@ -37,7 +38,7 @@ const browser = await chromium.launch({ executablePath: chrome, headless: true }
 const target = path.join(output, "tempus-agit-mode-transitions.mp4");
 const movie = [];
 try {
-  for (const { boundary, from, to, rotationMinutes, enabledModes } of examples) {
+  for (const { boundary, from, to, rotationMinutes, enabledModes, voxelized } of examples) {
     const time = Core.formatClock(new Date(boundary));
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
@@ -69,6 +70,15 @@ try {
     await page.goto(url.href);
     await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
       && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
+    if (voxelized) {
+      await page.evaluate(() => {
+        const paint = ChronoTransitions.paint;
+        ChronoTransitions.paint = (ctx, transition, ...args) => {
+          if (!transition.cellMorph) throw new Error("Expected the actual two solver grids in the voxel handoff");
+          return paint(ctx, transition, ...args);
+        };
+      });
+    }
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
     // playback and mode selection run freely for the entire recorded segment.

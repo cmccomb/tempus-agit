@@ -139,13 +139,16 @@
 
   function capture(env) {
     const { mask, w, h, geometry } = env;
-    let grid, lattice;
+    let grid, lattice, cells;
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
     } else if (geometry.grid) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
+      if (!geometry.wall) cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
+        ? Float32Array.from(grid.active, (active, index) => active ? geometry.shiftX(index) : 0)
+        : null };
       if (geometry.shiftX) {
         grid.vertex = (gx, gy, adjacent) => {
           const material = adjacent.filter(cell => grid.active[cell]);
@@ -176,7 +179,115 @@
         for (const p of loop.points) Object.assign(p, geometry.plateDisplacement(loop.slot, p.x, p.y));
       }
     }
-    return { loops, lattice, edgeWidth: geometry.edgeWidth || Math.max(1, Math.min(1.7, h / 710)) };
+    return { loops, lattice, cells, edgeWidth: geometry.edgeWidth || Math.max(1, Math.min(1.7, h / 710)) };
+  }
+
+  function neighbors(index, columns, length) {
+    return [
+      index % columns > 0 ? index - 1 : -1,
+      index % columns < columns - 1 ? index + 1 : -1,
+      index - columns,
+      index + columns < length ? index + columns : -1
+    ];
+  }
+
+  // Peel cells from exposed faces inward. A difference enclosed by the
+  // shared material needs one seed so that a new counter can open.
+  function peel(from, keep, columns) {
+    const depth = new Uint16Array(from.length);
+    const fronts = [];
+    const changed = [];
+    const step = (index, layer) => {
+      depth[index] = layer;
+      fronts.push(index);
+    };
+    for (let i = 0; i < from.length; i++) {
+      if (!from[i] || keep[i]) continue;
+      changed.push(i);
+      if (neighbors(i, columns, from.length).some(next => !from[next])) step(i, 1);
+    }
+    let visited = 0;
+    function advance() {
+      while (visited < fronts.length) {
+        const i = fronts[visited++];
+        for (const next of neighbors(i, columns, from.length)) {
+          if (from[next] && !keep[next] && !depth[next]) step(next, depth[i] + 1);
+        }
+      }
+    }
+    advance();
+    for (const i of changed) {
+      if (depth[i]) continue;
+      step(i, 1);
+      advance();
+    }
+    // Keep each layer ordered, with a stable spatial variation within it.
+    const order = index => Math.imul(index ^ (index >>> 7), 2654435761) >>> 0;
+    changed.sort((a, b) => depth[a] - depth[b] || order(a) - order(b));
+    const trigger = new Float32Array(from.length);
+    for (let i = 0; i < changed.length; i++) trigger[changed[i]] = (i + 1) / (changed.length + 1);
+    return trigger;
+  }
+
+  function cellMorph(source, target) {
+    const a = source.cells, b = target.cells;
+    if (!a || !b) return null;
+    // Sample both native occupied regions on the finer existing lattice.
+    // With equal pitches this is a cell-for-cell handoff.
+    const grid = a.active.length >= b.active.length ? a : b;
+    const { columns, rows, cellWidth, cellHeight } = grid;
+    const from = new Uint8Array(columns * rows);
+    const to = new Uint8Array(from.length);
+    const digits = Array.from({ length: 4 }, () => []);
+    const sampleIndex = (native, x, y) => Math.min(native.rows - 1, Math.floor(y / native.cellHeight)) * native.columns
+      + Math.min(native.columns - 1, Math.floor(x / native.cellWidth));
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const x = (column + 0.5) * cellWidth, y = (row + 0.5) * cellHeight;
+        const slot = grid.slotAt(x);
+        if (slot == null) continue;
+        const at = row * columns + column;
+        const i = sampleIndex(a, x, y);
+        from[at] = a.active[i];
+        to[at] = b.active[sampleIndex(b, x, y)];
+        if (from[at] || to[at]) digits[slot].push({
+          at, x: column * cellWidth, y: row * cellHeight, shift: a.shifts?.[i] ?? 0,
+          neighbors: neighbors(at, columns, from.length)
+        });
+      }
+    }
+    const removeAt = peel(from, to, columns);
+    // Reversing the incoming erosion order lets new material grow from its
+    // surviving neighbors. Each changing cell switches occupancy once.
+    const addFromEnd = peel(to, from, columns);
+    return { cellWidth, cellHeight, from, to, removeAt, addFromEnd, digits, active: new Uint8Array(from.length) };
+  }
+
+  function paintCells(ctx, state, morph, recover, ink) {
+    const cells = state.cellMorph;
+    const { active, digits, from, to, removeAt, addFromEnd, cellWidth, cellHeight } = cells;
+    const seam = Math.min(1, Math.min(cellWidth, cellHeight) * 0.15);
+    for (const digit of digits) for (const { at } of digit) {
+      active[at] = from[at] && to[at]
+        || (from[at] && morph < removeAt[at])
+        || (to[at] && morph >= 1 - addFromEnd[at]);
+    }
+    for (let slot = 0; slot < digits.length; slot++) {
+      const a = state.sourceColors.get(slot) || state.targetColors.get(slot);
+      if (!a) continue;
+      const b = state.targetColors.get(slot) || a;
+      const tone = blendColor(a, b, morph);
+      for (const border of [false, true]) {
+        ctx.fillStyle = cssColor(blendColor(ink, tone, border ? 0.62 : 0.23));
+        ctx.beginPath();
+        for (const cell of digits[slot]) {
+          if (!active[cell.at] || cell.neighbors.some(next => !active[next]) !== border) continue;
+          ctx.rect(cell.x + cell.shift * (1 - recover) + seam / 2, cell.y + seam / 2,
+            cellWidth - seam, cellHeight - seam);
+        }
+        ctx.fill();
+      }
+    }
   }
 
   function rgb(hex) {
@@ -364,6 +475,17 @@
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
+    if (state.cellMorph) paintCells(ctx, state, morph, recover, rgb(colors.ink));
+    else paintContours(ctx, state, elapsed, colors, morph, recover);
+    if (depart < 1) {
+      ctx.globalAlpha = 1 - depart;
+      ctx.drawImage(state.snapshot, 0, 0, w, h);
+    }
+    ctx.restore();
+    return elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
+  }
+
+  function paintContours(ctx, state, elapsed, colors, morph, recover) {
     const sourceColors = state.sourceColors;
     const tones = [...sourceColors.values()];
     const latticeTone = tones.length
@@ -392,13 +514,7 @@
         ctx.stroke();
       }
     }
-    if (depart < 1) {
-      ctx.globalAlpha = 1 - depart;
-      ctx.drawImage(state.snapshot, 0, 0, w, h);
-    }
-    ctx.restore();
-    return elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
   }
 
-  return { capture, correspond, sampleBoundaryColors, paint, revealMs, durationMs };
+  return { capture, cellMorph, correspond, sampleBoundaryColors, paint, revealMs, durationMs };
 });
