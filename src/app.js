@@ -381,7 +381,7 @@
     telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
-    document.body.dataset.selectedMode = mode;
+    document.body.dataset.selectedMode = selectedMode;
     document.body.dataset.selectionBucket = String(selectionBucket);
     document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
     document.body.dataset.enabledModes = settings.enabledModes.join(",");
@@ -394,7 +394,7 @@
         handler.postMessage({
           version: "0.8.0",
           clock: text,
-          mode,
+          mode: selectedMode,
           width,
           height,
           experimentCadence: experiment.cadence

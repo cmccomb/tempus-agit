@@ -118,12 +118,16 @@ try {
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
   const boundary = new Date(2026, 0, 1, 12, 1).getTime();
   const outgoing = await page.locator("#mode-name").textContent();
+  const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
   const fracture = /FRACTURE/.test(outgoing);
   const sequenceStart = fracture ? boundary : boundary - 4700;
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
   for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
+      throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
+    }
     if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
       || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
       throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);
