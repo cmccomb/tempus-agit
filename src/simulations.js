@@ -2861,6 +2861,7 @@
           ), ledge.points[0]);
           componentOutlets.push({
             x: outletPoint.x,
+            surfaceY: outletPoint.y,
             bottomY: outletPoint.y + packingStep * 0.55,
             halfWidth: grainRadius * 4.15,
             component
@@ -2911,7 +2912,10 @@
 
   function outletIsOpen(outlet, x, y, radius) {
     return Math.abs(x - outlet.x) <= outlet.halfWidth - radius * 0.15
-      && y >= outlet.bottomY - radius * 2.1;
+      // The opening begins at the fixed ledge surface. A grain may enter when
+      // its lower edge reaches that plane; tying the plane to the individual
+      // (polydisperse) radius can leave smaller grains resting just above it.
+      && y + radius >= outlet.surfaceY;
   }
 
   function matchingOutlet(outlets, x, y, radius) {
