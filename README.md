@@ -48,12 +48,12 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 
 ## Experiments
 
-The current source includes 30 full-minute experiments.
+The current source includes 31 full-minute experiments.
 
 | Family | Internal or positive geometry | External or complementary geometry |
 | --- | --- | --- |
 | Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
-| Wave | high-resolution vibrating numeral membranes | acoustic wavefronts scattered by rigid numeral obstacles |
+| Wave | distal pulses travel through the numeral strokes | top-down acoustic pulses scatter around rigid numeral obstacles, and driven numeral boundaries radiate into the exterior field in a separate mode |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Free-surface water | pressurized roof inlets fill the numeral strokes against trapped air | a planar filling tank lifts tethered rigid numerals with dry, venting, or compressed air in their open recesses |

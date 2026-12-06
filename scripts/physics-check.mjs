@@ -106,13 +106,55 @@ try {
     console.log(`reactionfield-${clock}`, JSON.stringify({ reactionFieldRest, reactionFieldContact, reactionFieldLate }));
   }
 
+  const waveScatteringRest = await visit("wavescattering", 0, "12:08");
   const waveScattering = await visit("wavescattering", 0.5, "12:08");
-  if (waveScattering?.solidCellCount <= 0
+  if (waveScatteringRest?.maximumPressure !== 0
+    || waveScatteringRest.energy !== 0
+    || waveScattering?.sourceKind !== "top-edge-incident-ricker"
+    || waveScattering.sourceLocalization !== "top-boundary-only"
+    || waveScattering.topBoundarySourceCellCount <= 0
+    || waveScattering.drivenDigitBoundaryCellCount !== 0
+    || waveScattering.topProbeFirstArrivalSeconds == null
+    || waveScattering.lowerProbeFirstArrivalSeconds == null
+    || waveScattering.topProbeFirstArrivalSeconds >= waveScattering.lowerProbeFirstArrivalSeconds
+    || waveScattering.solidCellCount <= 0
     || waveScattering.boundaryEdgeCount <= 0
     || waveScattering.filledFontOverlay !== false) {
-    throw new Error(`Wave scattering must outline its physical obstacle without a filled font overlay: ${JSON.stringify(waveScattering)}`);
+    throw new Error(`Incident scattering must travel from the top probe to the lower probe around passive outlined numerals: ${JSON.stringify({ waveScatteringRest, waveScattering })}`);
   }
-  console.log("wavescattering", JSON.stringify(waveScattering));
+  console.log("wavescattering", JSON.stringify({ rest: waveScatteringRest, active: waveScattering }));
+
+  const drivenWaveRest = await visit("drivenwave", 0, "12:08");
+  const drivenWave = await visit("drivenwave", 0.45, "12:08");
+  const drivenWaveLate = await visit("drivenwave", 0.98, "12:08");
+  if (drivenWaveRest?.maximumPressure !== 0
+    || drivenWaveRest.energy !== 0
+    || drivenWave?.sourceKind !== "vibrating-numeral-boundary"
+    || drivenWave.sourceLocalization !== "numeral-boundaries-only"
+    || drivenWave.topBoundarySourceCellCount !== 0
+    || drivenWave.boundarySourceCellCount <= 0
+    || drivenWave.openingBoundarySourceCellCount <= 0
+    || drivenWave.openingProbeCellCount <= 0
+    || drivenWave.solidComponentCount !== 4
+    || drivenWave.drivenComponentCount !== 4
+    || drivenWave.drivenComponentSourceCounts.some((count) => count <= 0)
+    || drivenWave.periodSeconds < 2 || drivenWave.periodSeconds > 3
+    || drivenWave.nearProbeFirstArrivalSeconds == null
+    || drivenWave.farProbeFirstArrivalSeconds == null
+    || drivenWave.nearProbeFirstArrivalSeconds >= drivenWave.farProbeFirstArrivalSeconds
+    || drivenWave.maximumPressure <= 0
+    || drivenWave.outsideEnergy <= 0
+    || drivenWave.openingEnergy <= 0
+    || drivenWave.boundaryEdgeCount <= 0
+    || drivenWave.filledFontOverlay !== false
+    || !Number.isFinite(drivenWaveLate.maximumPressure)
+    || !Number.isFinite(drivenWaveLate.energy)
+    || drivenWaveLate.maximumPressure <= 0
+    || drivenWaveLate.energy <= 0
+    || drivenWaveLate.openingEnergy <= 0) {
+    throw new Error(`Numeral-driven waves must radiate from all four digit boundaries into the exterior and numeral openings with no incident front: ${JSON.stringify({ drivenWaveRest, drivenWave, drivenWaveLate })}`);
+  }
+  console.log("drivenwave", JSON.stringify({ rest: drivenWaveRest, active: drivenWave, late: drivenWaveLate }));
 
   const distalSiteClocks = ["12:34", "01:23", "04:56", "07:08", "09:18"];
   for (const clock of distalSiteClocks) {
@@ -130,7 +172,11 @@ try {
       throw new Error(`Thermal sources must be localized at intrinsic distal sites for ${clock}: ${JSON.stringify(thermal)}`);
     }
     const wave = await visit("wave", 0.12, clock);
-    if (wave?.siteRule !== thermal.siteRule
+    if (wave?.sourceKind !== "distal-point-interior-ricker"
+      || wave.sourceDomain !== "numeral-interior-only"
+      || wave.exteriorActiveCellCount !== 0
+      || wave.exteriorEnergy !== 0
+      || wave.siteRule !== thermal.siteRule
       || wave.componentCount !== 4
       || wave.sourceCellCount < 60
       || wave.energy <= 1
@@ -149,7 +195,9 @@ try {
     throw new Error(`Thermal diffusion must lag the cooling source along each connected stroke: ${JSON.stringify(thermalCooling)}`);
   }
   const quietWave = await visit("wave", 0, "12:34");
-  if (quietWave.energy !== 0 || quietWave.maximumDisplacement !== 0) {
+  if (quietWave.energy !== 0 || quietWave.maximumDisplacement !== 0
+    || quietWave.sourceDomain !== "numeral-interior-only"
+    || quietWave.exteriorEnergy !== 0) {
     throw new Error(`The internal wave domain must be quiet before its distal pulse: ${JSON.stringify(quietWave)}`);
   }
 

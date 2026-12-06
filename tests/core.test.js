@@ -10,7 +10,7 @@ test("registers the numeral experiments and the existing physical modes once", (
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
+  for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
     "springchain", "optics", "pendulums", "magneticfield", "foam",
     "solidification", "solidificationfield", "softvoidcompression", "softstructural",
     "softvoidfracture", "softfracture", "softseismic", "waterfill", "watertank"]) {
@@ -21,6 +21,16 @@ test("registers the numeral experiments and the existing physical modes once", (
 test("field-mode labels name the solved quantities that the renderer exposes", () => {
   assert.equal(Catalog.META.electrostatics.quantity, "ELECTRIC FIELD");
   assert.equal(Catalog.META.magneticfield.quantity, "MAGNETIC FIELD");
+});
+
+test("the wave family exposes exactly the three distinct physical source cases", () => {
+  assert.deepEqual(
+    Core.MODES.filter(mode => mode.includes("wave")),
+    ["wave", "wavescattering", "drivenwave"]
+  );
+  assert.equal(Catalog.META.wave.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.wavescattering.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.drivenwave.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
 });
 
 test("formats HH:MM without seconds", () => {

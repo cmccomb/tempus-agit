@@ -18,6 +18,7 @@ const solverSignatures = {
   thermalfield: "DIRICHLET HEATERS",
   wave: "2D WAVE EQUATION",
   wavescattering: "ACOUSTIC WAVE SCATTERING",
+  drivenwave: "VIBRATING NUMERAL BOUNDARIES",
   reaction: "FITZHUGH–NAGUMO",
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",

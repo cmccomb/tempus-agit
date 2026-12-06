@@ -776,6 +776,10 @@
       };
     });
     simulationTelemetry.wave = {
+      sourceKind: "distal-point-interior-ricker",
+      sourceDomain: "numeral-interior-only",
+      exteriorActiveCellCount: 0,
+      exteriorEnergy: 0,
       siteRule: "farthest-material-path-from-inboard-mid-stroke",
       componentCount: siteTelemetry.length,
       sourceCellCount: state.source.reduce((sum, value) => sum + (value > 0 ? 1 : 0), 0),
@@ -789,53 +793,281 @@
 
   let waveScatteringCache = null;
 
+  function externalWaveGeometry(mask, w, h, columns, rows) {
+    const solid = new Uint8Array(columns * rows);
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        solid[y * columns + x] = mask.contains(
+          (x + 0.5) / columns * w,
+          (y + 0.5) / rows * h
+        ) ? 1 : 0;
+      }
+    }
+
+    const solidComponentForCell = new Int16Array(solid.length);
+    solidComponentForCell.fill(-1);
+    const solidComponents = [];
+    for (let start = 0; start < solid.length; start += 1) {
+      if (!solid[start] || solidComponentForCell[start] >= 0) continue;
+      const component = solidComponents.length;
+      const queue = [start];
+      solidComponentForCell[start] = component;
+      let count = 0;
+      let minimumX = columns;
+      let maximumX = 0;
+      let minimumY = rows;
+      let maximumY = 0;
+      for (let cursor = 0; cursor < queue.length; cursor += 1) {
+        const cell = queue[cursor];
+        count += 1;
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        minimumX = Math.min(minimumX, x);
+        maximumX = Math.max(maximumX, x);
+        minimumY = Math.min(minimumY, y);
+        maximumY = Math.max(maximumY, y);
+        for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+          if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+          const neighbor = ny * columns + nx;
+          if (!solid[neighbor] || solidComponentForCell[neighbor] >= 0) continue;
+          solidComponentForCell[neighbor] = component;
+          queue.push(neighbor);
+        }
+      }
+      solidComponents.push({ count, minimumX, maximumX, minimumY, maximumY });
+    }
+
+    const outside = new Uint8Array(solid.length);
+    const outsideQueue = [];
+    const addOutside = (x, y) => {
+      const cell = y * columns + x;
+      if (solid[cell] || outside[cell]) return;
+      outside[cell] = 1;
+      outsideQueue.push(cell);
+    };
+    for (let x = 0; x < columns; x += 1) {
+      addOutside(x, 0);
+      addOutside(x, rows - 1);
+    }
+    for (let y = 1; y < rows - 1; y += 1) {
+      addOutside(0, y);
+      addOutside(columns - 1, y);
+    }
+    for (let cursor = 0; cursor < outsideQueue.length; cursor += 1) {
+      const cell = outsideQueue[cursor];
+      const x = cell % columns;
+      const y = Math.floor(cell / columns);
+      for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+        addOutside(nx, ny);
+      }
+    }
+
+    const boundaryFaces = new Uint8Array(solid.length);
+    const boundarySourceCells = [];
+    const drivenComponentSourceCounts = new Array(solidComponents.length).fill(0);
+    let boundaryEdgeCount = 0;
+    for (let y = 1; y < rows - 1; y += 1) {
+      for (let x = 1; x < columns - 1; x += 1) {
+        const cell = y * columns + x;
+        if (solid[cell]) continue;
+        const adjacentComponents = new Set();
+        for (const neighbor of [cell - 1, cell + 1, cell - columns, cell + columns]) {
+          if (!solid[neighbor]) continue;
+          boundaryFaces[cell] += 1;
+          boundaryEdgeCount += 1;
+          adjacentComponents.add(solidComponentForCell[neighbor]);
+        }
+        if (!boundaryFaces[cell]) continue;
+        boundarySourceCells.push(cell);
+        for (const component of adjacentComponents) drivenComponentSourceCounts[component] += 1;
+      }
+    }
+
+    const distanceFromBoundary = new Int16Array(solid.length);
+    distanceFromBoundary.fill(-1);
+    const distanceQueue = [...boundarySourceCells];
+    for (const cell of distanceQueue) distanceFromBoundary[cell] = 0;
+    for (let cursor = 0; cursor < distanceQueue.length; cursor += 1) {
+      const cell = distanceQueue[cursor];
+      const x = cell % columns;
+      const y = Math.floor(cell / columns);
+      for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+        const neighbor = ny * columns + nx;
+        if (solid[neighbor] || distanceFromBoundary[neighbor] >= 0) continue;
+        distanceFromBoundary[neighbor] = distanceFromBoundary[cell] + 1;
+        distanceQueue.push(neighbor);
+      }
+    }
+
+    const nearProbeCells = [];
+    const farProbeCells = [];
+    const openingProbeCells = [];
+    const openingProbeMask = new Uint8Array(solid.length);
+    const topProbeCells = [];
+    const lowerProbeCells = [];
+    const topProbeRow = Math.min(rows - 2, 12);
+    const lowerProbeRow = Math.max(1, rows - 14);
+    for (let cell = 0; cell < solid.length; cell += 1) {
+      if (solid[cell]) continue;
+      const y = Math.floor(cell / columns);
+      if (outside[cell] && distanceFromBoundary[cell] <= 2) nearProbeCells.push(cell);
+      if (outside[cell] && distanceFromBoundary[cell] >= 18 && distanceFromBoundary[cell] <= 22) farProbeCells.push(cell);
+      if (outside[cell] && y === topProbeRow) topProbeCells.push(cell);
+      if (outside[cell] && y === lowerProbeRow) lowerProbeCells.push(cell);
+    }
+    for (const component of solidComponents) {
+      const insetX = Math.max(2, Math.floor((component.maximumX - component.minimumX) * 0.18));
+      const insetY = Math.max(2, Math.floor((component.maximumY - component.minimumY) * 0.12));
+      for (let y = component.minimumY + insetY; y <= component.maximumY - insetY; y += 1) {
+        for (let x = component.minimumX + insetX; x <= component.maximumX - insetX; x += 1) {
+          const cell = y * columns + x;
+          if (solid[cell] || openingProbeMask[cell]) continue;
+          openingProbeMask[cell] = 1;
+          openingProbeCells.push(cell);
+        }
+      }
+    }
+    let openingBoundarySourceCellCount = 0;
+    for (const cell of boundarySourceCells) {
+      if (openingProbeMask[cell]) openingBoundarySourceCellCount += 1;
+    }
+
+    return {
+      columns,
+      rows,
+      solid,
+      outside,
+      boundaryFaces,
+      boundarySourceCells,
+      openingBoundarySourceCellCount,
+      drivenComponentSourceCounts,
+      solidComponentCount: solidComponents.length,
+      boundaryEdgeCount,
+      nearProbeCells,
+      farProbeCells,
+      openingProbeCells,
+      openingProbeMask,
+      topProbeCells,
+      lowerProbeCells,
+      topProbeRow,
+      lowerProbeRow
+    };
+  }
+
+  function maximumOnCells(field, cells) {
+    let maximum = 0;
+    for (const cell of cells) maximum = Math.max(maximum, Math.abs(field[cell]));
+    return maximum;
+  }
+
+  function stepExternalWave(state, sourceAtCell) {
+    const next = new Float32Array(state.current.length);
+    const nextStep = state.step + 1;
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      for (let x = 1; x < state.columns - 1; x += 1) {
+        const index = y * state.columns + x;
+        if (state.solid[index]) continue;
+        const center = state.current[index];
+        const sample = (neighbor) => state.solid[neighbor] ? center : state.current[neighbor];
+        const laplacian = sample(index - 1) + sample(index + 1)
+          + sample(index - state.columns) + sample(index + state.columns) - 4 * center;
+        const edge = Math.min(x, y, state.columns - 1 - x, state.rows - 1 - y);
+        const damping = 0.0018 + Math.pow(Core.clamp((10 - edge) / 10), 2) * 0.035;
+        const velocity = center - state.previous[index];
+        next[index] = 2 * center - state.previous[index] + 0.17 * laplacian
+          - velocity * damping + sourceAtCell(state, index, x, y, nextStep);
+      }
+    }
+    state.previous = state.current;
+    state.current = next;
+    state.step = nextStep;
+  }
+
+  function externalWaveFieldMetrics(state) {
+    let maximum = 0;
+    let energy = 0;
+    let outsideEnergy = 0;
+    let openingEnergy = 0;
+    for (let index = 0; index < state.current.length; index += 1) {
+      if (state.solid[index]) continue;
+      const squared = state.current[index] * state.current[index];
+      maximum = Math.max(maximum, Math.abs(state.current[index]));
+      energy += squared;
+      if (state.outside[index]) outsideEnergy += squared;
+      if (state.openingProbeMask[index]) openingEnergy += squared;
+    }
+    return { maximum, energy, outsideEnergy, openingEnergy };
+  }
+
+  function drawExternalWaveField(env, state, source, outlineAlpha = 0.34) {
+    const { ctx, w, h } = env;
+    const cellWidth = w / state.columns;
+    const cellHeight = h / state.rows;
+    const metrics = externalWaveFieldMetrics(state);
+    const scale = Math.max(0.006, metrics.maximum * 0.7);
+    env.legend = signedLegend("Acoustic pressure (model)", scale,
+      [[0, rgba(COLORS.violet, 0.54)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.54)]], source);
+    ctx.save();
+    for (let y = 0; y < state.rows; y += 1) {
+      for (let x = 0; x < state.columns; x += 1) {
+        const index = y * state.columns + x;
+        if (state.solid[index]) continue;
+        const normalized = Core.clamp(Math.abs(state.current[index]) / scale);
+        if (normalized < 0.012) continue;
+        ctx.fillStyle = state.current[index] >= 0
+          ? rgba(COLORS.cyan, 0.04 + normalized * 0.50)
+          : rgba(COLORS.violet, 0.04 + normalized * 0.50);
+        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
+      }
+    }
+    drawGridBoundary(
+      ctx,
+      state.solid,
+      state.columns,
+      state.rows,
+      cellWidth,
+      cellHeight,
+      () => rgba(COLORS.paper, outlineAlpha)
+    );
+    ctx.restore();
+    return metrics;
+  }
+
   function waveScatteringState(mask, w, h, seed, progress) {
     const columns = 224;
     const rows = Math.max(112, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
-      const solid = new Uint8Array(columns * rows);
-      for (let y = 0; y < rows; y += 1) {
-        for (let x = 0; x < columns; x += 1) {
-          solid[y * columns + x] = mask.contains((x + 0.5) / columns * w, (y + 0.5) / rows * h) ? 1 : 0;
-        }
-      }
+      const geometry = externalWaveGeometry(mask, w, h, columns, rows);
       waveScatteringCache = {
-        key, columns, rows, solid,
+        key, ...geometry,
         current: new Float32Array(columns * rows),
         previous: new Float32Array(columns * rows),
-        totalSteps: 900, step: 0, progress: 0
+        totalSteps: 900, step: 0, progress: 0,
+        topProbeFirstStep: null,
+        lowerProbeFirstStep: null
       };
     }
     const targetStep = Math.floor(Core.clamp(progress) * waveScatteringCache.totalSteps);
     while (waveScatteringCache.step < targetStep) {
-      const next = new Float32Array(waveScatteringCache.current.length);
-      const nextStep = waveScatteringCache.step + 1;
-      const first = (nextStep - 80) / 18;
-      const second = (nextStep - 470) / 22;
-      const source = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
-        + 0.8 * (1 - 2 * second * second) * Math.exp(-second * second));
-      for (let y = 1; y < waveScatteringCache.rows - 1; y += 1) {
-        for (let x = 1; x < waveScatteringCache.columns - 1; x += 1) {
-          const index = y * waveScatteringCache.columns + x;
-          if (waveScatteringCache.solid[index]) continue;
-          const center = waveScatteringCache.current[index];
-          const sample = (neighbor) => waveScatteringCache.solid[neighbor]
-            ? center : waveScatteringCache.current[neighbor];
-          const laplacian = sample(index - 1) + sample(index + 1)
-            + sample(index - waveScatteringCache.columns) + sample(index + waveScatteringCache.columns)
-            - 4 * center;
-          const edge = Math.min(x, y, waveScatteringCache.columns - 1 - x, waveScatteringCache.rows - 1 - y);
-          const damping = 0.0018 + Math.pow(Core.clamp((10 - edge) / 10), 2) * 0.035;
-          const forcing = y <= 3 ? source * (0.86 + 0.14 * Math.sin(x / columns * TAU * 3)) : 0;
-          const velocity = center - waveScatteringCache.previous[index];
-          next[index] = 2 * center - waveScatteringCache.previous[index] + 0.17 * laplacian
-            - velocity * damping + forcing;
-        }
+      stepExternalWave(waveScatteringCache, (state, index, x, y, nextStep) => {
+        if (y > 3) return 0;
+        const first = (nextStep - 24) / 9;
+        const second = (nextStep - 450) / 22;
+        const source = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
+          + 0.8 * (1 - 2 * second * second) * Math.exp(-second * second));
+        return source * (0.94 + 0.06 * Math.sin(x / state.columns * TAU * 3));
+      });
+      if (waveScatteringCache.topProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.topProbeCells) > 0.0005) {
+        waveScatteringCache.topProbeFirstStep = waveScatteringCache.step;
       }
-      waveScatteringCache.previous = waveScatteringCache.current;
-      waveScatteringCache.current = next;
-      waveScatteringCache.step += 1;
+      if (waveScatteringCache.lowerProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.lowerProbeCells) > 0.0005) {
+        waveScatteringCache.lowerProbeFirstStep = waveScatteringCache.step;
+      }
     }
     waveScatteringCache.progress = progress;
     return waveScatteringCache;
@@ -846,55 +1078,98 @@
     prepareScene(env, "wavescattering");
     const state = waveScatteringState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
-    const cellWidth = w / state.columns;
-    const cellHeight = h / state.rows;
-    let maximum = 0;
-    for (let index = 0; index < state.current.length; index += 1) {
-      if (!state.solid[index]) maximum = Math.max(maximum, Math.abs(state.current[index]));
-    }
-    const scale = Math.max(0.012, maximum * 0.7);
-    env.legend = signedLegend("Acoustic pressure (model)", scale,
-      [[0, rgba(COLORS.violet, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.5)]],
-      "Top-down pulses · rigid numeral scatterers");
-    ctx.save();
-    for (let y = 0; y < state.rows; y += 1) {
-      for (let x = 0; x < state.columns; x += 1) {
-        const index = y * state.columns + x;
-        if (state.solid[index]) continue;
-        const normalized = Core.clamp(Math.abs(state.current[index]) / scale);
-        if (normalized < 0.015) continue;
-        ctx.fillStyle = state.current[index] >= 0
-          ? rgba(COLORS.cyan, normalized * 0.5)
-          : rgba(COLORS.violet, normalized * 0.5);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
-      }
-    }
-    let boundaryEdgeCount = 0;
-    for (let y = 1; y < state.rows - 1; y += 1) {
-      for (let x = 1; x < state.columns - 1; x += 1) {
-        const cell = y * state.columns + x;
-        if (!state.solid[cell]) continue;
-        for (const neighbor of [cell - 1, cell + 1, cell - state.columns, cell + state.columns]) {
-          if (!state.solid[neighbor]) boundaryEdgeCount += 1;
-        }
-      }
-    }
-    drawGridBoundary(
-      ctx,
-      state.solid,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      () => rgba(COLORS.paper, 0.34)
-    );
-    ctx.restore();
+    const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers");
+    const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.wavescattering = {
+      sourceKind: "top-edge-incident-ricker",
+      sourceLocalization: "top-boundary-only",
+      topBoundarySourceCellCount: (state.columns - 2) * 3,
+      drivenDigitBoundaryCellCount: 0,
+      topProbeRow: state.topProbeRow,
+      lowerProbeRow: state.lowerProbeRow,
+      topProbeFirstArrivalSeconds: state.topProbeFirstStep == null ? null : state.topProbeFirstStep * secondsPerStep,
+      lowerProbeFirstArrivalSeconds: state.lowerProbeFirstStep == null ? null : state.lowerProbeFirstStep * secondsPerStep,
       solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
-      boundaryEdgeCount,
+      boundaryEdgeCount: state.boundaryEdgeCount,
+      filledFontOverlay: false,
+      maximumPressure: metrics.maximum,
+      energy: metrics.energy
+    };
+    return `FDTD ACOUSTIC WAVE SCATTERING · TOP-DOWN INCIDENT RICKER FRONTS · PASSIVE RIGID NUMERALS\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+  }
+
+  let drivenWaveCache = null;
+
+  function drivenWaveState(mask, w, h, seed, progress) {
+    const columns = 224;
+    const rows = Math.max(112, Math.round(columns * h / w));
+    const key = `${seed}:${w}:${h}:${columns}:${rows}`;
+    if (!drivenWaveCache || drivenWaveCache.key !== key || progress < drivenWaveCache.progress) {
+      const geometry = externalWaveGeometry(mask, w, h, columns, rows);
+      drivenWaveCache = {
+        key,
+        ...geometry,
+        current: new Float32Array(columns * rows),
+        previous: new Float32Array(columns * rows),
+        totalSteps: 900,
+        periodSteps: 36,
+        step: 0,
+        progress: 0,
+        nearProbeFirstStep: null,
+        farProbeFirstStep: null
+      };
+    }
+    const targetStep = Math.floor(Core.clamp(progress) * drivenWaveCache.totalSteps);
+    while (drivenWaveCache.step < targetStep) {
+      stepExternalWave(drivenWaveCache, (state, index, x, y, nextStep) => {
+        const faces = state.boundaryFaces[index];
+        if (!faces) return 0;
+        const rampPosition = Core.clamp(nextStep / 54);
+        const ramp = rampPosition * rampPosition * (3 - 2 * rampPosition);
+        return 0.018 * Math.sqrt(faces) * ramp * Math.sin(TAU * (nextStep - 1) / state.periodSteps);
+      });
+      if (drivenWaveCache.nearProbeFirstStep == null
+        && maximumOnCells(drivenWaveCache.current, drivenWaveCache.nearProbeCells) > 0.0002) {
+        drivenWaveCache.nearProbeFirstStep = drivenWaveCache.step;
+      }
+      if (drivenWaveCache.farProbeFirstStep == null
+        && maximumOnCells(drivenWaveCache.current, drivenWaveCache.farProbeCells) > 0.0002) {
+        drivenWaveCache.farProbeFirstStep = drivenWaveCache.step;
+      }
+    }
+    drivenWaveCache.progress = progress;
+    return drivenWaveCache;
+  }
+
+  function drawDrivenWave(env) {
+    const { ctx, w, h, progress, mask, seed } = env;
+    prepareScene(env, "drivenwave");
+    const state = drivenWaveState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    const metrics = drawExternalWaveField(env, state, "Vibrating numeral boundaries", 0.38);
+    const secondsPerStep = 60 / state.totalSteps;
+    simulationTelemetry.drivenwave = {
+      sourceKind: "vibrating-numeral-boundary",
+      sourceLocalization: "numeral-boundaries-only",
+      topBoundarySourceCellCount: 0,
+      boundarySourceCellCount: state.boundarySourceCells.length,
+      openingBoundarySourceCellCount: state.openingBoundarySourceCellCount,
+      openingProbeCellCount: state.openingProbeCells.length,
+      drivenComponentSourceCounts: state.drivenComponentSourceCounts,
+      drivenComponentCount: state.drivenComponentSourceCounts.filter((count) => count > 0).length,
+      solidComponentCount: state.solidComponentCount,
+      periodSeconds: state.periodSteps * secondsPerStep,
+      nearProbeFirstArrivalSeconds: state.nearProbeFirstStep == null ? null : state.nearProbeFirstStep * secondsPerStep,
+      farProbeFirstArrivalSeconds: state.farProbeFirstStep == null ? null : state.farProbeFirstStep * secondsPerStep,
+      maximumPressure: metrics.maximum,
+      energy: metrics.energy,
+      outsideEnergy: metrics.outsideEnergy,
+      openingEnergy: metrics.openingEnergy,
+      solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
+      boundaryEdgeCount: state.boundaryEdgeCount,
       filledFontOverlay: false
     };
-    return `FDTD ACOUSTIC WAVE SCATTERING · RIGID NUMERAL OBSTACLES\nGRID ${state.columns}×${state.rows} · TWO RICKER PULSES · t ${(progress * 60).toFixed(1)} s · |p|max ${maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE FIELD · VIBRATING NUMERAL BOUNDARIES · NO INCIDENT FRONT\nGRID ${state.columns}×${state.rows} · PERIOD ${(state.periodSteps * secondsPerStep).toFixed(1)} s · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let reactionCache = null;
@@ -4343,6 +4618,7 @@
     thermalfield: drawThermalField,
     wave: drawWave,
     wavescattering: drawWaveScattering,
+    drivenwave: drawDrivenWave,
     reaction: drawReaction,
     reactionfield: drawReactionField,
     aerodynamics: drawAerodynamics,
