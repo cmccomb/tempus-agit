@@ -1,3 +1,4 @@
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
@@ -11,25 +12,7 @@ const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Conte
 const port = Number(process.env.TEMPUS_ALL_PORT || process.env.CHRONO_ALL_PORT || 4176);
 const fps = 12;
 const secondsPerMode = 4;
-const modeCatalog = [
-  "thermal",
-  "thermalfield",
-  "wave",
-  "wavescattering",
-  "reaction",
-  "reactionfield",
-  "orbital",
-  "aerodynamics",
-  "internalflow",
-  "seismic",
-  "voidcompression",
-  "voidfracture",
-  "structural",
-  "fracture",
-  "granular",
-  "granularflow",
-  "electrostatics"
-];
+const modeCatalog = Core.MODES;
 const requestedModes = (process.env.TEMPUS_CAPTURE_MODES || "")
   .split(",")
   .map((mode) => mode.trim())

@@ -14,7 +14,7 @@ A physical clock in which numerals become solved fields, domains, vessels, obsta
 
 </div>
 
-![Contact sheet showing all 17 Tempus Agit simulations](docs/media/tempus-agit-overview.png)
+![Contact sheet showing the 17 experiments in the v0.7.0 release](docs/media/tempus-agit-overview.png)
 
 ---
 
@@ -40,7 +40,7 @@ Each experiment occupies one complete minute. The physics does not restart every
 
 The shared renderer owns framing, numeral presence, transition timing, and geometry profiles. Individual modes supply boundary conditions and governing equations. This keeps complementary experiments visually related without pretending that different physical systems should respond identically.
 
-## Seventeen experiments
+## Experiments
 
 | Family | Internal or positive geometry | External or complementary geometry |
 | --- | --- | --- |
@@ -50,6 +50,11 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets; the colon remains dry punctuation | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
+| Ray optics | — | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
+| Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
+| Magnetism | A zero-temperature random-field Ising lattice reverses in avalanches during a full applied-field cycle. | — |
+| Foam | A sealed 2-D lattice foam coarsens through gas exchange and film relaxation. Each stroke confines its own gas. | — |
+| Actuated motion | Four glyph-mass carriages coupled by five parallel spring–damper links, driven at the left and anchored at the right. A frequency sweep gives way to free decay. | — |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
 | Gravity | — | collisionless velocity-Verlet trajectories in a fixed numeral gravity field |
 | Electrostatics | — | grounded numeral conductors inside a solved Dirichlet Laplace field |

@@ -22,7 +22,12 @@
     "fracture",
     "granular",
     "granularflow",
-    "electrostatics"
+    "electrostatics",
+    "springchain",
+    "optics",
+    "pendulums",
+    "magnetism",
+    "foam"
   ]);
 
   const DEFAULTS = Object.freeze({

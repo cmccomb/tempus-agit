@@ -1,3 +1,4 @@
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
@@ -12,11 +13,7 @@ const port = Number(process.env.TEMPUS_PORT || process.env.CHRONO_PORT || 4173);
 const fps = 8;
 const viewport = { width: 1280, height: 720 };
 
-const allModes = [
-  "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
-  "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
-  "structural", "fracture", "granular", "granularflow", "electrostatics"
-];
+const allModes = Core.MODES;
 const requestedModes = (process.env.TEMPUS_MODES || "")
   .split(",")
   .map((mode) => mode.trim())

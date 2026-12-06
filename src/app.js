@@ -491,7 +491,13 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
-    maskCache = { canvas: offscreen, bounds, points, contains };
+    maskCache = {
+      canvas: offscreen, bounds, points, contains, text,
+      font: maskCtx.font,
+      pitch: maskCtx.measureText(text).width / text.length,
+      centerX: width * 0.5,
+      baseline: height * 0.49
+    };
     currentMaskKey = key;
     return maskCache;
   }
