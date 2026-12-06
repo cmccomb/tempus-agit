@@ -26,8 +26,20 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
   throw new Error(`No scheduled ${from} → ${to} example found`);
 }
 
-const examples = [
-  { ...findChange("reaction", "thermal", 5, ["reaction", "thermal"], after => after === "13:00"), voxelized: true },
+const representations = process.argv.includes("--representations");
+const progressive = process.argv.includes("--progressive");
+const examples = progressive ? [
+  { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
+    representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
+  { ...findChange("reaction", "thermal", 3, ["reaction", "thermal"], after => after === "13:00"),
+    representation: "cells", file: "tempus-agit-progressive-voxels.mp4" }
+] : representations ? [
+  { ...findChange("structural", "fracture", 5, ["structural", "fracture"], after => after === "13:00"),
+    representation: "lattice", file: "tempus-agit-lattice-transition.mp4" },
+  { ...findChange("optics", "pendulums", 5, ["optics", "pendulums"], after => after === "13:00"),
+    representation: "walls", file: "tempus-agit-smooth-transition.mp4" }
+] : [
+  { ...findChange("reaction", "thermal", 5, ["reaction", "thermal"], after => after === "13:00"), representation: "cells" },
   findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
   findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
@@ -37,8 +49,17 @@ await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 const target = path.join(output, "tempus-agit-mode-transitions.mp4");
 const movie = [];
+function encode(frames, target) {
+  const result = spawnSync("ffmpeg", [
+    "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-vcodec", "mjpeg",
+    "-i", "pipe:0", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+    "-movflags", "+faststart", target
+  ], { input: Buffer.concat(frames), stdio: ["pipe", "inherit", "inherit"] });
+  if (result.status !== 0) throw new Error(`Video encoding failed: ${result.error || result.status}`);
+  console.log(target);
+}
 try {
-  for (const { boundary, from, to, rotationMinutes, enabledModes, voxelized } of examples) {
+  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, file } of examples) {
     const time = Core.formatClock(new Date(boundary));
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
@@ -70,15 +91,6 @@ try {
     await page.goto(url.href);
     await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
       && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
-    if (voxelized) {
-      await page.evaluate(() => {
-        const paint = ChronoTransitions.paint;
-        ChronoTransitions.paint = (ctx, transition, ...args) => {
-          if (!transition.cellMorph) throw new Error("Expected the actual two solver grids in the voxel handoff");
-          return paint(ctx, transition, ...args);
-        };
-      });
-    }
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
     // playback and mode selection run freely for the entire recorded segment.
@@ -91,6 +103,11 @@ try {
         const state = document.body.dataset;
         return state.transitionFrom === a && state.transitionTo === b && state.transitionPhase === p;
       }, [from, to, phase], { timeout: 15000 });
+      if (phase === "morph" && representation) {
+        await page.waitForFunction(() => Number(document.body.dataset.transitionProgress) >= 55);
+        const rendered = await page.evaluate(() => document.body.dataset.transitionRepresentation);
+        if (rendered !== representation) throw new Error(`Expected ${representation}, got ${rendered}`);
+      }
       phases.push(phase);
     }
     await page.waitForFunction(end => Number(document.body.dataset.frameNow) >= end, boundary + after * 1000);
@@ -101,21 +118,18 @@ try {
     if (!frames.length || frames[0].seconds > start || frames.at(-1).seconds < start + before + after - 0.25) {
       throw new Error(`Incomplete real-time recording at ${time}`);
     }
+    const clip = [];
     let i = 0;
     for (let n = 0; n < (before + after) * fps; n++) {
       const timestamp = start + n / fps;
       while (i < frames.length - 1 && frames[i + 1].seconds <= timestamp) i++;
-      movie.push(frames[i].jpeg);
+      clip.push(frames[i].jpeg);
     }
-    console.log(`${time} ${from} → ${to}: ${phases.join(", ")}`);
+    console.log(`${time} ${from} → ${to}: ${phases.join(", ")}${representation ? " · " + representation : ""}`);
+    if (file) encode(clip, path.join(output, file));
+    else movie.push(...clip);
   }
-  const result = spawnSync("ffmpeg", [
-    "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-vcodec", "mjpeg",
-    "-i", "pipe:0", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-    "-movflags", "+faststart", target
-  ], { input: Buffer.concat(movie), stdio: ["pipe", "inherit", "inherit"] });
-  if (result.status !== 0) throw new Error(`Video encoding failed: ${result.error || result.status}`);
-  console.log(target);
+  if (movie.length) encode(movie, target);
 } finally {
   await browser.close();
 }

@@ -294,7 +294,7 @@
     const minute = Math.floor(nowMs / 60_000) * 60_000;
     const upcoming = minute + 60_000;
     if (transitionState && (nowMs < transitionState.startMs
-      || nowMs >= transitionState.startMs + Transitions.durationMs)) endTransition();
+      || nowMs >= transitionState.startMs + transitionState.durationMs)) endTransition();
     if (lastScene && !transitionState && !forcedMode
       && lastScene.selectionContract === selectionContract) {
       if (changedBucket && lastScene.mode !== selectedMode
@@ -317,12 +317,19 @@
         }
       }
     }
+    if (lastScene && !transitionState && lastScene.mode === selectedMode
+      && lastScene.selectionContract === selectionContract
+      && lastScene.nowMs >= minute - 60_000 && lastScene.nowMs < minute
+      && nowMs - minute < Transitions.digitMorphMs) {
+      beginTransition(minute, minute, lastScene, selectedMode, physicalText);
+    }
 
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
+    const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
     // Capture the incoming domain at its actual initial condition. During
     // pickup the solver advances on the same source clock as steady playback.
-    const sceneTime = transitionState && (!transitionState.target || nowMs < transitionState.boundaryMs)
+    const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
       ? transitionState.boundaryMs : nowMs;
     const experiment = Core.experimentState(sceneTime, progressOverride);
     const sceneText = sceneTime === nowMs
@@ -346,7 +353,7 @@
     const experimentBucket = Core.bucketFor(sceneTime, "minute");
     const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
     const entrance = transitionState
-      ? Core.smoothstep(Transitions.revealMs, Transitions.durationMs, elapsed) : 1;
+      ? Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed) : 1;
     const scene = {
       ctx,
       fg,
@@ -358,6 +365,7 @@
       progress: experiment.progress,
       durationMs: experiment.durationMs,
       mask,
+      displayText: sceneText,
       seed,
       mode,
       cadence: "minute",
@@ -370,16 +378,16 @@
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
     }
-    const visibleMode = transitionState && elapsed < Transitions.revealMs
+    const visibleMode = isModeChange && elapsed < Transitions.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
       lastMode = visibleMode;
     }
 
-    const detailsOpacity = transitionState
+    const detailsOpacity = isModeChange
       ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
-    if (!transitionState || elapsed >= Transitions.revealMs) {
+    if (!isModeChange || elapsed >= Transitions.revealMs) {
       updateTelemetry(mode, experiment, readout);
     }
     technicalReadout.style.opacity = detailsOpacity;
@@ -411,30 +419,45 @@
     lastFrame = frameTime;
   }
 
-  function beginTransition(startMs, boundaryMs, outgoing, toMode) {
-    const snapshot = document.createElement("canvas");
-    snapshot.width = canvas.width;
-    snapshot.height = canvas.height;
-    const layer = snapshot.getContext("2d", { alpha: false });
-    layer.drawImage(canvas, 0, 0);
-    layer.drawImage(foreground, 0, 0);
+  function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
+    let snapshot;
+    if (!nextText) {
+      snapshot = document.createElement("canvas");
+      snapshot.width = canvas.width;
+      snapshot.height = canvas.height;
+      const layer = snapshot.getContext("2d", { alpha: false });
+      layer.drawImage(canvas, 0, 0);
+      layer.drawImage(foreground, 0, 0);
+    }
     const source = Transitions.capture(outgoing);
+    const { pitch, centerX, bounds } = outgoing.mask;
+    const digits = nextText ? [0, 1, 3, 4]
+      .filter(index => outgoing.displayText[index] !== nextText[index])
+      .map(index => ({
+        x: centerX + (index - 2.5) * pitch, y: bounds.top - pitch * 0.24,
+        width: pitch, height: bounds.height + pitch * 0.48
+      })) : null;
     transitionState = {
-      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source,
-      sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
+      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
+      revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
+      durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
+      sourceColors: Transitions.sampleBoundaryColors(source, snapshot ? [snapshot] : [canvas, foreground],
+        width, height, Simulations.COLORS, true)
     };
-    document.body.classList.add("is-transitioning");
-    document.body.dataset.transitionFrom = outgoing.mode;
-    document.body.dataset.transitionTo = toMode;
+    if (!digits) {
+      document.body.classList.add("is-transitioning");
+      document.body.dataset.transitionFrom = outgoing.mode;
+      document.body.dataset.transitionTo = toMode;
+    }
   }
 
   function renderTransition(scene, elapsed) {
     if (!transitionState.target) {
       transitionState.target = Transitions.capture(scene);
       const state = transitionState;
-      state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, false);
-      state.cellMorph = Transitions.cellMorph(state.source, state.target);
-      if (!state.cellMorph) {
+      state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, true);
+      state.representation = Transitions.prepare(state);
+      if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") {
         const pairs = Transitions.correspond(state.source, state.target);
         state.byDigit = new Map();
         for (const slot of new Set(pairs.map(pair => pair.slot))) {
@@ -449,8 +472,12 @@
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
     const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height, Simulations.COLORS);
-    document.body.dataset.transitionPhase = phase;
-    document.body.dataset.transitionProgress = (elapsed / Transitions.durationMs * 100).toFixed(1);
+    if (transitionState.digits) document.body.dataset.digitTransition = transitionState.representation;
+    else {
+      document.body.dataset.transitionRepresentation = transitionState.representation;
+      document.body.dataset.transitionPhase = phase;
+      document.body.dataset.transitionProgress = (elapsed / transitionState.durationMs * 100).toFixed(1);
+    }
   }
 
   function endTransition() {
@@ -468,6 +495,8 @@
     delete document.body.dataset.transitionTo;
     delete document.body.dataset.transitionPhase;
     delete document.body.dataset.transitionProgress;
+    delete document.body.dataset.transitionRepresentation;
+    delete document.body.dataset.digitTransition;
   }
 
   function updateTelemetry(mode, experiment, readout) {

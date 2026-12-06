@@ -1,9 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 require("../src/core.js");
-const { cellMorph, paint } = require("../src/transitions.js");
+const { cellMorph, paint, prepare } = require("../src/transitions.js");
 
-test("the voxel handoff changes one layer of border cells at a time", () => {
+test("the voxel handoff replaces differing cells one complete row at a time", () => {
   const shape = rows => ({
     cells: {
       columns: rows[0].length, rows: rows.length, cellWidth: 6, cellHeight: 6,
@@ -39,24 +39,72 @@ test("the voxel handoff changes one layer of border cells at a time", () => {
     }
   };
   const draw = elapsed => paint(ctx, state, elapsed, 66, 30, { ink: "#080b0e" });
-  draw(2800);
+  draw(2350);
   assert.deepEqual(grid.active, source.cells.active);
   const previous = grid.active.slice();
-  let changes = 0;
-  for (let elapsed = 2805; elapsed <= 4700; elapsed += 5) {
+  const removed = [], added = [];
+  for (let elapsed = 2355; elapsed <= 4700; elapsed += 5) {
     draw(elapsed);
-    for (const digit of grid.digits) for (const { at, neighbors } of digit) {
-      if (previous[at] === grid.active[at]) continue;
-      if (grid.active[at]) assert(neighbors.some(next => previous[next]));
-      else assert(neighbors.some(next => !previous[next]));
-      changes++;
-    }
     grid.active.forEach((active, index) => {
+      if (previous[index] && !active) {
+        assert.equal(added.length, 0);
+        removed.push(Math.floor(index / 11));
+      }
+      if (!previous[index] && active) {
+        assert.equal(removed.length, 8);
+        added.push(Math.floor(index / 11));
+      }
       if (index % 11 === 6) assert.equal(active, 0);
       if (grid.from[index] === grid.to[index]) assert.equal(active, grid.from[index]);
+      if (elapsed === 3525) assert.equal(active, grid.from[index] && grid.to[index]);
     });
     previous.set(grid.active);
   }
-  assert.equal(changes, 11);
+  assert.deepEqual(removed, [1, 1, 1, 2, 2, 3, 3, 3]);
+  assert.deepEqual(added, [1, 2, 3]);
   assert.deepEqual(grid.active, target.cells.active);
+});
+
+test("lattice members build and recede along successive joints", () => {
+  const lattice = (x, side) => ({
+    grid: { cellHeight: 10 },
+    nodes: [0, 10, 20].flatMap(y => [
+      { key: "joint" + y, x: 20, y, dx: 0, dy: 0, slot: 0 },
+      { key: side + y, x, y, dx: 0, dy: 0, slot: 0 }
+    ]),
+    bonds: [
+      { a: 0, b: 1 }, { a: 2, b: 3 }, { a: 4, b: 5 },
+      { a: 0, b: 2 }, { a: 2, b: 4 }
+    ]
+  });
+  const colors = new Map([[0, [55, 65, 75]]]);
+  const state = {
+    source: { lattice: lattice(10, "outgoing") }, target: { lattice: lattice(30, "incoming") },
+    sourceColors: colors, targetColors: colors
+  };
+  state.representation = prepare(state);
+  assert.equal(state.representation, "lattice");
+  let segments = [], point;
+  const ctx = {
+    save() {}, restore() {}, fillRect() {}, beginPath() {}, fill() {}, rect() {}, stroke() {},
+    moveTo(x, y) { point = [x, y]; },
+    lineTo(x, y) { segments.push([point, [x, y]]); }
+  };
+  function draw(fraction) {
+    segments = [];
+    paint(ctx, state, 2350 + 2350 * fraction, 80, 80, { ink: "#080b0e", cyanDim: "#456789" });
+    return segments;
+  }
+  assert(draw(0.225).some(([[x, y], [tip]]) => x === 20 && y === 10 && tip > 10 && tip < 20));
+  assert(draw(0.225).some(([[x, y], [tip]]) => x === 20 && y === 20 && tip === 10));
+  assert(draw(0.225).every(([, [tip]]) => tip <= 20));
+  const middle = draw(0.5).filter(([[x, y], [tip, endY]]) => y === endY && x !== tip);
+  assert.deepEqual(middle, []);
+  assert(draw(0.775).some(([[x, y], [tip]]) => x === 20 && y === 10 && tip > 20 && tip < 30));
+  assert(draw(0.775).some(([[x, y], [tip]]) => x === 20 && y === 0 && tip === 30));
+  assert(draw(0.775).every(([, [tip]]) => tip >= 20));
+  for (const frame of [draw(0), draw(0.5), draw(1)]) {
+    assert(frame.some(([[x, y], [tip, endY]]) =>
+      x === 20 && tip === 20 && Math.min(y, endY) === 0 && Math.max(y, endY) === 10));
+  }
 });
