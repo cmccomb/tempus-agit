@@ -1,0 +1,19 @@
+# Simulation library
+
+`src/modes.js` is the shared catalog. It lists each stable mode ID, display name, measured quantity, and rendering geometry. The browser loads it as `ChronoModes`. The Node preview and test scripts can load the same CommonJS module.
+
+## Adding a mode
+
+1. Add the catalog entry at the end. The order controls default rotation and settings order. Existing saved settings refer to mode IDs.
+2. Add the solver and renderer, then bind its drawing function in `DRAWERS` in `src/simulations.js`. That map must match the catalog. A renderer module with a separate file must load before `src/simulations.js` in `index.html`. The macOS build currently stages JavaScript files from the top level of `src/`.
+3. Provide a physical readout and, where appropriate, telemetry. The frame input carries the numeral mask, drawing contexts, minute progress and seed. Simulation state and constitutive rules belong to the individual experiment.
+4. Supply the representation the renderer draws when a mode needs a transition handoff. The catalog's geometry selects calibration and transition styling. Actual cell occupancy and grid spacing, lattice nodes and bonds, wall masks, or plate poses come from the solver and renderer. `src/transitions.js` captures the frame geometry.
+5. Add the technical readout signature to `scripts/smoke.mjs`. Run the browser smoke check, review the mode, and confirm it plays from the bundled web resources.
+
+The application derives its settings controls, eligible modes, and labels from the catalog. The browser smoke and review tools also use the catalog. `src/core.js` retains the CommonJS clock and scheduling helpers. The renderers use browser canvas and app-owned state. The repository entry points are the browser and macOS clock.
+
+## Follow-up priorities
+
+1. **Runtime asset staging.** Treat the browser entry resources as the native build's staging contract. The native shell script currently copies known root files and top-level JavaScript independently of the page, so another runtime directory can work in browser previews and be missing in the app.
+2. **Preview setup.** Share mode selection, static HTTP startup, and readiness checks across capture and review commands. Preserve their existing output contracts.
+3. **Frame and transition inputs.** Document and test how simulations report native geometry. Use those contracts to isolate shared grid and lattice operations and then assess which solvers can be consumed independently of a running clock.

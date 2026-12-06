@@ -32,7 +32,6 @@
   const STORAGE_KEY = "tempus-agit:v0.8:settings";
   const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
   const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
-  const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
   const forcedMode = Core.MODES.includes(params.get("mode")) ? params.get("mode") : null;
 
   let settings = loadSettings();
@@ -127,7 +126,7 @@
       input.name = "enabled-mode";
       input.value = mode;
       const text = document.createElement("span");
-      text.textContent = modeLabels[mode].replace("–", "-");
+      text.textContent = Simulations.META[mode].name.replace("–", "-");
       label.append(input, text);
       modeOptions.append(label);
     }

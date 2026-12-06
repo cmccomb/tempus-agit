@@ -1,9 +1,15 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Core = require("../src/core.js");
+const Catalog = require("../src/modes.js");
 
 test("registers the numeral experiments and the existing physical modes once", () => {
-  assert.equal(new Set(Core.MODES).size, Core.MODES.length);
+  assert.equal(Core.MODES, Catalog.MODES);
+  assert.deepEqual(Core.MODES, Object.keys(Catalog.META));
+  for (const { name, quantity, geometry } of Object.values(Catalog.META)) {
+    assert.ok(name && quantity);
+    assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
+  }
   for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
     "springchain", "optics", "pendulums", "magnetism", "foam"]) {
     assert.ok(Core.MODES.includes(mode), mode);

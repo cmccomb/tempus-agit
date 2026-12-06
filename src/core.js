@@ -1,34 +1,13 @@
 (function (root, factory) {
-  const api = factory();
+  const catalog = typeof module === "object" && module.exports
+    ? require("./modes.js") : root.ChronoModes;
+  const api = factory(catalog);
   if (typeof module === "object" && module.exports) module.exports = api;
   root.ChronoCore = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Catalog) {
   "use strict";
 
-  const MODES = Object.freeze([
-    "thermal",
-    "thermalfield",
-    "wave",
-    "wavescattering",
-    "reaction",
-    "reactionfield",
-    "orbital",
-    "aerodynamics",
-    "internalflow",
-    "seismic",
-    "voidcompression",
-    "voidfracture",
-    "structural",
-    "fracture",
-    "granular",
-    "granularflow",
-    "electrostatics",
-    "springchain",
-    "optics",
-    "pendulums",
-    "magnetism",
-    "foam"
-  ]);
+  const { MODES } = Catalog;
 
   const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);
 
