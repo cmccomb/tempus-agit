@@ -336,7 +336,9 @@
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     for (let curve = 0; curve < seeds.length; curve += 1) {
-      const points = traceIntegralCurve(seeds[curve], sampleVector, options);
+      const points = options.trace
+        ? options.trace(seeds[curve], curve)
+        : traceIntegralCurve(seeds[curve], sampleVector, options);
       if (points.length < (options.minimumPoints ?? 3)) continue;
       ctx.strokeStyle = typeof options.strokeStyle === "function"
         ? options.strokeStyle(curve, points) : options.strokeStyle;
@@ -1635,6 +1637,85 @@
   const LBM_EY = [0, 0, 1, 0, -1, 1, 1, -1, -1];
   const LBM_WEIGHT = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36];
   const LBM_OPPOSITE = [0, 3, 4, 1, 2, 7, 8, 5, 6];
+  function aerodynamicStreamlineClip(solid, columns, rows, cellWidth, cellHeight) {
+    const path = new Path2D();
+    for (let y = 0; y < rows; y += 1) {
+      let left = 0;
+      for (let x = 0; x <= columns; x += 1) {
+        if (x < columns && !solid[y * columns + x]) continue;
+        if (left < x) path.rect(left * cellWidth, y * cellHeight, (x - left) * cellWidth, cellHeight);
+        left = x + 1;
+      }
+    }
+    return path;
+  }
+
+  function traceAerodynamicStreamline(seed, state, sampleVector, viewport, visits, visitId) {
+    const { w, h, cellWidth, cellHeight } = viewport;
+    const stepSize = Math.min(3, cellWidth * 0.5, cellHeight * 0.5);
+    const maxSteps = Math.ceil(2.5 * Math.hypot(w, h) / stepSize);
+    const minimumMagnitude = 0.002;
+    const cellAt = (x, y) => Math.min(state.rows - 1, Math.floor(y / cellHeight)) * state.columns
+      + Math.min(state.columns - 1, Math.floor(x / cellWidth));
+    const points = [seed];
+    let { x, y } = seed;
+    let previousCell = -1;
+    for (let step = 0; step < maxSteps; step += 1) {
+      const first = sampleVector(x, y);
+      if (!first) return { points, outlet: "unavailable" };
+      const magnitude = Math.hypot(first.x, first.y);
+      if (magnitude < minimumMagnitude) return { points, outlet: "slow" };
+      const cell = cellAt(x, y);
+      if (cell !== previousCell) {
+        const direction = Math.abs(first.x) > Math.abs(first.y) ? Number(first.x > 0) : 2 + Number(first.y > 0);
+        const index = cell * 4 + direction;
+        if (visits[index] === visitId) return { points, outlet: "recirculation" };
+        visits[index] = visitId;
+        previousCell = cell;
+      }
+
+      let next;
+      for (let length = stepSize; length >= stepSize / 16; length *= 0.5) {
+        const midX = Math.max(0, Math.min(w, x + 0.5 * length * first.x / magnitude));
+        const midY = Math.max(0, Math.min(h, y + 0.5 * length * first.y / magnitude));
+        if (state.solid[cellAt(midX, midY)]) continue;
+        const velocity = sampleVector(midX, midY) || first;
+        const speed = Math.hypot(velocity.x, velocity.y);
+        if (speed < minimumMagnitude) return { points, outlet: "slow" };
+        const dx = length * velocity.x / speed;
+        const dy = length * velocity.y / speed;
+        const xExit = dx > 0 ? (w - x) / dx : dx < 0 ? -x / dx : Infinity;
+        const yExit = dy > 0 ? (h - y) / dy : dy < 0 ? -y / dy : Infinity;
+        const scale = Math.min(xExit, yExit, 1);
+        const toX = Math.max(0, Math.min(w, x + dx * scale));
+        const toY = Math.max(0, Math.min(h, y + dy * scale));
+        // At most half a lattice cell per step. Check the two cells
+        // sharing any crossed grid corner as well as the endpoint.
+        const nextCell = cellAt(toX, toY);
+        if (state.solid[nextCell]) continue;
+        const column = cell % state.columns;
+        const row = Math.floor(cell / state.columns);
+        const nextColumn = nextCell % state.columns;
+        const nextRow = Math.floor(nextCell / state.columns);
+        if (column !== nextColumn && row !== nextRow) {
+          const cornerX = Math.max(column, nextColumn) * cellWidth;
+          const cornerY = Math.max(row, nextRow) * cellHeight;
+          const acrossXFirst = (cornerX - x) / dx < (cornerY - y) / dy;
+          if (state.solid[acrossXFirst ? row * state.columns + nextColumn : nextRow * state.columns + column]) continue;
+        }
+        const outlet = scale === 1 ? null
+          : xExit < yExit ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top");
+        next = { x: toX, y: toY, outlet };
+        break;
+      }
+      if (!next) return { points, outlet: "wall" };
+      ({ x, y } = next);
+      points.push({ x, y });
+      if (next.outlet) return { points, outlet: next.outlet };
+    }
+    return { points, outlet: "budget" };
+  }
+
   let aeroCache = null;
 
   function lbmEquilibrium(direction, density, velocityX, velocityY) {
@@ -1780,6 +1861,8 @@
         columns,
         rows,
         solid,
+        streamlineClip: aerodynamicStreamlineClip(solid, columns, rows, w / columns, h / rows),
+        streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
         velocityX: new Float32Array(cellCount),
         velocityY: new Float32Array(cellCount),
@@ -1892,20 +1975,21 @@
       x: (index + 0.5) / 27 * w,
       y: 2
     }));
-    drawIntegralCurves(
-      ctx,
-      streamlineSeeds,
-      (x, y) => sampleLbmVelocity(state, x, y, w, h, (cell) => !state.solid[cell], true),
-      {
-        width: w,
-        height: h,
-        stepSize: 3,
-        maximumSteps: 380,
-        minimumMagnitude: 0.002,
-        lineWidth: 0.8,
-        strokeStyle: (index) => index % 6 === 0 ? rgba(COLORS.orange, 0.42) : rgba(COLORS.paper, 0.16)
-      }
-    );
+    const sampleVelocity = (x, y) => sampleLbmVelocity(state, x, y, w, h, (cell) => !state.solid[cell], true);
+    const endings = { bottom: 0, top: 0, left: 0, right: 0, wall: 0, slow: 0, recirculation: 0, unavailable: 0, budget: 0 };
+    state.streamlineVisits.fill(0);
+    ctx.clip(state.streamlineClip);
+    drawIntegralCurves(ctx, streamlineSeeds, sampleVelocity, {
+      trace: (start, index) => {
+        const result = traceAerodynamicStreamline(start, state, sampleVelocity,
+          { w, h, cellWidth, cellHeight }, state.streamlineVisits, index + 1);
+        endings[result.outlet] += 1;
+        return result.points;
+      },
+      lineWidth: 0.8,
+      strokeStyle: (index) => index % 6 === 0 ? rgba(COLORS.orange, 0.42) : rgba(COLORS.paper, 0.16)
+    });
+    simulationTelemetry.aerodynamics = { streamlineSeedCount: streamlineSeeds.length, streamlineEndings: endings };
     ctx.restore();
     return `D2Q9 LATTICE–BOLTZMANN · TOP → BOTTOM · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }

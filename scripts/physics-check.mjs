@@ -32,6 +32,22 @@ try {
     return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
   };
 
+  for (const [width, height, clock, minimumBottom, sideExits] of [
+    [2240, 1260, "17:03", 22, 0],
+    [1280, 720, "14:48", 22, 1],
+    [640, 380, "08:08", 25, 0]
+  ]) {
+    await page.setViewportSize({ width, height });
+    const { streamlineSeedCount, streamlineEndings } = await visit("aerodynamics", 1, clock);
+    if (streamlineSeedCount !== 27 || streamlineEndings.bottom < minimumBottom
+        || streamlineEndings.left + streamlineEndings.right !== sideExits || streamlineEndings.budget !== 0
+        || Object.values(streamlineEndings).reduce((sum, count) => sum + count, 0) !== streamlineSeedCount) {
+      throw new Error(`Aerodynamic streamlines failed to follow visible outlets at ${width} × ${height}`);
+    }
+    console.log(`aerodynamics ${width} × ${height}, ${clock}: ${JSON.stringify(streamlineEndings)}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   const resolvedNarrowerBores = (bores, strokes) => bores.length === 4 && strokes.length === 4
     && bores.every((bore, index) => bore >= 2 && bore <= 3 && bore < strokes[index]);
   const internalFlow = await visit("internalflow", 1);
