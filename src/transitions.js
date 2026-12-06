@@ -12,6 +12,11 @@
   const digitDurationMs = 1180;
   const mix = (a, b, t) => a + (b - a) * t;
   const continuousFamilies = new Set(["smooth", "continuum", "grain-wall"]);
+  const rimWidth = 1.4;
+  const rimContrast = 148;
+  // The ink underlay separates the fine boundary from moving field pixels.
+  const rimBacking = 3.4;
+  const rimCache = new WeakMap();
 
   function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
     const columns = Math.ceil((w - originX) / cellWidth);
@@ -141,6 +146,7 @@
   }
 
   function capture(env) {
+    if (env.rimShape) return env.rimShape;
     const { mask, w, h, geometry } = env;
     let grid, lattice, cells;
     if (geometry.mesh) {
@@ -192,8 +198,8 @@
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
       wall: geometry.wall, plate, continuum, slots: mask.slots,
-      steadyEdge: geometry.steadyEdge,
-      edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
+      steadyEdge: geometry.steadyEdge, rim: geometry.rim,
+      edgeWidth: geometry.rim ? rimWidth : geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
 
@@ -271,10 +277,8 @@
         }
         ctx.fill();
       }
-      const rim = state.edgeContinuity?.tones.get(slot);
+      const rim = state.sharedRim ? tone : state.edgeContinuity?.tones.get(slot);
       if (rim && !state.exactRim) {
-        ctx.strokeStyle = cssColor(rim);
-        ctx.lineWidth = state.edgeContinuity.width;
         ctx.beginPath();
         for (const { at, x, y, neighbors } of digits[slot]) {
           if (!active[at]) continue;
@@ -284,10 +288,11 @@
           if (!active[neighbors[2]]) { ctx.moveTo(x, y); ctx.lineTo(right, y); }
           if (!active[neighbors[3]]) { ctx.moveTo(x, bottom); ctx.lineTo(right, bottom); }
         }
-        ctx.stroke();
+        strokeRim(ctx, rim, state.edgeContinuity.width, state.sharedRim ? ink : null);
       }
     }
-    if (state.exactRim) drawEdge(ctx, state.target, state.edgeContinuity.tones, state.edgeContinuity.width);
+    if (state.exactRim) drawEdge(ctx, state.target, state.edgeContinuity.tones, state.edgeContinuity.width,
+      state.sharedRim ? ink : null);
   }
 
   function rgb(hex) {
@@ -305,6 +310,7 @@
   // The local peak finds fine struts and walls. A per-glyph median rejects
   // isolated highlights, arrows and cracks. Only the numeral bounds are read.
   function sampleBoundaryColors(shape, layers, w, h, palette, displaced) {
+    if (shape.rim) return rimTones(shape, palette);
     const ink = rgb(palette.ink);
     const fallback = blendColor(ink, rgb(palette.cyanDim), 0.32);
     const sites = shape.loops.flatMap(loop => loop.points.map(p => ({
@@ -530,12 +536,13 @@
   function plan(state, captureNewDigits) {
     const sourceFamily = representationOf(state.source);
     const targetFamily = representationOf(state.target);
-    if (state.digits || sourceFamily === targetFamily || state.source.text === state.target.text) {
+    const sharedRim = Boolean(state.source.rim && state.target.rim);
+    if (state.digits || sourceFamily === targetFamily || (!sharedRim && state.source.text === state.target.text)) {
       return preparePair(state);
     }
     // The bridge is a third geometry capture, on the incoming clock with
     // the outgoing drawer. Neither endpoint's display image defines it.
-    const bridge = captureNewDigits();
+    const bridge = state.source.text === state.target.text ? state.source : captureNewDigits();
     if (!bridge || representationOf(bridge) !== sourceFamily || bridge.text !== state.target.text) {
       return preparePair(state);
     }
@@ -681,7 +688,6 @@
       if (filled) ctx.closePath();
     }
     if (filled) ctx.fill("evenodd");
-    ctx.stroke();
   }
 
   function paintNative(ctx, state, elapsed, colors, morph, recover, front) {
@@ -696,14 +702,25 @@
     }
   }
 
-  function drawEdge(ctx, shape, tones, width) {
+  function strokeRim(ctx, tone, width, backing) {
+    if (backing) {
+      ctx.strokeStyle = cssColor(backing);
+      ctx.lineWidth = rimBacking;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = cssColor(tone);
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  function drawEdge(ctx, shape, tones, width, backing) {
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.lineWidth = width;
     ctx.lineJoin = "round";
     for (const [slot, tone] of tones) {
-      ctx.strokeStyle = cssColor(tone);
       contours(ctx, shape.loops.filter(loop => loop.slot === slot), 0);
+      strokeRim(ctx, tone, width, backing);
     }
     ctx.restore();
   }
@@ -750,8 +767,35 @@
     return blendColor(ink, tone, scale).map(channel => Core.clamp(channel, 0, 255));
   }
 
+  function rimTones(shape, colors) {
+    const ink = rgb(colors.ink);
+    const tint = rgb(shape.rim);
+    const endpoint = luma(tint) > luma(ink) + rimContrast ? ink : rgb(colors.paper);
+    const fraction = (luma(ink) + rimContrast - luma(tint)) / (luma(endpoint) - luma(tint));
+    const tone = blendColor(tint, endpoint, fraction);
+    return new Map([0, 1, 2, 3].map(slot => [slot, tone]));
+  }
+
   function prepareSteadyEdge(state, w, h, dpr, colors) {
     const cross = state.cross;
+    if (state.source.rim && state.target.rim) {
+      const { sourceColors: source, targetColors: target } = state;
+      Object.assign(state, { sourceColors: source, targetColors: target, sharedRim: true });
+      const outgoingEdge = { tones: source, width: rimWidth };
+      const incomingEdge = { tones: target, width: rimWidth };
+      state.edgeContinuity = outgoingEdge;
+      if (cross) {
+        Object.assign(cross.numerals, { sourceColors: source, targetColors: source, sharedRim: true, edgeContinuity: outgoingEdge });
+        Object.assign(cross.conversion, { sourceColors: source, targetColors: target, sharedRim: true });
+        Object.assign(cross.arrival, { sourceColors: target, targetColors: target, sharedRim: true, edgeContinuity: incomingEdge, exactRim: true });
+        const ys = [...cross.bridge.loops, ...state.target.loops].flatMap(loop => loop.points.map(p => p.y));
+        cross.edgeContinuity = {
+          source, target, sharedRim: true, appearance: cross.bridge.plate?.filled ? 0.16 : 0,
+          top: Math.min(...ys), bottom: Math.max(...ys)
+        };
+      }
+      return null;
+    }
     if (!cross || !state.target.steadyEdge || cross.targetFamily !== "cells"
       || !["smooth", "continuum"].includes(cross.sourceFamily)) return null;
     const ink = rgb(colors.ink);
@@ -803,7 +847,10 @@
       ctx.restore();
     }
     const ink = rgb(colors.ink), tones = new Map();
-    for (const [slot, level] of edge.anchor.levels) {
+    for (const [slot, from] of edge.sharedRim ? edge.source : []) {
+      tones.set(slot, blendColor(from, edge.target.get(slot), 0.5));
+    }
+    for (const [slot, level] of edge.anchor?.levels ?? []) {
       const from = edge.source.get(slot) || edge.anchor.tones.get(slot);
       const to = edge.target.get(slot) || from;
       const coverage = mix(edge.sourceCoverage.get(slot) || 1, edge.targetCoverage.get(slot), 0.5);
@@ -823,7 +870,15 @@
     ctx.restore();
   }
 
-  function paintSteadyEdge(scene, anchor) {
+  function paintSteadyEdge(scene, anchor, colors) {
+    if ((!anchor || !scene.geometry.steadyEdge) && scene.geometry.rim) {
+      const key = scene.geometry.active || scene.geometry.wall;
+      if (!rimCache.has(key)) rimCache.set(key, capture(scene));
+      scene.rimShape = { ...rimCache.get(key), rim: scene.geometry.rim };
+      const ink = rgb(colors.ink);
+      drawEdge(scene.fg, scene.rimShape, rimTones(scene.rimShape, colors), rimWidth, ink);
+      return;
+    }
     if (!anchor || !scene.geometry.steadyEdge) return;
     if (anchor.grid !== scene.geometry.active) {
       anchor.grid = scene.geometry.active;
@@ -910,7 +965,8 @@
     if (state.source.lattice) {
       recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
     }
-    ctx.lineWidth = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const width = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const ink = rgb(colors.ink);
     ctx.lineJoin = "round";
     ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
     for (const [slot, curves] of state.byDigit) {
@@ -918,13 +974,12 @@
       const b = state.targetColors.get(slot) || a;
       const tone = edge?.tones.get(slot) || blendColor(a, b, morph);
       const plate = state.source.plate && state.target.plate;
-      const fill = edge?.fill ?? (plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph));
-      ctx.strokeStyle = cssColor(tone);
+      const opacity = state.sharedRim ? 0.16 : 0.36;
+      const fill = edge?.fill ?? (plate && mix(state.source.plate.filled ? opacity : 0, state.target.plate.filled ? opacity : 0, morph));
       if (fill) ctx.fillStyle = cssColor(blendColor(rgb(colors.ink), tone, fill));
       if (curves.field) {
         Smooth.trace(ctx, curves.field, morph, recover);
         if (fill) ctx.fill("evenodd");
-        ctx.stroke();
       } else if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
       else if (morph === 1) contours(ctx, curves.target, 1, fill);
       else {
@@ -941,8 +996,8 @@
           ctx.closePath();
         }
         if (fill) ctx.fill("evenodd");
-        ctx.stroke();
       }
+      strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
     }
   }
 

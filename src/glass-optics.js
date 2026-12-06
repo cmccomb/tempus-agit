@@ -172,7 +172,8 @@
     return { points, hits, reflections };
   }
 
-  function draw({ ctx, mask, progress, w }, colors) {
+  function draw({ ctx, mask, progress, w, geometry, sharedRim }, colors) {
+    if (geometry && sharedRim) geometry.rim = colors.cyan;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
     const field = caches.get(mask),
@@ -190,7 +191,7 @@
     let crossings = 0,
       reflections = 0;
     ctx.save();
-    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28);
+    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28, !sharedRim);
     const bins = new Uint16Array(Math.ceil(w / 4) + 1);
     for (let i = 0; i < 45 && light > 0; i++) {
       const x = center + span * (i / 44 - 0.5) - Math.tan(angle) * (bounds.cy - sourceY);

@@ -396,10 +396,11 @@
       interpolate,
       seek: manualNowMs !== null || progressOverride !== null,
       edgeContinuity: steadyEdge,
+      sharedRim: true,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
-    Transitions.paintSteadyEdge(scene, steadyEdge);
+    Transitions.paintSteadyEdge(scene, steadyEdge, Simulations.COLORS);
     if (transitionState) {
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
@@ -512,7 +513,7 @@
     const mode = state.fromMode;
     const minute = Core.bucketFor(state.boundaryMs, "minute");
     const bridge = {
-      ...scene, ctx: detachedContext(), fg: detachedContext(), dpr: 1, mode, geometry: {},
+      ...scene, ctx: detachedContext(), fg: detachedContext(), dpr: 1, mode, geometry: {}, rimShape: null,
       nowMs: state.boundaryMs, deltaMs: 0, progress: 0, seek: false,
       seed: Core.hashString(`${mode}:${minute}:${scene.displayText}`)
     };
