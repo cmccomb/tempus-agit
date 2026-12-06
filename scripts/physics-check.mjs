@@ -179,6 +179,16 @@ try {
   }
   console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
 
+  const warmMelt = await visit("solidification", 0.025, "12:48");
+  const earlyGrains = await visit("solidification", 0.19, "12:48");
+  const fineGrains = await visit("solidification", 0.54, "12:48");
+  const frozen = await visit("solidification", 0.94, "12:48");
+  if (warmMelt.solid !== 0 || earlyGrains.nuclei <= 0 || fineGrains.bulkNuclei <= earlyGrains.bulkNuclei
+    || fineGrains.deepestSolid > fineGrains.coolingFront || fineGrains.solidPercent <= earlyGrains.solidPercent
+    || frozen.solidPercent !== 100 || frozen.boundaryEdges <= fineGrains.boundaryEdges) {
+    throw new Error("Solidification must form new fine grains in liquid behind the front and retain their boundaries");
+  }
+  console.log("solidification: liquid start, increasing bulk nucleation, and persistent boundaries");
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {

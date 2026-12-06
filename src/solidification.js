@@ -8,6 +8,8 @@
   const frontTravel = 43;
   const scaleKelvinPerSecond = 3;
   const growthAcceleration = 0.63;
+  const bulkSiteProbability = 0.033;
+  const bulkUndercoolingRange = [6.0, 12.5];
   const edgeMoves = [
     [1, 0],
     [0, 1],
@@ -96,13 +98,15 @@
     const parent = new Int32Array(cells.length).fill(-1);
     const queue = new ArrivalQueue();
     const orientations = [];
+    const sites = [];
     const initialSites = new Set();
 
-    function nucleus(site, delay) {
+    function nucleus(site, undercooling, family) {
       const grain = orientations.length;
       orientations.push((random() * Math.PI) / 2);
       initialSites.add(site);
-      queue.push({ site, grain, time: liquidus[site] + delay, parent: -1 });
+      sites.push({ site, undercooling, family, area: 0 });
+      queue.push({ site, grain, time: liquidus[site] + undercooling / scaleKelvinPerSecond, parent: -1 });
     }
 
     for (const component of connectedMaterial(grid)) {
@@ -110,19 +114,22 @@
       const exposed = component.filter((i) => neighbors[i * 8 + 3] < 0 && cells[i].row <= minRow + 10);
       exposed.sort((a, b) => cells[a].col - cells[b].col || cells[a].row - cells[b].row);
       const first = exposed.reduce((a, b) => (cells[a].row <= cells[b].row ? a : b));
-      nucleus(first, 0.55 + 0.7 * random());
+      nucleus(first, 1.65 + 2.1 * random(), "chill");
       const surface = [first];
       for (const site of exposed) {
         if (surface.every((i) => Math.abs(cells[i].col - cells[site].col) >= 9)) {
-          nucleus(site, 0.7 + 1.5 * random());
+          nucleus(site, 2.1 + 4.5 * random(), "chill");
           surface.push(site);
         }
       }
 
-      // A sparse set of interior sites can nucleate only if enough
-      // undercooling accumulates before an existing grain reaches them.
+      // Each bulk inclusion has a fixed heterogeneous nucleation threshold.
+      // A competing front can consume its site before that threshold is reached.
       for (const site of component) {
-        if (random() < 0.0036 && !initialSites.has(site)) nucleus(site, 4.1 + 4.8 * random());
+        if (random() >= bulkSiteProbability || initialSites.has(site)) continue;
+        const [from, to] = bulkUndercoolingRange;
+        const threshold = from + ((to - from) * (random() + random())) / 2;
+        nucleus(site, threshold, "bulk");
       }
     }
 
@@ -131,6 +138,8 @@
       const { site, grain } = candidate;
       if (labels[site] >= 0) continue;
       labels[site] = grain;
+      sites[grain].area++;
+      if (candidate.parent < 0) sites[grain].birth = candidate.time;
       time[site] = candidate.time;
       parent[site] = candidate.parent;
       for (let edge = 0; edge < 8; edge++) {
@@ -169,7 +178,7 @@
         });
       }
     }
-    return { grid, depth, orientations, time, liquidus, labels, parent, edges };
+    return { grid, depth, orientations, time, liquidus, labels, parent, edges, sites };
   }
 
   function channels(hex) {
@@ -197,7 +206,7 @@
       caches.set(mask, instance);
     }
     const { state, view } = instance;
-    const { grid, time, liquidus, orientations, labels, parent, edges } = state;
+    const { grid, time, liquidus, orientations, labels, parent, edges, sites } = state;
     const t = 60 * progress;
     const frameChanged = t !== view.time || view.palette !== colors.cyan;
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
@@ -212,13 +221,17 @@
       });
       let solid = 0,
         nuclei = 0,
+        bulkNuclei = 0,
         deepest = 0;
       for (const [i, { row, col, x, y }] of grid.cells.entries()) {
         const index = 4 * (row * grid.cols + col);
         const frozen = t >= time[i];
         if (frozen) {
           solid++;
-          if (parent[i] < 0) nuclei++;
+          if (parent[i] < 0) {
+            nuclei++;
+            if (sites[labels[i]].family === "bulk") bulkNuclei++;
+          }
           deepest = Math.max(deepest, state.depth[i]);
         }
         const solidMix = smoothstep(0, 0.38, t - time[i]);
@@ -272,6 +285,7 @@
         cells: grid.cells.length,
         solid,
         nuclei,
+        bulkNuclei,
         boundaryEdges,
         coolingFront: clamp((t - coolingStarts) / frontTravel),
         deepestSolid: deepest,
@@ -303,7 +317,7 @@
     const v = view.values;
     return {
       values: v,
-      readout: `DIRECTIONAL SOLIDIFICATION · PRESCRIBED TOP–DOWN TEMPERATURE GRADIENT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS NUCLEATED · COMPETITIVE ORIENTED GROWTH`
+      readout: `DIRECTIONAL SOLIDIFICATION · PRESCRIBED TOP–DOWN TEMPERATURE GRADIENT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.bulkNuclei} NUCLEATED IN UNDERCOOLED LIQUID`
     };
   }
 
