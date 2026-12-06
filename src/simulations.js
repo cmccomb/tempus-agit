@@ -109,38 +109,78 @@
   function thermalState(mask, w, h, seed, progress) {
     const key = `${seed}:${w}:${h}`;
     if (!thermalCache || thermalCache.key !== key || progress < thermalCache.progress) {
-      const grid = buildMaskGrid(mask, w, h);
+      const columns = 192;
+      const rows = Math.max(72, Math.round(columns * h / w));
+      const grid = buildMaskGrid(mask, w, h, columns, rows);
       const temperature = new Float32Array(grid.active.length);
+      const topBoundary = new Uint8Array(grid.active.length);
+      const bottomBoundary = new Uint8Array(grid.active.length);
+      let minimumY = grid.rows;
+      let maximumY = 0;
       for (let y = 0; y < grid.rows; y += 1) {
         for (let x = 0; x < grid.columns; x += 1) {
           const index = y * grid.columns + x;
           if (!grid.active[index]) continue;
-          const normalizedY = y / grid.rows;
-          temperature[index] = normalizedY < 0.42
-            ? Core.smoothstep(0.42, 0.18, normalizedY)
-            : 0;
+          temperature[index] = 0.08;
+          minimumY = Math.min(minimumY, y);
+          maximumY = Math.max(maximumY, y);
         }
       }
-      thermalCache = { key, ...grid, temperature, step: 0, progress: 0 };
+      for (let y = 0; y < grid.rows; y += 1) {
+        for (let x = 0; x < grid.columns; x += 1) {
+          const index = y * grid.columns + x;
+          if (!grid.active[index]) continue;
+          if (y <= minimumY + 3) topBoundary[index] = 1;
+          if (y >= maximumY - 3) bottomBoundary[index] = 1;
+        }
+      }
+      const diffusivityM2S = 1.1e-5;
+      const dxM = 0.24 / grid.columns;
+      const dtS = 0.22 * dxM * dxM / diffusivityM2S;
+      const totalSteps = Math.ceil(60 / dtS);
+      thermalCache = {
+        key,
+        ...grid,
+        temperature,
+        topBoundary,
+        bottomBoundary,
+        diffusivityM2S,
+        dtS,
+        totalSteps,
+        step: 0,
+        progress: 0,
+        sourceTemperature: 0.08
+      };
     }
 
-    const targetStep = Math.floor(Core.clamp(progress) * 260);
+    const targetStep = Math.floor(Core.clamp(progress) * thermalCache.totalSteps);
     while (thermalCache.step < targetStep) {
       const next = new Float32Array(thermalCache.temperature.length);
+      const phase = (thermalCache.step + 1) / thermalCache.totalSteps;
+      const sourceTemperature = 0.08 + 0.92 * Math.pow(Math.sin(TAU * phase), 2);
       for (let y = 0; y < thermalCache.rows; y += 1) {
         for (let x = 0; x < thermalCache.columns; x += 1) {
           const index = y * thermalCache.columns + x;
           if (!thermalCache.active[index]) continue;
+          if (thermalCache.topBoundary[index]) {
+            next[index] = sourceTemperature;
+            continue;
+          }
+          if (thermalCache.bottomBoundary[index]) {
+            next[index] = 0.08;
+            continue;
+          }
           const center = thermalCache.temperature[index];
           const laplacian = domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x - 1, y, center)
             + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x + 1, y, center)
             + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x, y - 1, center)
             + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x, y + 1, center)
             - 4 * center;
-          next[index] = Core.clamp(center + 0.2 * laplacian);
+          next[index] = Core.clamp(center + 0.22 * laplacian);
         }
       }
       thermalCache.temperature = next;
+      thermalCache.sourceTemperature = sourceTemperature;
       thermalCache.step += 1;
     }
     thermalCache.progress = progress;
@@ -150,13 +190,11 @@
   function drawThermal(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     drawCalibrationGrid(env, 0.03, 74);
-    const diffusivity = 1.1e-5;
     const state = thermalState(mask, w, h, seed, progress);
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
-    const dxM = 0.24 / state.columns;
-    const dtS = 0.2 * dxM * dxM / diffusivity;
     let meanTemperature = 0;
+    let maximumTemperature = 0;
     let activeCells = 0;
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
@@ -165,13 +203,42 @@
         if (!state.active[index]) continue;
         const temperature = state.temperature[index];
         meanTemperature += temperature;
+        maximumTemperature = Math.max(maximumTemperature, temperature);
         activeCells += 1;
-        ctx.fillStyle = mixColor(COLORS.blue, COLORS.orange, temperature, 0.12 + temperature * 0.78);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.35, cellHeight + 0.35);
+        const normalized = Core.clamp((temperature - 0.08) / 0.92);
+        const thermalColor = normalized < 0.48
+          ? mixColor(COLORS.blue, COLORS.cyan, normalized / 0.48, 0.28 + normalized * 0.62)
+          : mixColor(COLORS.cyan, COLORS.orange, (normalized - 0.48) / 0.52, 0.58 + normalized * 0.38);
+        ctx.fillStyle = thermalColor;
+        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.65, cellHeight + 0.65);
       }
     }
+    ctx.lineWidth = 0.7;
+    for (const level of [0.24, 0.42, 0.6, 0.78]) {
+      ctx.strokeStyle = rgba(level > 0.55 ? COLORS.orange : COLORS.paper, 0.13 + level * 0.16);
+      ctx.beginPath();
+      for (let y = 0; y < state.rows - 1; y += 1) {
+        for (let x = 0; x < state.columns - 1; x += 1) {
+          const index = y * state.columns + x;
+          if (!state.active[index]) continue;
+          const east = index + 1;
+          const south = index + state.columns;
+          if (state.active[east] && (state.temperature[index] - level) * (state.temperature[east] - level) < 0) {
+            const px = (x + 1) * cellWidth;
+            ctx.moveTo(px, y * cellHeight);
+            ctx.lineTo(px, (y + 1) * cellHeight);
+          }
+          if (state.active[south] && (state.temperature[index] - level) * (state.temperature[south] - level) < 0) {
+            const py = (y + 1) * cellHeight;
+            ctx.moveTo(x * cellWidth, py);
+            ctx.lineTo((x + 1) * cellWidth, py);
+          }
+        }
+      }
+      ctx.stroke();
+    }
     ctx.restore();
-    return `HEAT EQUATION · INSULATED NUMERAL BOUNDARY\nt ${(state.step * dtS).toFixed(1)} s · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)}`;
+    return `TRANSIENT HEAT EQUATION · TWO-CYCLE 60 s THERMAL TEST\nt ${(state.step * state.dtS).toFixed(1)} s · TPLATEN ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
 
   let waveCache = null;
@@ -179,26 +246,40 @@
   function waveState(mask, w, h, seed, progress) {
     const key = `${seed}:${w}:${h}`;
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
-      const grid = buildMaskGrid(mask, w, h);
+      const columns = 320;
+      const rows = Math.max(120, Math.round(columns * h / w));
+      const grid = buildMaskGrid(mask, w, h, columns, rows);
       const current = new Float32Array(grid.active.length);
       const previous = new Float32Array(grid.active.length);
+      const source = new Float32Array(grid.active.length);
+      let minimumY = grid.rows;
       for (let y = 0; y < grid.rows; y += 1) {
         for (let x = 0; x < grid.columns; x += 1) {
           const index = y * grid.columns + x;
           if (!grid.active[index]) continue;
-          const px = (x + 0.5) / grid.columns;
-          const py = (y + 0.5) / grid.rows;
-          const impulse = Math.exp(-Math.pow((py - 0.38) / 0.055, 2)) * Math.sin(px * Math.PI * 14);
-          current[index] = impulse;
-          previous[index] = impulse * 0.985;
+          minimumY = Math.min(minimumY, y);
         }
       }
-      waveCache = { key, ...grid, current, previous, step: 0, progress: 0 };
+      for (let y = 0; y < grid.rows; y += 1) {
+        for (let x = 0; x < grid.columns; x += 1) {
+          const index = y * grid.columns + x;
+          if (!grid.active[index] || y > minimumY + 3) continue;
+          source[index] = 0.82 + 0.18 * Math.sin(x / grid.columns * TAU * 5);
+        }
+      }
+      waveCache = { key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0 };
     }
 
-    const targetStep = Math.floor(Core.clamp(progress) * 360);
+    const targetStep = Math.floor(Core.clamp(progress) * waveCache.totalSteps);
     while (waveCache.step < targetStep) {
       const next = new Float32Array(waveCache.current.length);
+      const nextStep = waveCache.step + 1;
+      const firstTime = (nextStep - 55) / 13;
+      const secondTime = (nextStep - 355) / 16;
+      const forcing = 0.21 * (
+        (1 - 2 * firstTime * firstTime) * Math.exp(-firstTime * firstTime)
+        + 0.82 * (1 - 2 * secondTime * secondTime) * Math.exp(-secondTime * secondTime)
+      );
       for (let y = 0; y < waveCache.rows; y += 1) {
         for (let x = 0; x < waveCache.columns; x += 1) {
           const index = y * waveCache.columns + x;
@@ -210,7 +291,8 @@
             + domainNeighbor(waveCache.current, waveCache.active, waveCache.columns, waveCache.rows, x, y + 1, center, true)
             - 4 * center;
           const velocity = center - waveCache.previous[index];
-          next[index] = (2 * center - waveCache.previous[index] + 0.22 * laplacian) - velocity * 0.006;
+          next[index] = (2 * center - waveCache.previous[index] + 0.115 * laplacian)
+            - velocity * 0.0012 + waveCache.source[index] * forcing;
         }
       }
       waveCache.previous = waveCache.current;
@@ -228,22 +310,36 @@
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let energy = 0;
+    let maximumDisplacement = 0;
+    for (let index = 0; index < state.current.length; index += 1) {
+      if (!state.active[index]) continue;
+      energy += state.current[index] * state.current[index];
+      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[index]));
+    }
+    ctx.save();
+    ctx.globalAlpha = 0.032;
+    ctx.drawImage(mask.canvas, 0, 0, w, h);
+    ctx.restore();
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.active[index]) continue;
         const displacement = state.current[index];
-        energy += displacement * displacement;
-        const normalized = Core.clamp(Math.abs(displacement) * 1.8);
+        const east = domainNeighbor(state.current, state.active, state.columns, state.rows, x + 1, y, displacement, true);
+        const south = domainNeighbor(state.current, state.active, state.columns, state.rows, x, y + 1, displacement, true);
+        const gradient = Math.hypot(east - displacement, south - displacement);
+        const scale = Math.max(0.018, maximumDisplacement * 0.72);
+        const normalized = Core.clamp(Math.abs(displacement) / scale);
+        const front = Core.clamp(gradient / scale);
         ctx.fillStyle = displacement >= 0
-          ? rgba(COLORS.cyan, 0.1 + normalized * 0.72)
-          : rgba(COLORS.violet, 0.1 + normalized * 0.72);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.4, cellHeight + 0.4);
+          ? rgba(COLORS.cyan, 0.06 + normalized * 0.67 + front * 0.18)
+          : rgba(COLORS.violet, 0.06 + normalized * 0.67 + front * 0.18);
+        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
     }
     ctx.restore();
-    return `2D WAVE EQUATION · FIXED NUMERAL BOUNDARY\nDISPLACEMENT NORM  ${energy.toExponential(2)}`;
+    return `HIGH-RESOLUTION 2D WAVE EQUATION · TWO RICKER PULSES\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |u|max ${maximumDisplacement.toExponential(2)} · NORM ${energy.toExponential(2)}`;
   }
 
   let reactionCache = null;
@@ -251,13 +347,17 @@
   function reactionState(mask, w, h, seed, targetProgress) {
     const key = `${seed}:${w}:${h}`;
     if (!reactionCache || reactionCache.key !== key || targetProgress < reactionCache.progress) {
-      const grid = buildMaskGrid(mask, w, h);
+      const columns = 256;
+      const rows = Math.max(96, Math.round(columns * h / w));
+      const grid = buildMaskGrid(mask, w, h, columns, rows);
       const u = new Float32Array(grid.active.length);
       const v = new Float32Array(grid.active.length);
       const activeIndices = [];
       for (let index = 0; index < grid.active.length; index += 1) {
         if (!grid.active[index]) continue;
-        u[index] = 1;
+        const noise = (seeded(seed, index, "fhn-background") - 0.5) * 0.012;
+        u[index] = -1.2 + noise;
+        v[index] = -0.625 + noise * 0.4;
         activeIndices.push(index);
       }
       const visited = new Uint8Array(grid.active.length);
@@ -282,36 +382,47 @@
         }
         components.push(component);
       }
+      const sources = [[], [], [], []];
       for (let componentIndex = 0; componentIndex < components.length; componentIndex += 1) {
         const component = components[componentIndex];
-        for (let patch = 0; patch < 2; patch += 1) {
-          const selected = component[Math.floor(seeded(seed, componentIndex * 2 + patch, "rd-center") * component.length)] || component[0];
+        for (let pulse = 0; pulse < sources.length; pulse += 1) {
+          const selected = component[Math.floor(
+            seeded(seed, componentIndex * 17 + pulse, "fhn-source") * component.length
+          )] || component[0];
           const cx = selected % grid.columns;
           const cy = Math.floor(selected / grid.columns);
-          for (let y = cy - 2; y <= cy + 2; y += 1) {
-            for (let x = cx - 2; x <= cx + 2; x += 1) {
+          const radius = component.length > 180 ? 3 : 2;
+          for (let y = cy - radius; y <= cy + radius; y += 1) {
+            for (let x = cx - radius; x <= cx + radius; x += 1) {
               if (x < 0 || x >= grid.columns || y < 0 || y >= grid.rows) continue;
               const index = y * grid.columns + x;
-              if (!grid.active[index]) continue;
-              v[index] = 0.72 + seeded(seed, index, "rd-v") * 0.12;
-              u[index] = 0.42 + seeded(seed, index, "rd-u") * 0.08;
+              if (!grid.active[index] || Math.hypot(x - cx, y - cy) > radius) continue;
+              sources[pulse].push(index);
             }
           }
         }
       }
-      reactionCache = { key, ...grid, u, v, step: 0, progress: 0 };
+      reactionCache = { key, ...grid, u, v, sources, step: 0, progress: 0, totalSteps: 1800 };
     }
 
-    const targetStep = Math.floor(Core.clamp(targetProgress) * 760);
+    const targetStep = Math.floor(Core.clamp(targetProgress) * reactionCache.totalSteps);
     const cacheColumns = reactionCache.columns;
     const cacheRows = reactionCache.rows;
-    const diffusionU = 0.16;
-    const diffusionV = 0.08;
-    const feed = 0.035;
-    const kill = 0.062;
+    const diffusionU = 0.55;
+    const epsilon = 0.08;
+    const parameterA = 0.7;
+    const parameterB = 0.8;
+    const dt = 0.12;
+    const pulseCenters = [45, 520, 1000, 1450];
     while (reactionCache.step < targetStep) {
       const nextU = new Float32Array(reactionCache.u.length);
       const nextV = new Float32Array(reactionCache.v.length);
+      const nextStep = reactionCache.step + 1;
+      let activePulse = -1;
+      for (let pulse = 0; pulse < pulseCenters.length; pulse += 1) {
+        if (Math.abs(nextStep - pulseCenters[pulse]) <= 13) activePulse = pulse;
+      }
+      const stimulated = activePulse >= 0 ? new Set(reactionCache.sources[activePulse]) : null;
       for (let y = 0; y < cacheRows; y += 1) {
         const north = y - 1;
         const south = y + 1;
@@ -325,14 +436,13 @@
           const laplacianU = domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, west, y, u)
             + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, east, y, u)
             + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, north, u)
-            + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, south, u) - 4 * u;
-          const laplacianV = domainNeighbor(reactionCache.v, reactionCache.active, cacheColumns, cacheRows, west, y, v)
-            + domainNeighbor(reactionCache.v, reactionCache.active, cacheColumns, cacheRows, east, y, v)
-            + domainNeighbor(reactionCache.v, reactionCache.active, cacheColumns, cacheRows, x, north, v)
-            + domainNeighbor(reactionCache.v, reactionCache.active, cacheColumns, cacheRows, x, south, v) - 4 * v;
-          const reaction = u * v * v;
-          nextU[index] = Core.clamp(u + diffusionU * laplacianU - reaction + feed * (1 - u));
-          nextV[index] = Core.clamp(v + diffusionV * laplacianV + reaction - (feed + kill) * v);
+            + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, south, u)
+            - 4 * u;
+          const externalCurrent = stimulated?.has(index) ? 2.25 : 0;
+          const du = diffusionU * laplacianU + u - (u * u * u) / 3 - v + externalCurrent;
+          const dv = epsilon * (u + parameterA - parameterB * v);
+          nextU[index] = Core.clamp(u + dt * du, -2.1, 2.1);
+          nextV[index] = Core.clamp(v + dt * dv, -1.5, 1.5);
         }
       }
       reactionCache.u = nextU;
@@ -347,28 +457,30 @@
     const { ctx, w, h, progress, mask, seed } = env;
     drawCalibrationGrid(env, 0.025, 80);
     const state = reactionState(mask, w, h, seed, progress);
+    const cellWidth = w / state.columns;
+    const cellHeight = h / state.rows;
     ctx.save();
-    let concentrationSum = 0;
+    let excitationSum = 0;
+    let recoverySum = 0;
+    let activeCells = 0;
     for (let gy = 0; gy < state.rows; gy += 1) {
       for (let gx = 0; gx < state.columns; gx += 1) {
         const cellIndex = gy * state.columns + gx;
-        const concentration = state.v[cellIndex];
         if (!state.active[cellIndex]) continue;
-        concentrationSum += concentration;
-        const reacted = Math.max(concentration, 1 - state.u[cellIndex]);
-        const x = (gx + 0.5) / state.columns * w;
-        const y = (gy + 0.5) / state.rows * h;
-        const activation = Core.clamp(reacted / 0.34);
-        const speciesRatio = concentration / Math.max(1e-6, state.u[cellIndex] + concentration);
-        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.violet, speciesRatio, 0.1 + activation * 0.4);
-        ctx.beginPath();
-        ctx.arc(x, y, 1 + activation * 2.2, 0, TAU);
-        ctx.fill();
+        activeCells += 1;
+        const excitation = Core.clamp((state.u[cellIndex] + 1.2) / 2.55);
+        const recovery = Core.clamp((state.v[cellIndex] + 0.75) / 1.55);
+        excitationSum += excitation;
+        recoverySum += recovery;
+        const color = excitation > 0.48
+          ? mixColor(COLORS.violet, COLORS.orange, Core.smoothstep(0.48, 0.9, excitation), 0.4 + excitation * 0.56)
+          : mixColor(COLORS.cyanDim, COLORS.violet, recovery, 0.16 + recovery * 0.34);
+        ctx.fillStyle = color;
+        ctx.fillRect(gx * cellWidth, gy * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
     }
     ctx.restore();
-    const meanConcentration = concentrationSum / state.v.length;
-    return `GRAY–SCOTT ON NUMERAL DOMAIN · NO-FLUX WALL\nF 0.035 · k 0.062 · ⟨V⟩ ${meanConcentration.toFixed(3)}`;
+    return `FITZHUGH–NAGUMO EXCITABLE MEDIUM · 4 STIMULUS PULSES\na 0.70 · b 0.80 · ε 0.08 · t ${(progress * 60).toFixed(1)} s · ⟨EXCITATION⟩ ${(excitationSum / Math.max(1, activeCells)).toFixed(3)} · ⟨RECOVERY⟩ ${(recoverySum / Math.max(1, activeCells)).toFixed(3)}`;
   }
 
   let orbitalCache = null;
@@ -376,14 +488,14 @@
   function numeralGravityState(mask, w, h, seed) {
     const key = `${seed}:${w}:${h}`;
     if (orbitalCache && orbitalCache.key === key) return orbitalCache;
-    const sourcePoints = mask.points(Math.max(14, Math.round(Math.min(w, h) / 58)));
-    const stride = Math.max(1, Math.ceil(sourcePoints.length / 180));
-    const masses = sourcePoints.filter((_, index) => index % stride === 0).slice(0, 180);
-    const muTotal = 2.2e6;
+    const sourcePoints = mask.points(Math.max(10, Math.round(Math.min(w, h) / 82)));
+    const stride = Math.max(1, Math.ceil(sourcePoints.length / 240));
+    const masses = sourcePoints.filter((_, index) => index % stride === 0).slice(0, 240);
+    const muTotal = 4.2e6;
     const muPerPoint = muTotal / Math.max(1, masses.length);
-    const softening = Math.max(12, Math.min(w, h) * 0.018);
-    const dt = 0.035;
-    const steps = 360;
+    const softening = Math.max(18, Math.min(w, h) * 0.022);
+    const dt = 0.045;
+    const steps = 900;
     const bodies = [];
 
     function acceleration(x, y) {
@@ -400,14 +512,45 @@
       return { x: ax, y: ay };
     }
 
-    for (let index = 0; index < 9; index += 1) {
+    const fieldColumns = 64;
+    const fieldRows = Math.max(28, Math.round(fieldColumns * h / w));
+    const fieldAx = new Float32Array(fieldColumns * fieldRows);
+    const fieldAy = new Float32Array(fieldColumns * fieldRows);
+    const fieldPotential = new Float32Array(fieldColumns * fieldRows);
+    let maximumAcceleration = 0;
+    let maximumPotential = 0;
+    for (let gy = 0; gy < fieldRows; gy += 1) {
+      for (let gx = 0; gx < fieldColumns; gx += 1) {
+        const index = gy * fieldColumns + gx;
+        const x = (gx + 0.5) / fieldColumns * w;
+        const y = (gy + 0.5) / fieldRows * h;
+        const a = acceleration(x, y);
+        let potential = 0;
+        for (const mass of masses) {
+          potential -= muPerPoint / Math.sqrt(
+            Math.pow(mass.x - x, 2) + Math.pow(mass.y - y, 2) + softening * softening
+          );
+        }
+        fieldAx[index] = a.x;
+        fieldAy[index] = a.y;
+        fieldPotential[index] = potential;
+        maximumAcceleration = Math.max(maximumAcceleration, Math.hypot(a.x, a.y));
+        maximumPotential = Math.max(maximumPotential, Math.abs(potential));
+      }
+    }
+
+    for (let index = 0; index < 18; index += 1) {
       const angle = seeded(seed, index, "gravity-angle") * TAU;
-      const radius = Math.max(mask.bounds.width * 0.58, Math.min(w, h) * (0.34 + index * 0.018));
+      const radius = Math.max(mask.bounds.width * 0.58, Math.min(w, h) * (0.46 + (index % 6) * 0.018));
+      const verticalScale = 0.66 + (index % 3) * 0.035;
       let x = mask.bounds.cx + Math.cos(angle) * radius;
-      let y = mask.bounds.cy + Math.sin(angle) * radius * 0.72;
-      const speed = Math.sqrt(muTotal / radius) * (0.78 + seeded(seed, index, "gravity-speed") * 0.16);
-      let vx = -Math.sin(angle) * speed;
-      let vy = Math.cos(angle) * speed;
+      let y = mask.bounds.cy + Math.sin(angle) * radius * verticalScale;
+      const speed = Math.sqrt(muTotal / radius) * (0.93 + seeded(seed, index, "gravity-speed") * 0.1);
+      const tangentX = -Math.sin(angle);
+      const tangentY = Math.cos(angle) * verticalScale;
+      const tangentMagnitude = Math.hypot(tangentX, tangentY);
+      let vx = tangentX / tangentMagnitude * speed;
+      let vy = tangentY / tangentMagnitude * speed;
       const trajectory = [];
       let a = acceleration(x, y);
       for (let step = 0; step <= steps; step += 1) {
@@ -426,7 +569,21 @@
       }
       bodies.push(trajectory);
     }
-    orbitalCache = { key, masses, bodies, steps, dt, muTotal };
+    orbitalCache = {
+      key,
+      masses,
+      bodies,
+      steps,
+      dt,
+      muTotal,
+      fieldColumns,
+      fieldRows,
+      fieldAx,
+      fieldAy,
+      fieldPotential,
+      maximumAcceleration,
+      maximumPotential
+    };
     return orbitalCache;
   }
 
@@ -437,32 +594,57 @@
     const targetStep = Math.min(state.steps, Math.floor(progress * state.steps));
     let energySum = 0;
     ctx.save();
+    const fieldCellWidth = w / state.fieldColumns;
+    const fieldCellHeight = h / state.fieldRows;
+    for (let gy = 0; gy < state.fieldRows; gy += 1) {
+      for (let gx = 0; gx < state.fieldColumns; gx += 1) {
+        const index = gy * state.fieldColumns + gx;
+        const potentialLevel = Core.clamp(Math.abs(state.fieldPotential[index]) / state.maximumPotential);
+        ctx.fillStyle = rgba(COLORS.blue, 0.012 + potentialLevel * 0.095);
+        ctx.fillRect(gx * fieldCellWidth, gy * fieldCellHeight, fieldCellWidth + 0.5, fieldCellHeight + 0.5);
+      }
+    }
+    ctx.strokeStyle = rgba(COLORS.cyanDim, 0.23);
+    ctx.lineWidth = 0.7;
+    for (let gy = 2; gy < state.fieldRows; gy += 4) {
+      for (let gx = 2; gx < state.fieldColumns; gx += 4) {
+        const index = gy * state.fieldColumns + gx;
+        const ax = state.fieldAx[index];
+        const ay = state.fieldAy[index];
+        const magnitude = Math.hypot(ax, ay);
+        if (magnitude < 1e-8) continue;
+        const length = 4 + 12 * Math.sqrt(Core.clamp(magnitude / state.maximumAcceleration));
+        const x = (gx + 0.5) * fieldCellWidth;
+        const y = (gy + 0.5) * fieldCellHeight;
+        line(ctx, x, y, x + ax / magnitude * length, y + ay / magnitude * length);
+      }
+    }
     ctx.globalAlpha = 0.045;
     ctx.drawImage(mask.canvas, 0, 0, w, h);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = rgba(COLORS.paper, 0.26);
-    for (const mass of state.masses) ctx.fillRect(mass.x - 1.35, mass.y - 1.35, 2.7, 2.7);
+    ctx.fillStyle = rgba(COLORS.paper, 0.34);
+    for (const mass of state.masses) ctx.fillRect(mass.x - 1.25, mass.y - 1.25, 2.5, 2.5);
     for (let index = 0; index < state.bodies.length; index += 1) {
       const trajectory = state.bodies[index];
       const body = trajectory[targetStep];
       energySum += body.energy;
-      ctx.strokeStyle = index % 3 === 0 ? rgba(COLORS.orange, 0.24) : rgba(COLORS.cyan, 0.2);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = index % 4 === 0 ? rgba(COLORS.orange, 0.32) : rgba(COLORS.cyan, 0.25);
+      ctx.lineWidth = 0.95;
       ctx.beginPath();
-      const start = Math.max(0, targetStep - 36);
+      const start = Math.max(0, targetStep - 145);
       for (let step = start; step <= targetStep; step += 1) {
         const point = trajectory[step];
         if (step === start) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
       }
       ctx.stroke();
-      ctx.fillStyle = index % 3 === 0 ? COLORS.orange : COLORS.cyan;
-      ctx.globalAlpha = 0.86;
+      ctx.fillStyle = index % 4 === 0 ? COLORS.orange : COLORS.cyan;
+      ctx.globalAlpha = 0.9;
       ctx.beginPath();
-      ctx.arc(body.x, body.y, 2.4 + (index % 3), 0, TAU);
+      ctx.arc(body.x, body.y, 2.2 + (index % 4) * 0.65, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `RESTRICTED GRAVITY FIELD FROM FIXED NUMERAL MASSES\n⟨SPECIFIC ENERGY⟩  ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
+    return `COLLISIONLESS VELOCITY–VERLET IN FIXED NUMERAL GRAVITY\n${state.bodies.length} TEST PARTICLES · t ${(targetStep * state.dt).toFixed(1)} s · ⟨SPECIFIC ENERGY⟩ ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
   }
 
   const LBM_EX = [0, 1, 0, -1, 0, 1, -1, -1, 1];

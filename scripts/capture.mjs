@@ -12,15 +12,15 @@ const port = Number(process.env.CHRONO_PORT || 4173);
 const fps = 12;
 
 const specs = [
-  { name: "chronophysics-thermal-minute-v060", query: "mode=thermal&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-wave-minute-v060", query: "mode=wave&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-reaction-minute-v060", query: "mode=reaction&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-orbital-minute-v060", query: "mode=orbital&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-aerodynamics-minute-v060", query: "mode=aerodynamics&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-structural-minute-v060", query: "mode=structural&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-fracture-minute-v060", query: "mode=fracture&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-granular-minute-v060", query: "mode=granular&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-electrostatics-minute-v060", query: "mode=electrostatics&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 }
+  { name: "chronophysics-thermal-full-minute-v061", query: "mode=thermal&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-wave-full-minute-v061", query: "mode=wave&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-reaction-full-minute-v061", query: "mode=reaction&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-orbital-full-minute-v061", query: "mode=orbital&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-aerodynamics-full-minute-v061", query: "mode=aerodynamics&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-structural-full-minute-v061", query: "mode=structural&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-fracture-full-minute-v061", query: "mode=fracture&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-granular-full-minute-v061", query: "mode=granular&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 },
+  { name: "chronophysics-electrostatics-full-minute-v061", query: "mode=electrostatics&format=hhmm&view=technical", seconds: 60, virtualMs: 60_000 }
 ];
 
 await mkdir(output, { recursive: true });
@@ -43,16 +43,21 @@ try {
     for (let index = 0; index < frameCount; index += 1) {
       const frameNowMs = startMs + index / frameCount * spec.virtualMs;
       await page.evaluate((value) => window.__chronoCaptureFrame(value), frameNowMs);
-      await page.screenshot({ path: path.join(frames, `frame-${String(index).padStart(4, "0")}.png`) });
+      await page.screenshot({
+        path: path.join(frames, `frame-${String(index).padStart(4, "0")}.jpg`),
+        type: "jpeg",
+        quality: 90
+      });
     }
     const target = path.join(output, `${spec.name}.mp4`);
     const result = spawnSync("ffmpeg", [
       "-y", "-loglevel", "error", "-framerate", String(fps),
-      "-i", path.join(frames, "frame-%04d.png"),
+      "-i", path.join(frames, "frame-%04d.jpg"),
       "-c:v", "libx264", "-preset", "medium", "-crf", "20",
       "-pix_fmt", "yuv420p", "-movflags", "+faststart", target
     ], { stdio: "inherit" });
     if (result.status !== 0) throw new Error(`ffmpeg failed for ${spec.name}`);
+    await rm(frames, { recursive: true, force: true });
     console.log(target);
   }
   await browser.close();

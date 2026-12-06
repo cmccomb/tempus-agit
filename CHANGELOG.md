@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1
+
+- Expanded thermal diffusion to a 192-column physical grid with a time-varying top platen and two complete heating/cooling cycles across the minute.
+- Increased the wave solve to 320 columns, slowed propagation, and introduced two Ricker pulses so high-resolution wavefronts remain legible throughout the interval.
+- Replaced the stationary Gray–Scott patterns with a FitzHugh–Nagumo excitable reaction–diffusion medium and four timed stimuli that produce traveling fronts across the numeral topology.
+- Strengthened the orbital gravity experiment with a visible sampled potential field, acceleration vectors, longer velocity-Verlet trajectories, and sustained collisionless test-particle motion.
+- Changed every individual mode preview from an eight-second time-lapse to a true 60-second, one-to-one MP4 capture.
+
 ## 0.6.0
 
 - Replaced aerodynamic ray reflection with a D2Q9 lattice–Boltzmann CFD solve using top-to-bottom inflow, bottom outflow, lateral periodicity, and no-slip numeral bounce-back.

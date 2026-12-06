@@ -264,7 +264,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.6.0",
+          version: "0.6.1",
           clock: text,
           mode,
           width,

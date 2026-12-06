@@ -1,6 +1,6 @@
 # Chronophysics
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.6.0 gives every experiment one complete minute and makes the numeral geometry part of every solved domain, obstacle, lattice, vessel, or source distribution.
+Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.6.1 gives every experiment one complete minute and makes the numeral geometry part of every solved domain, obstacle, lattice, vessel, or source distribution.
 
 ## v0.6 controls
 
@@ -38,10 +38,10 @@ Every mode evolves from a governing physical model rather than a decorative moti
 
 | Mode | Governing model | Explicit assumption |
 | --- | --- | --- |
-| Thermal diffusion | Explicit finite-difference heat equation | Numeral strokes are the solid domain with insulated boundaries |
-| Wave propagation | Finite-difference 2D wave equation | Numeral strokes are fixed-boundary vibrating membranes |
-| Reaction–diffusion | Finite-difference Gray–Scott PDE integration | Each connected numeral region is a no-flux reaction domain; `F = 0.035`, `k = 0.062` |
-| Orbital mechanics | Velocity-Verlet integration of test bodies in a fixed softened gravity field | Sampled numeral pixels are fixed source masses; this is a restricted field, not mutually interacting N-body dynamics |
+| Thermal diffusion | Explicit finite-difference heat equation | Numeral strokes are the solid domain; a time-varying top platen drives two heating/cooling cycles over the minute |
+| Wave propagation | High-resolution finite-difference 2D wave equation | Numeral strokes are fixed-boundary vibrating membranes driven by two Ricker pulses |
+| Reaction–diffusion | Finite-difference FitzHugh–Nagumo excitable-medium PDE integration | Each connected numeral region is a no-flux reaction domain driven by four bounded stimulus pulses |
+| Orbital mechanics | Velocity-Verlet integration of collisionless test bodies in a fixed softened gravity field | Sampled numeral pixels are fixed source masses; this is a restricted field, not mutually interacting N-body dynamics |
 | Aerodynamics | D2Q9 BGK lattice–Boltzmann CFD with halfway bounce-back | A 2D, low-Mach lattice flow enters at the top, exits at the bottom, wraps laterally, and treats numeral cells as no-slip solids |
 | Structural mechanics | Geometrically nonlinear spring-network relaxation under prescribed end shortening | Each digit uses its actual triangulated numeral topology; it is a qualitative quasi-static lattice model, not a calibrated finite-element design analysis |
 | Fracture mechanics | The same equilibrated lattice with heterogeneous irreversible cohesive bond damage | Each digit is an independently gripped notched coupon; failure thresholds are illustrative material parameters |
@@ -71,7 +71,7 @@ npm run capture
 npm run capture:all
 ```
 
-The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. MP4 captures use explicit virtual-time stepping so full-minute experiments cannot drift across interval boundaries while screenshots are encoded.
+The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. Each individual MP4 is 60 seconds long and uses explicit one-to-one virtual-time stepping, so a full-minute experiment cannot drift across interval boundaries while screenshots are encoded.
 
 ## macOS display app
 

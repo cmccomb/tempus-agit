@@ -10,8 +10,8 @@ const modes = ["thermal", "wave", "reaction", "orbital", "aerodynamics", "struct
 const solverSignatures = {
   thermal: "HEAT EQUATION",
   wave: "2D WAVE EQUATION",
-  reaction: "GRAY–SCOTT",
-  orbital: "RESTRICTED GRAVITY FIELD",
+  reaction: "FITZHUGH–NAGUMO",
+  orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
