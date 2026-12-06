@@ -98,32 +98,36 @@ try {
     throw new Error(`Single-mode selection was not fixed: ${fixedSelections.join(",")}`);
   }
 
-  const orbitalMigrations = [
-    {
+  const removedModes = ["orbital", "magnetism"];
+  const removedModeSettings = [
+    ...removedModes.map(mode => ({
       key: "chronophysics:v0.6:settings",
-      saved: { selectionCadence: "fixed", fixedMode: "orbital" },
+      urlMode: mode,
+      saved: { selectionCadence: "fixed", fixedMode: mode },
       enabled: ["structural"],
       rotation: "1"
-    },
-    {
+    })),
+    ...[["orbital"], ["magnetism"], removedModes].map(modes => ({
       key: "tempus-agit:v0.8:settings",
-      saved: { enabledModes: ["orbital"], rotationMinutes: 3 },
+      urlMode: modes.at(-1),
+      saved: { enabledModes: modes, rotationMinutes: 3 },
       enabled: Catalog.MODES,
       rotation: "3"
-    },
+    })),
     {
       key: "tempus-agit:v0.8:settings",
-      saved: { enabledModes: ["waveguide", "orbital", "thermal"], rotationMinutes: 3 },
-      enabled: ["thermal", "waveguide"],
+      urlMode: "magnetism",
+      saved: { enabledModes: ["waveguide", "orbital", "magneticfield", "magnetism", "thermal"], rotationMinutes: 3 },
+      enabled: ["thermal", "magneticfield", "waveguide"],
       rotation: "3"
     }
   ];
-  for (const { key, saved, enabled, rotation } of orbitalMigrations) {
+  for (const { key, urlMode, saved, enabled, rotation } of removedModeSettings) {
     await page.evaluate(({ storageKey, settings }) => {
       localStorage.clear();
       localStorage.setItem(storageKey, JSON.stringify(settings));
     }, { storageKey: key, settings: saved });
-    await page.goto(`${origin}/?ui=1&p=0&mode=orbital&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
+    await page.goto(`${origin}/?ui=1&p=0&mode=${urlMode}&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     const state = await page.evaluate(() => ({
       options: [...document.querySelectorAll('input[name="enabled-mode"]')].map(input => input.value),
@@ -131,9 +135,9 @@ try {
       selected: document.body.dataset.selectedMode,
       rotation: document.body.dataset.rotationMinutes
     }));
-    if (state.options.join(",") !== Catalog.MODES.join(",") || state.options.includes("orbital")
+    if (state.options.join(",") !== Catalog.MODES.join(",") || removedModes.some(mode => state.options.includes(mode))
         || state.enabled !== enabled.join(",") || !enabled.includes(state.selected) || state.rotation !== rotation) {
-      throw new Error(`Saved Orbital Mechanics setting did not recover: ${JSON.stringify({ saved, state })}`);
+      throw new Error(`Saved selection with a removed mode did not recover: ${JSON.stringify({ saved, state })}`);
     }
   }
 

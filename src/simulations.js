@@ -3454,7 +3454,6 @@
     springchain: experimentDrawer(globalThis.CoupledMotion.drawChain),
     optics: experimentDrawer(globalThis.GlassOptics.draw),
     pendulums: experimentDrawer(globalThis.NumeralPendulums.draw),
-    magnetism: experimentDrawer(globalThis.GlyphMaterials.drawMagnet),
     magneticfield: experimentDrawer(globalThis.GlyphMaterials.drawField),
     foam: experimentDrawer(globalThis.NumeralFoam.draw),
     solidification: experimentDrawer(globalThis.DirectionalSolidification.draw),
