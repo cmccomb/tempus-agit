@@ -576,28 +576,12 @@
     return canvas;
   }
 
-  function drawStressLegend(ctx, palette, label, limit, colors, w, h) {
-    const width = Math.min(132, w * 0.28), right = w * 0.95;
-    const left = right - width, y = h * 0.79;
-    const gradient = ctx.createLinearGradient(left, 0, right, 0);
-    for (const stop of palette.stops) gradient.addColorStop(stop.at, `rgb(${stop.rgb.join(",")})`);
-    ctx.save();
-    ctx.font = "9px ui-monospace, monospace";
-    ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = colors.paper;
-    ctx.globalAlpha = 0.81;
-    ctx.textAlign = "right";
-    ctx.fillText(label, right, y - 5);
-    ctx.fillStyle = gradient;
-    ctx.globalAlpha = 1;
-    ctx.fillRect(left, y, width, 5);
-    ctx.fillStyle = colors.paper;
-    ctx.globalAlpha = 0.81;
-    ctx.textAlign = "left";
-    ctx.fillText("0", left, y + 16);
-    ctx.textAlign = "right";
-    ctx.fillText(`≥ ${limit.toFixed(limit >= 0.02 ? 2 : 3)}`, right, y + 16);
-    ctx.restore();
+  function stressLegend(palette, title, limit) {
+    return {
+      title,
+      stops: palette.stops.map(({ at, rgb }) => [at, `rgb(${rgb.join(",")})`]),
+      ticks: ["0", `≥ ${Number(limit.toPrecision(3))}`]
+    };
   }
 
   function paintSurface(ctx, state, pose, stress, limit, opened, colors, w, h) {
@@ -798,7 +782,6 @@
     }
     const palette = paintSurface(ctx, state, pose, stress, planeStressLimit, opened, colors, w, h);
     drawFixtures(fg || ctx, state, pose, response.load, colors);
-    drawStressLegend(fg || ctx, palette, "VON MISES STRESS / E", planeStressLimit, colors, w, h);
     const face = state.faceLoad;
     let delta = response.load * (fracture ? tensionStrain : compressionStrain);
     let forces = {};
@@ -817,6 +800,7 @@
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
     const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
+      legend: stressLegend(palette, "Von Mises stress / E", planeStressLimit),
       values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
@@ -877,7 +861,6 @@
     const stressMax = stress.reduce((max, value) => Math.max(max, value), 0);
     const palette = paintSurface(ctx, soft, { x, y }, stress, soft.stressLimit, [], colors, w, h);
     const fixtureCtx = fg || ctx;
-    drawStressLegend(fixtureCtx, palette, "SHEAR STRESS / G", soft.stressLimit, colors, w, h);
     fixtureCtx.save();
     fixtureCtx.lineWidth = 1;
     for (const region of soft.regions) {
@@ -894,6 +877,7 @@
     return {
       values: { baseShift, signedRelativeMin: state.minimumSignedDisplacement, signedRelativeMax: state.maximumSignedDisplacement,
         maxShear: state.maximumStrain, stressQuantity: "absoluteShearOverG", stressMax, stressLimit: soft.stressLimit, fixedFootRelativeDisplacement: 0, elements: soft.triangles.length },
+      legend: stressLegend(palette, "Shear stress |τ| / G", soft.stressLimit),
       readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(2)} Hz · PEAK |τ| / G ${stressMax.toFixed(3)}`
     };
   }

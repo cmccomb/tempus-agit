@@ -22,13 +22,16 @@
   const settingsPanel = document.getElementById("settings");
   const settingsToggle = document.getElementById("settings-toggle");
   const settingsClose = document.getElementById("settings-close");
-  const clockFormatSelect = document.getElementById("clock-format");
   const colorSchemeSelect = document.getElementById("color-scheme");
   const rotationMinutesInput = document.getElementById("rotation-minutes");
   const modeOptions = document.getElementById("mode-options");
-  const viewSelect = document.getElementById("view-mode");
 
+  const legend = window.ChronoLegends.mount(document.getElementById("simulation-legend"));
+  const fullscreenHint = document.getElementById("fullscreen-hint");
+  const nativeFullscreenBridge = window.webkit?.messageHandlers?.fullscreen;
+  let nativeFullscreen = window.__tempusNativeFullscreen === true;
   const params = new URLSearchParams(window.location.search);
+  const technical = params.get("view") === "technical";
   const interpolate = params.get("interpolate") !== "0";
   const STORAGE_KEY = "tempus-agit:v0.8:settings";
   const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
@@ -114,11 +117,9 @@
 
   function applyQueryOverrides() {
     const query = {};
-    if (params.has("format")) query.clockFormat = params.get("format") === "seconds" ? "hhmmss" : params.get("format");
     if (params.get("cadence") === "minute") query.rotationMinutes = 1;
     if (params.get("cadence") === "hour") query.rotationMinutes = 60;
     if (params.get("cadence") === "day") query.rotationMinutes = 1440;
-    if (params.has("view")) query.view = params.get("view");
     settings = Core.sanitizeSettings({ ...settings, ...query });
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
   }
@@ -140,10 +141,8 @@
   }
 
   function syncControls() {
-    clockFormatSelect.value = settings.clockFormat;
     colorSchemeSelect.value = settings.colorScheme;
     rotationMinutesInput.value = String(settings.rotationMinutes);
-    viewSelect.value = settings.view;
     const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
     for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
     const onlyMode = settings.enabledModes.length === 1 ? settings.enabledModes[0] : null;
@@ -160,18 +159,27 @@
     window.addEventListener("resize", resize);
     settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPanel.hidden));
     settingsClose.addEventListener("click", () => setSettingsOpen(false));
-    clockFormatSelect.addEventListener("change", updateFromControls);
     colorSchemeSelect.addEventListener("change", updateFromControls);
     rotationMinutesInput.addEventListener("change", updateFromControls);
     modeOptions.addEventListener("change", updateFromControls);
-    viewSelect.addEventListener("change", updateFromControls);
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
       document.body.classList.remove("ui-hidden");
       scheduleUiHide();
     }, { passive: true });
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("fullscreenchange", syncFullscreenHint);
+    syncFullscreenHint();
     scheduleUiHide();
+  }
+
+  window.__tempusSetNativeFullscreen = active => {
+    nativeFullscreen = active === true;
+    syncFullscreenHint();
+  };
+
+  function syncFullscreenHint() {
+    fullscreenHint.hidden = !(nativeFullscreen || document.fullscreenElement) || !settingsPanel.hidden;
   }
 
   function onKeyDown(event) {
@@ -184,14 +192,23 @@
       setSettingsOpen(settingsPanel.hidden);
       return;
     }
-    if (event.key === "Escape" && !settingsPanel.hidden) {
-      setSettingsOpen(false);
+    if (event.key === "Escape") {
+      if (!settingsPanel.hidden) {
+        event.preventDefault();
+        setSettingsOpen(false);
+      } else if (nativeFullscreen && nativeFullscreenBridge) {
+        event.preventDefault();
+        nativeFullscreenBridge.postMessage(false);
+      } else if (document.fullscreenElement) {
+        event.preventDefault();
+        document.exitFullscreen?.();
+      }
       return;
     }
     if (event.key.toLowerCase() === "f") {
-      if (!document.fullscreenElement) stage.requestFullscreen?.();
+      if (nativeFullscreenBridge) nativeFullscreenBridge.postMessage(!nativeFullscreen);
+      else if (!document.fullscreenElement) stage.requestFullscreen?.();
       else document.exitFullscreen?.();
-      return;
     }
   }
 
@@ -199,6 +216,7 @@
     settingsPanel.hidden = !open;
     settingsToggle.setAttribute("aria-expanded", String(open));
     document.body.dataset.settingsOpen = String(open);
+    syncFullscreenHint();
     if (open) {
       document.body.classList.remove("ui-hidden");
       window.clearTimeout(uiTimer);
@@ -219,8 +237,6 @@
     const enabledModes = [...modeOptions.querySelectorAll('input[name="enabled-mode"]:checked')]
       .map(input => input.value);
     settings = Core.sanitizeSettings({
-      clockFormat: clockFormatSelect.value,
-      view: viewSelect.value,
       colorScheme: colorSchemeSelect.value,
       enabledModes,
       rotationMinutes: rotationMinutesInput.value
@@ -281,8 +297,6 @@
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
-    const machineText = Core.formatClock(date, settings.clockFormat);
-    const text = Core.formatDisplayClock(date, settings.clockFormat);
     const physicalClock = Core.formatClock(date, "hhmm");
     const physicalText = Core.formatDisplayClock(date, "hhmm");
     const nextContract = forcedMode
@@ -345,11 +359,10 @@
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
-    if (text !== lastClockText) {
-      clock.textContent = text;
-      clock.setAttribute("aria-label", `Current time ${machineText}`);
-      clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
-      lastClockText = text;
+    if (physicalText !== lastClockText) {
+      clock.textContent = physicalText;
+      clock.setAttribute("aria-label", `Current time ${physicalText}`);
+      lastClockText = physicalText;
     }
     const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -398,6 +411,7 @@
       lastMode = visibleMode;
     }
 
+    legend(mode, isModeChange ? null : scene.legend);
     const detailsOpacity = isModeChange
       ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
     if (!isModeChange || elapsed >= transitionState.revealMs) {
@@ -419,7 +433,7 @@
       if (handler) {
         handler.postMessage({
           version: "0.9.0",
-          clock: machineText,
+          clock: physicalClock,
           mode: selectedMode,
           width,
           height,
@@ -563,7 +577,6 @@
       phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     }
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
-    const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;
     if (technical) {
       technicalReadout.textContent = `${readout}\nINTERVAL  ONE FULL MINUTE`;
@@ -571,9 +584,7 @@
   }
 
   function digitMask(text) {
-    const fontSize = text.length > 5
-      ? Math.min(height * 0.31, width * 0.134, 258)
-      : Math.min(height * 0.35, width * 0.19, 360);
+    const fontSize = Math.min(height * 0.35, width * 0.19, 360);
     const key = `${width}:${height}:${text}:${fontSize.toFixed(1)}`;
     if (maskCache && key === currentMaskKey) return maskCache;
 

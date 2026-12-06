@@ -22,13 +22,22 @@
       <time id="clock" class="compact-clock">00 00</time>
     </header>
 
-    <section id="telemetry" class="telemetry" aria-live="polite">
-      <div class="progress-track"><span id="progress-bar"></span></div>
-      <div class="telemetry-row">
-        <span id="phase-label">LOAD 0%</span>
-        <span id="elapsed-label">00 s / 60 s</span>
+    <footer class="playback-footer">
+      <div class="playback-status">
+        <section id="telemetry" class="telemetry" aria-live="polite">
+          <div class="progress-track"><span id="progress-bar"></span></div>
+          <div class="telemetry-row">
+            <span id="phase-label">LOAD 0%</span>
+            <span id="elapsed-label">00 s / 60 s</span>
+          </div>
+        </section>
+        <p id="fullscreen-hint" class="fullscreen-hint" hidden>ESC to exit full screen</p>
       </div>
-    </section>
+      <div class="playback-key">
+        <div id="technical-readout" class="technical-readout" hidden></div>
+        <figure id="simulation-legend" class="simulation-legend" hidden></figure>
+      </div>
+    </footer>
 
     <button id="settings-toggle" class="settings-toggle" type="button" aria-label="Open settings" aria-expanded="false">•••</button>
 
@@ -40,14 +49,6 @@
         </div>
         <button id="settings-close" type="button" aria-label="Close settings">×</button>
       </div>
-
-      <label>
-        <span>Clock</span>
-        <select id="clock-format">
-          <option value="hhmm">HH MM</option>
-          <option value="hhmmss">HH MM SS</option>
-        </select>
-      </label>
 
       <label>
         <span>Color scheme</span>
@@ -70,18 +71,9 @@
         <p id="mode-selection-note" class="control-note">At least one simulation must remain enabled.</p>
       </fieldset>
 
-      <label>
-        <span>View</span>
-        <select id="view-mode">
-          <option value="museum">Museum</option>
-          <option value="technical">Technical</option>
-        </select>
-      </label>
-
-      <p class="settings-note">Press S or ⌘, to configure · F enters fullscreen</p>
+      <p class="settings-note">S or ⌘, opens Settings · F toggles full screen</p>
     </aside>
 
-    <div id="technical-readout" class="technical-readout" hidden></div>
   </main>
   <script src="src/modes.js"></script>
   <script src="src/core.js"></script>
@@ -95,6 +87,7 @@
   <script src="src/simulations.js"></script>
   <script src="src/smooth-contours.js"></script>
   <script src="src/transitions.js"></script>
+  <script src="src/legends.js"></script>
   <script src="src/app.js"></script>
 </body>
 </html>
