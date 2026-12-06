@@ -32,18 +32,43 @@ try {
     return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
   };
 
-  const internalFlow = await visit("internalflow", 0.82);
+  const internalFlow = await visit("internalflow", 1);
   if (internalFlow?.pipeCount !== 4
-    || internalFlow.edgeConnectedPipeCount !== internalFlow.pipeCount
-    || internalFlow.inletEdgeCellCount < internalFlow.pipeCount
-    || internalFlow.outletEdgeCellCount < internalFlow.pipeCount
+    || internalFlow.edgeConnectedPipeCount !== 1
+    || internalFlow.networkComponentCount !== 1
+    || internalFlow.manifoldTopology !== "one-supply-four-distal-digit-branches-one-return"
+    || internalFlow.inletEdgeCellCount < 5
+    || internalFlow.outletEdgeCellCount < 5
     || internalFlow.inletMeanSpeed <= 1e-4
     || internalFlow.outletMeanSpeed <= 1e-4
+    || internalFlow.returnTrunkMeanSpeed <= 1e-4
+    || internalFlow.branchInletVisibleSeedCount < internalFlow.pipeCount * 2
+    || internalFlow.lowerReturnVisibleSeedCount < internalFlow.pipeCount
+    || internalFlow.geodesicConnectionDistancesCells.some((distance) => distance < 20)
+    || internalFlow.branchInletMassFluxes.some((flux) => flux <= 0.005)
+    || internalFlow.branchOutletMassFluxes.some((flux) => flux <= 0.005)
+    || internalFlow.trunkSupplyMassFlux <= 0.005
+    || internalFlow.trunkReturnMassFlux <= 0.005
+    || internalFlow.portFluxBasis !== "single-state density-weighted section flux rho*u_y"
+    || internalFlow.globalMassConservationVerified !== false
+    || internalFlow.boundaryScheme !== "halfway-bounce-back"
     || internalFlow.punctuationCellCount !== 0
-    || internalFlow.punctuationFluidOverlap !== 0) {
-    throw new Error(`Each digit must connect top-to-bottom with no separator mesh: ${JSON.stringify(internalFlow)}`);
+    || internalFlow.punctuationFluidOverlap !== 0
+    || internalFlow.separatorRendered !== false) {
+    throw new Error(`One supply and return must connect all four distal numeral paths with no separator mesh: ${JSON.stringify(internalFlow)}`);
   }
   console.log("internalflow", JSON.stringify(internalFlow));
+  const loopedInternalFlow = await visit("internalflow", 1, "08:08");
+  if (loopedInternalFlow?.networkComponentCount !== 1
+    || loopedInternalFlow.pipeCount !== 4
+    || loopedInternalFlow.geodesicConnectionDistancesCells.some((distance) => distance < 20)
+    || loopedInternalFlow.branchInletMassFluxes.some((flux) => flux <= 0.005)
+    || loopedInternalFlow.branchOutletMassFluxes.some((flux) => flux <= 0.005)
+    || loopedInternalFlow.trunkReturnMassFlux <= 0.005
+    || loopedInternalFlow.punctuationCellCount !== 0) {
+    throw new Error(`Looped numerals must remain connected to the common return: ${JSON.stringify(loopedInternalFlow)}`);
+  }
+  console.log("internalflow-08:08", JSON.stringify(loopedInternalFlow));
 
   const reaction = await visit("reaction", 0.95);
   if (!reaction?.restartCounts?.length || reaction.restartCounts.some((count) => count < 1)) {

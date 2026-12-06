@@ -21,7 +21,7 @@ const solverSignatures = {
   reaction: "FITZHUGH–NAGUMO",
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "FOUR DIGIT PIPES",
+  internalflow: "SINGLE SUPPLY",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
