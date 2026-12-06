@@ -54,8 +54,8 @@ try {
   const target = path.join(
     output,
     modes.length === modeCatalog.length
-      ? "tempus-agit-all-modes-v070.mp4"
-      : `tempus-agit-${modes.join("-")}-preview-v070.mp4`
+      ? "tempus-agit-all-modes.mp4"
+      : `tempus-agit-${modes.join("-")}-preview.mp4`
   );
   const result = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", String(fps),
