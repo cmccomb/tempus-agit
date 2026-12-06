@@ -23,7 +23,7 @@ const modes = requestedModes.length
   : allModes;
 if (!modes.length) throw new Error("TEMPUS_MODES did not contain a supported simulation mode");
 const specs = modes.map((mode) => ({
-  name: `tempus-agit-${mode}-full-minute-v070`,
+  name: `tempus-agit-${mode}-full-minute`,
   query: `mode=${mode}&format=hhmm&view=technical`,
   seconds: 60,
   virtualMs: 60_000
