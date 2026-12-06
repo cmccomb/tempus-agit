@@ -584,6 +584,39 @@ try {
     }
   }
 
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const tankStart = new Date(2026, 0, 1, 14, 48).getTime();
+  const tankURL = new URL(`http://127.0.0.1:${port}/`);
+  tankURL.search = new URLSearchParams({ mode: "watertank", start: new Date(tankStart).toISOString(),
+    rate: "0.000001", ui: "0" });
+  await page.goto(tankURL.href, { waitUntil: "networkidle" });
+  const [matched, overflowing, flooded] = await page.evaluate(async start => {
+    const frames = [];
+    for (const seconds of [29, 40, 48]) {
+      await window.__chronoCaptureFrame(start + seconds * 1000);
+      frames.push(window.ChronoSimulations.getTelemetry("watertank"));
+    }
+    return frames;
+  }, tankStart);
+  const [one, four, , eight] = matched.bodies;
+  const oneLate = flooded.bodies[0].pockets[0];
+  const atmosphericCups = [four, eight].every(body => body.pockets.length === 1
+    && body.pockets[0].type === "cup" && body.pockets[0].status === "atmospheric through mouth"
+    && body.pockets[0].pressurePa === 101325 && body.pockets[0].waterPitch2 === 0);
+  if (!atmosphericCups || Math.abs(four.depthPitch - one.depthPitch) > 0.02
+      || Math.abs(eight.depthPitch - one.depthPitch) > 0.02
+      || four.retainedAirLiftOverWeight < 3 * one.retainedAirLiftOverWeight
+      || eight.retainedAirLiftOverWeight < 1.5 * four.retainedAirLiftOverWeight
+      || overflowing.bodies[1].pockets[0].status !== "flooded"
+      || overflowing.bodies[3].pockets[0].status !== "overflow and bubble vent"
+      || overflowing.bodies[3].pockets[0].waterPitch2 <= 0
+      || flooded.bodies[3].pockets[0].status !== "flooded"
+      || oneLate.status !== "liquid-sealed" || oneLate.pressurePa <= 101325
+      || Math.abs(oneLate.pressurePa * oneLate.volumePitch2 - oneLate.pvPaPitch2) > 0.001) {
+    throw new Error("The 14:48 tank must reproduce matched-depth atmospheric cup lift, overtopping, and sealed serif compression");
+  }
+  console.log("watertank 14:48: measured dry cup lift on 4 and 8, staggered overtopping, and pressure–volume closure on 1");
+
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {
