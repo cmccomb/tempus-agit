@@ -47,6 +47,7 @@
   let lastClockText = "";
   let lastMode = "";
   let lastFrame = performance.now();
+  let lastRenderedNowMs = -Infinity;
   let uiTimer = null;
   let lastPointerMove = performance.now();
   let renderedFrames = 0;
@@ -113,7 +114,11 @@
 
   function saveSettings() {
     const { colorScheme, rotationMinutes } = settings;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes }));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes }));
+    } catch (_) {
+      // Storage policy or quota can prevent persistence. Keep session controls usable.
+    }
   }
 
   function applyQueryOverrides() {
@@ -297,6 +302,12 @@
 
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
+    if (nowMs < lastRenderedNowMs) {
+      endTransition();
+      plannedSelection = null;
+      lastScene = null;
+      steadyEdge = null;
+    }
     const date = new Date(nowMs);
     const physicalClock = Core.formatClock(date, "hhmm");
     const physicalText = Core.formatDisplayClock(date, "hhmm");
@@ -445,6 +456,7 @@
       playbackReported = true;
     }
     lastScene = scene;
+    lastRenderedNowMs = nowMs;
     lastFrame = frameTime;
   }
 
