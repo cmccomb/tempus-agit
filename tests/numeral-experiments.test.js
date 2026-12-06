@@ -110,10 +110,10 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   const gasLeft = () => [...left].reduce((n, id) => n + model.gas[id], 0);
   const before = gasLeft();
   foam.advanceFoam(model, 240);
-  const afterTwentySeconds = model.area.filter(a => a > 0).length;
+  const afterTwentySeconds = model.area.filter((a) => a > 0).length;
   assert.ok(afterTwentySeconds <= 0.85 * model.initial);
   foam.advanceFoam(model, 720);
-  assert.ok(model.area.filter(a => a > 0).length < afterTwentySeconds);
+  assert.ok(model.area.filter((a) => a > 0).length < afterTwentySeconds);
   assert.equal(
     model.area.reduce((n, a) => n + a, 0),
     grid.cells.length
@@ -126,6 +126,27 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   foam.advanceFoam(model, 12);
   foam.advanceFoam(model, 720);
   assert.deepEqual(model.labels, labels);
+});
+
+test("a drained shared film ruptures and joins two bubbles in one step", () => {
+  const model = foam.newFoam(chamber(), 17);
+  foam.advanceFoam(model, 720);
+  const [event] = model.ruptures;
+  assert.ok(event && event.filmLength >= 3);
+  foam.advanceFoam(model, event.step - 1);
+  assert.equal(model.ruptures.length, 0);
+  const { survivor, removed } = event;
+  const a = model.area[survivor],
+    b = model.area[removed];
+  assert.ok(a >= 10 && b >= 10);
+  assert.equal(model.chamberOfBubble[survivor], model.chamberOfBubble[removed]);
+  foam.advanceFoam(model, event.step);
+  assert.deepEqual(model.ruptures[0], event);
+  assert.equal(event.mergedArea, a + b);
+  assert.equal(model.area[removed], 0);
+  assert.equal(model.gas[removed], 0);
+  assert.ok(!model.labels.includes(removed));
+  assert.ok(Math.abs(model.gas.reduce((sum, amount) => sum + amount, 0) - model.initialGas) < 1e-8);
 });
 
 test("a free three-film junction balances equal tensions at 120 degrees", () => {

@@ -140,6 +140,45 @@ try {
     throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
   }
   console.log("granularflow", JSON.stringify(granularFlow));
+  const foamStart = new Date(2026, 0, 1, 8, 8, 0).getTime();
+  const foamUrl = new URL(`http://127.0.0.1:${port}/`);
+  foamUrl.search = new URLSearchParams({ mode: "foam", start: new Date(foamStart).toISOString(), ui: "0" });
+  await page.goto(foamUrl.href, { waitUntil: "networkidle" });
+  async function foamFrame(seconds) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+    return page.locator("#simulation").evaluate(canvas => canvas.toDataURL());
+  }
+
+  // Both frames are inside the same solver step, during the old snapshot hold.
+  let movingPairs = 0;
+  for (const second of [10, 19, 38]) {
+    const earlier = await foamFrame(second + 0.064);
+    const later = await foamFrame(second + 0.080);
+    if (earlier !== later) movingPairs++;
+  }
+  const first = await foamFrame(19.064);
+  await foamFrame(4.011);
+  if (movingPairs < 2 || first !== await foamFrame(19.064)) {
+    throw new Error("Foam films must move within a solver step and replay consistently after seeking");
+  }
+  async function foamTelemetry(seconds) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+    return page.evaluate(() => window.ChronoSimulations.getTelemetry("foam"));
+  }
+
+  const settledFoam = await foamTelemetry(58);
+  const rupture = settledFoam.ruptureEvents.find(event => event.filmLength >= 5);
+  if (!rupture) throw new Error("Dense foam must produce a visible shared-film rupture");
+  const eventSeconds = rupture.step / 12;
+  const beforeRupture = await foamTelemetry(eventSeconds - 0.02);
+  const afterRupture = await foamTelemetry(eventSeconds + 0.02);
+  if (afterRupture.ruptures <= beforeRupture.ruptures || afterRupture.bubbles >= beforeRupture.bubbles
+    || afterRupture.visibleBubbles !== afterRupture.bubbles || beforeRupture.visibleBubbles !== beforeRupture.bubbles
+    || Math.abs(afterRupture.gas - beforeRupture.gas) > 1e-8) {
+    throw new Error("Foam must keep the bubbles visible until an abrupt, gas-conserving merge");
+  }
+  console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
+
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {
