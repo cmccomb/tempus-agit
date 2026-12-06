@@ -2906,6 +2906,7 @@
       escapedCount: 0,
       depositedCount: 0,
       maximumSpeed: 0,
+      baseAcceleration: 0,
       wallContacts: [],
       dt: 1 / 30,
       gravity: 10.8,
@@ -3080,6 +3081,12 @@
 
   function stepGranularSolver(state) {
     state.maximumSpeed = 0;
+    const time = state.step * state.dt;
+    const vibrationRamp = Core.smoothstep(40, 50, time);
+    // A bounded horizontal base excitation mobilizes Coulomb-stable arches
+    // near the end of the interval. In the container frame this appears as a
+    // uniform inertial body acceleration on grains that have not discharged.
+    state.baseAcceleration = vibrationRamp * 5.8 * Math.sin(TAU * 0.9 * time);
     if (state.captureContacts) state.wallContacts = [];
     for (const particle of state.particles) {
       if (!particle.escaped) {
@@ -3111,6 +3118,7 @@
             maximumAcceleration
           ) * state.dt;
         }
+        particle.vx -= state.baseAcceleration * state.dt;
       }
       particle.oldX = particle.x;
       particle.oldY = particle.y;
@@ -3245,7 +3253,7 @@
       outletCount: everyOutlet.length,
       remainingByComponent
     };
-    return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${state.particles.length} REPRESENTATIVE GRAINS · ${everyOutlet.length} LEDGE OUTLETS · e 0.18 · μ 0.44 · DISCHARGED ${(discharge * 100).toFixed(1)} %`;
+    return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${state.particles.length} REPRESENTATIVE GRAINS · ${everyOutlet.length} LEDGE OUTLETS · BASE ${Math.abs(state.baseAcceleration / state.gravity).toFixed(2)} g · DISCHARGED ${(discharge * 100).toFixed(1)} %`;
   }
 
   let granularFlowCache = null;
