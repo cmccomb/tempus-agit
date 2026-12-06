@@ -2000,6 +2000,7 @@
       const midpointX = (a.x + b.x) * 0.5;
       const midpointY = (a.y + b.y) * 0.5;
       let damage = 0;
+      let weakSeed = false;
       let onset = 1;
       let failure = 2;
       if (kind === "fracture" && loaded.has(component.index)) {
@@ -2024,7 +2025,14 @@
           failure = onset + lerp(0.025, 0.011, edgeFactor) * heterogeneity;
           const notchY = bounds.cy + (seeded(seed, 0, "void-notch-height") - 0.5) * bounds.height * 0.42;
           if (nearVoid && Math.abs(midpointY - notchY) < step * 0.8
-            && seeded(seed, index, "void-notch") > 0.76) damage = 1;
+            && seeded(seed, index, "void-notch") > 0.76) {
+            // The notch is a local strength imperfection, not an existing crack.
+            // It remains fully bonded at zero load and can only open after the
+            // cohesive law reaches its actual failure threshold.
+            weakSeed = true;
+            onset *= 0.52;
+            failure = onset + 0.006 * heterogeneity;
+          }
         } else {
           const plane = component.top + component.height
             * (0.48 + (seeded(seed, component.index, "cohesive-plane") - 0.5) * 0.08);
@@ -2036,10 +2044,14 @@
             ? midpointX <= component.left + component.width * 0.13
             : midpointX >= component.right - component.width * 0.13;
           const crossesPlane = (a.y - plane) * (b.y - plane) <= 0;
-          if (nearSide && crossesPlane) damage = 1;
+          if (nearSide && crossesPlane) {
+            weakSeed = true;
+            onset *= 0.48;
+            failure = onset + 0.0065 * heterogeneity;
+          }
         }
       }
-      return { ia, ib, rest, component: component.index, damage, onset, failure, strain: 0, strut };
+      return { ia, ib, rest, component: component.index, damage, weakSeed, onset, failure, strain: 0, strut };
     });
 
     const bondByPair = new Map();
@@ -2055,6 +2067,17 @@
       ].filter(Boolean);
       return { indices, bonds: perimeter };
     });
+    const facesByBond = new Map();
+    for (const face of faces) {
+      for (const bond of face.bonds) {
+        let adjacent = facesByBond.get(bond);
+        if (!adjacent) {
+          adjacent = [];
+          facesByBond.set(bond, adjacent);
+        }
+        adjacent.push(face);
+      }
+    }
     const voidBoundaryIndices = [];
     if (mask.negativeSpace && mask.voidMask) {
       for (let index = 0; index < mesh.points.length; index += 1) {
@@ -2093,8 +2116,10 @@
       targetY,
       bonds,
       faces,
+      facesByBond,
       voidBoundaryIndices,
       strutCount: strutPairs.length,
+      seededWeakBondCount: bonds.reduce((count, bond) => count + Number(bond.weakSeed), 0),
       previousEquilibriumX: Float64Array.from(x),
       previousEquilibriumY: Float64Array.from(y),
       renderFraction: 1,
@@ -2517,8 +2542,7 @@
   }
 
   function drawFracture(env) {
-    const { ctx, fg, w, h, progress, mask, seed } = env;
-    const crackCtx = fg || ctx;
+    const { ctx, w, h, progress, mask, seed } = env;
     const bounds = mask.bounds;
     const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture");
     const deformationScale = 2;
@@ -2534,16 +2558,48 @@
     };
     prepareScene(env, "fracture");
 
+    const failedFaces = new Set();
+    for (const bond of state.bonds) {
+      if (bond.damage < 0.985) continue;
+      const adjacent = state.facesByBond.get(bond) || [];
+      for (const face of adjacent) failedFaces.add(face);
+    }
+    let tearComponentCount = 0;
+    let largestTearFaceCount = 0;
+    const visitedFailedFaces = new Set();
+    for (const face of failedFaces) {
+      if (visitedFailedFaces.has(face)) continue;
+      tearComponentCount += 1;
+      let componentSize = 0;
+      const stack = [face];
+      visitedFailedFaces.add(face);
+      while (stack.length) {
+        const current = stack.pop();
+        componentSize += 1;
+        for (const bond of current.bonds) {
+          for (const neighbor of state.facesByBond.get(bond) || []) {
+            if (!failedFaces.has(neighbor) || visitedFailedFaces.has(neighbor)) continue;
+            visitedFailedFaces.add(neighbor);
+            stack.push(neighbor);
+          }
+        }
+      }
+      largestTearFaceCount = Math.max(largestTearFaceCount, componentSize);
+    }
+
     ctx.save();
     if (mask.negativeSpace) {
       for (const face of state.faces) {
         const damage = face.bonds.reduce((maximum, bond) => Math.max(maximum, bond.damage), 0);
-        if (damage >= 0.985) continue;
+        // Missing material is the crack: once a cohesive edge fails, its
+        // adjoining faces open with the deformed mesh instead of receiving a
+        // decorative line or point marker.
+        if (failedFaces.has(face)) continue;
         const meanStrain = face.bonds.length
           ? face.bonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / face.bonds.length
           : 0;
         const stress = Core.clamp(meanStrain / 0.035);
-        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, Math.max(stress, damage), 0.075 + stress * 0.16);
+        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, Math.max(stress, damage), 0.22 + stress * 0.14);
         ctx.beginPath();
         face.indices.forEach((index, faceIndex) => {
           if (faceIndex === 0) ctx.moveTo(renderX(index), renderY(index));
@@ -2558,7 +2614,7 @@
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       if (!state.loaded.has(bond.component)) {
-        ctx.strokeStyle = rgba(COLORS.cyan, mask.negativeSpace ? 0.1 : 0.19);
+        ctx.strokeStyle = rgba(COLORS.cyan, mask.negativeSpace ? 0.045 : 0.19);
         ctx.lineWidth = (mask.negativeSpace ? 0.65 : 0.82) + meshStrokeIncrement;
         line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
         continue;
@@ -2566,12 +2622,6 @@
       loadedBonds += 1;
       damageSum += bond.damage;
       if (bond.damage >= 0.985) {
-        const midpointX = (renderX(bond.ia) + renderX(bond.ib)) * 0.5;
-        const midpointY = (renderY(bond.ia) + renderY(bond.ib)) * 0.5;
-        crackCtx.fillStyle = rgba(COLORS.orange, 0.68);
-        crackCtx.beginPath();
-        crackCtx.arc(midpointX, midpointY, 1.45, 0, TAU);
-        crackCtx.fill();
         continue;
       }
       const strainLevel = Core.clamp(Math.max(0, bond.strain) / Math.max(0.01, bond.failure));
@@ -2582,7 +2632,7 @@
           mask.negativeSpace ? COLORS.cyanDim : COLORS.cyan,
           COLORS.orange,
           intensity,
-          (mask.negativeSpace ? 0.13 : 0.24) + intensity * (mask.negativeSpace ? 0.46 : 0.58)
+          (mask.negativeSpace ? 0.055 : 0.24) + intensity * (mask.negativeSpace ? 0.42 : 0.58)
         );
       ctx.lineWidth = bond.strut
         ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
@@ -2630,6 +2680,14 @@
           ? (currentBottom - currentTop) - (restBottom - restTop)
           : 0,
         failedFraction: state.failedFraction,
+        failedFaceCount: failedFaces.size,
+        tearComponentCount,
+        largestTearFaceCount,
+        failureEvents: state.failureEvents.slice(),
+        firstSnapSeconds: state.failureEvents.length
+          ? state.failureEvents[0].step / 72 * 60
+          : null,
+        seededWeakBondCount: state.seededWeakBondCount,
         materialFaceCount: state.faces.length,
         strutCount: state.strutCount
       };
@@ -2640,6 +2698,7 @@
         firstSnapSeconds: state.failureEvents.length
           ? state.failureEvents[0].step / 72 * 60
           : null,
+        seededWeakBondCount: state.seededWeakBondCount,
         renderFraction: state.renderFraction
       };
     }

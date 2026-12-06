@@ -185,19 +185,34 @@ try {
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
   const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
   if (voidFractureRest?.maximumApertureDisplacement !== 0
+    || voidFractureRest.failedFraction !== 0
+    || voidFractureRest.failedFaceCount !== 0
+    || voidFractureRest.failureEvents.length !== 0
+    || voidFractureRest.firstSnapSeconds !== null
+    || voidFractureRest.seededWeakBondCount <= 0
     || voidFractureLoaded?.maximumApertureDisplacement <= 0.1
     || voidFractureLoaded.materialFaceCount < 10
-    || voidFractureLoaded.failedFraction <= 0) {
+    || voidFractureLoaded.failedFraction <= 0
+    || voidFractureLoaded.failedFaceCount <= 0
+    || voidFractureLoaded.largestTearFaceCount < 2
+    || voidFractureLoaded.failureEvents.length <= 0
+    || voidFractureLoaded.firstSnapSeconds == null
+    || voidFractureLoaded.firstSnapSeconds <= 0) {
     throw new Error(`Fracture apertures must deform and separate: rest=${JSON.stringify(voidFractureRest)} loaded=${JSON.stringify(voidFractureLoaded)}`);
   }
   console.log("voidfracture", JSON.stringify({ rest: voidFractureRest, loaded: voidFractureLoaded }));
 
+  const fractureRest = await visit("fracture", 0);
   const fracture = await visit("fracture", 0.9);
-  if (!fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
+  if (fractureRest?.failedFraction !== 0
+    || fractureRest.failureEvents.length !== 0
+    || fractureRest.firstSnapSeconds !== null
+    || fractureRest.seededWeakBondCount <= 0
+    || !fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
     || fracture.renderFraction <= 0 || fracture.renderFraction >= 1) {
-    throw new Error(`Internal fracture snap telemetry failed: ${JSON.stringify(fracture)}`);
+    throw new Error(`Internal fracture snap telemetry failed: rest=${JSON.stringify(fractureRest)} loaded=${JSON.stringify(fracture)}`);
   }
-  console.log("fracture", JSON.stringify(fracture));
+  console.log("fracture", JSON.stringify({ rest: fractureRest, loaded: fracture }));
 
   const granularPacing = [];
   for (const progress of [0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98]) {
