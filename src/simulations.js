@@ -5385,7 +5385,7 @@
     voidfracture: fractureKey,
     granular: {
       title: "Granular vessel",
-      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral wall"], ["line", "sand", "Hopper / collector"]],
+      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral wall"], ["line", "sandDark", "Collector"]],
       note: "Brighter grains move faster"
     },
     granularflow: {
@@ -5408,7 +5408,7 @@
     },
     foam: {
       title: "Soap foam",
-      keys: [["line", "paper", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "cyan", "Other bubbles"]],
+      keys: [["line", "cyan", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "blue", "Other bubbles"]],
       note: "Warmth increases below 72% of starting area"
     },
     magneticfield: {
