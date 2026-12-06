@@ -28,12 +28,12 @@
     fracture: { name: "FRACTURE MECHANICS", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     granular: { name: "GRANULAR MECHANICS", quantity: "MASS TRANSFER", geometry: GEOMETRY.INTERNAL_DOMAIN },
     granularflow: { name: "EXTERNAL GRANULAR FLOW", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
-    electrostatics: { name: "ELECTROSTATICS", quantity: "POTENTIAL", geometry: GEOMETRY.EXTERNAL_FIELD },
+    electrostatics: { name: "ELECTROSTATICS", quantity: "ELECTRIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     springchain: { name: "ACTUATED SPRING–DAMPER CHAIN", quantity: "DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
     pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "STRAY FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
+    magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "MAGNETIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     solidification: { name: "DIRECTIONAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     solidificationfield: { name: "EXTERNAL SOLIDIFICATION", quantity: "SOLID FRACTION", geometry: GEOMETRY.EXTERNAL_FIELD }
   });

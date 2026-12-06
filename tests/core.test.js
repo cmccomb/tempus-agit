@@ -17,6 +17,11 @@ test("registers the numeral experiments and the existing physical modes once", (
   }
 });
 
+test("field-mode labels name the solved quantities that the renderer exposes", () => {
+  assert.equal(Catalog.META.electrostatics.quantity, "ELECTRIC FIELD");
+  assert.equal(Catalog.META.magneticfield.quantity, "MAGNETIC FIELD");
+});
+
 test("formats HH:MM without seconds", () => {
   const date = new Date(2026, 0, 2, 3, 4, 5);
   assert.equal(Core.formatClock(date, "hhmm"), "03:04");
