@@ -736,7 +736,8 @@
         ctx.lineWidth = 0.65;
         ctx.stroke();
         contours(ctx, boundaries, displacement);
-        strokeRim(ctx, tone, mix(state.source.edgeWidth, state.target.edgeWidth, morph), state.sharedRim ? ink : null);
+        const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+        strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
       }
       return;
     }
@@ -964,6 +965,16 @@
       }
       return null;
     }
+    if (cross && state.source.rim && state.source.lattice && state.target.lattice && !state.target.rim) {
+      // Keep the quiet structural perimeter through the geometry change and
+      // let the upcoming strain-colored lattice enter in the normal reveal.
+      // The live fracture renderer still draws its own broken members.
+      const tones = state.sourceColors;
+      const edgeContinuity = { tones, width: rimWidth };
+      Object.assign(cross.conversion, { targetColors: tones, edgeContinuity, sharedRim: true, edgeFill: [0.15, 0.15] });
+      Object.assign(cross.arrival, { sourceColors: tones, targetColors: tones, edgeContinuity, sharedRim: true, targetPose: true });
+      return null;
+    }
     if (!cross || !state.target.steadyEdge || cross.targetFamily !== "stair-step"
       || cross.sourceFamily !== "rounded") return null;
     const ink = rgb(colors.ink);
@@ -1066,7 +1077,7 @@
     if (state.source.lattice) {
       recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
     }
-    const width = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
     const ink = rgb(colors.ink);
     ctx.lineJoin = "round";
     ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
