@@ -182,6 +182,7 @@ input { font: inherit; }
 .legend-mark { width: 10px; height: 8px; flex: none; background: var(--mark); border: 1px solid var(--line); }
 .legend-mark-line { height: 2px; border: 0; }
 .legend-mark-dot { width: 7px; height: 7px; border-radius: 50%; }
+.legend-mark-ring { width: 7px; height: 7px; border-radius: 50%; border-color: var(--mark); background: transparent; }
 .legend-mark-gap { height: 0; border: 0; background: transparent; border-top: 2px dashed var(--mark); }
 .legend-mark-outline { background: transparent; border-color: var(--mark); }
 .legend-mark-arrow { height: 8px; border: 0; clip-path: polygon(0 38%, 60% 38%, 60% 5%, 100% 50%, 60% 95%, 60% 62%, 0 62%); }

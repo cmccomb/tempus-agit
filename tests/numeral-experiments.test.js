@@ -60,6 +60,34 @@ test("the pendulum chain transmits an hour-side impulse through the gap and pres
   assert.ok(pendulums.energy(damped) < initial * 0.01);
 });
 
+test("one physical rail preserves real centroid offsets and all three rest-height joints", () => {
+  const pitch = 100;
+  const glyphs = [[120, 310, 0.62, 900], [220, 322, 0.86, 1300],
+    [365, 311, 0.78, 1100], [465, 340, 0.98, 1600]].map(([x, y, mass, radius2]) =>
+    ({ x, y, mass, radius2, minX: x - 35, maxX: x + 35 }));
+  const chain = pendulums.newChain(glyphs, pitch);
+  for (const [i, body] of chain.bodies.entries()) {
+    assert.equal(body.py, chain.railY);
+    assert.equal(pendulums.joint(body, 0).y, chain.springY);
+    const { y, mass, radius2 } = glyphs[i];
+    const centroidDistance = y / pitch - chain.railY;
+    assert.equal(body.d, centroidDistance);
+    assert.equal(body.inertia, mass * (radius2 / pitch ** 2 + centroidDistance ** 2));
+  }
+  assert.ok(new Set(chain.bodies.map(body => body.natural)).size > 1);
+  assert.ok(chain.initialVelocity[0] > 0);
+  assert.deepEqual(chain.initialVelocity.slice(1), [0, 0, 0]);
+  const initial = pendulums.energy(chain);
+  let peakFourth = 0, worstEnergyError = 0;
+  for (let frame = 1; frame <= 2700; frame++) {
+    pendulums.advance(chain, frame / 60, false);
+    peakFourth = Math.max(peakFourth, Math.abs(chain.theta[3]));
+    worstEnergyError = Math.max(worstEnergyError, Math.abs(pendulums.energy(chain) / initial - 1));
+  }
+  assert.ok(peakFourth > 0.01, String(peakFourth));
+  assert.ok(worstEnergyError < 0.025, String(worstEnergyError));
+});
+
 test("a pendulum rod meets the first material on a shoulder beside an open notch", () => {
   const origin = { x: 30, y: 4 };
   const mask = {

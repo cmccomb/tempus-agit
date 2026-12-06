@@ -4822,7 +4822,8 @@
     },
     pendulums: {
       title: "Pendulum linkage",
-      keys: [["dot", "paper", "Pivot"], ["line", "cyan", "Swing arm"], ["line", "orange", "Coupling spring"]]
+      keys: [["ring", "paper", "Center of mass"], ["arrow", "orange", "Initial impulse · left pendulum"],
+        ["line", "orange", "Coupling spring"]]
     },
     foam: {
       title: "Soap foam",
