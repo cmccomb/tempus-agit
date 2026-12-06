@@ -60,6 +60,30 @@ test("the pendulum chain transmits an hour-side impulse through the gap and pres
   assert.ok(pendulums.energy(damped) < initial * 0.01);
 });
 
+test("a pendulum rod meets the first material on a shoulder beside an open notch", () => {
+  const origin = { x: 30, y: 4 };
+  const mask = {
+    pitch: 50,
+    bounds: { top: 19 },
+    contains(x, y) {
+      const shoulders = y >= 20 && y < 45 && ((x >= 17 && x <= 22) || (x >= 38 && x <= 43));
+      const lowerBridge = y >= 45 && y <= 53 && x >= 17 && x <= 43;
+      return shoulders || lowerBridge;
+    }
+  };
+  const contact = pendulums.suspensionAnchor(mask, { minX: 17, maxX: 43, bottom: 53 }, origin);
+  assert.ok(contact);
+  assert.ok(Math.abs(contact.x - 30) >= 7.9);
+  assert.ok(contact.y >= 19.98 && contact.y <= 20.02);
+  assert.ok(!mask.contains(contact.x, contact.y));
+  const outside = 1.002;
+  assert.ok(mask.contains(origin.x + outside * (contact.x - origin.x), origin.y + outside * (contact.y - origin.y)));
+  for (let i = 1; i < 100; i++) {
+    const t = i / 100;
+    assert.ok(!mask.contains(origin.x + t * (contact.x - origin.x), origin.y + t * (contact.y - origin.y)));
+  }
+});
+
 test("ray tracing through a parallel slab preserves direction and gives the Snell-law offset", () => {
   const slab = {
     cell: 0.01,
