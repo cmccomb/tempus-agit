@@ -943,6 +943,12 @@
 
   function prepareSteadyEdge(state, w, h, dpr, colors) {
     const cross = state.cross;
+    if (cross && state.source.rim) {
+      // Identity is still drawn in the outgoing appearance even when the
+      // incoming simulation supplies its own boundary renderer.
+      cross.numerals.sharedRim = true;
+      cross.numerals.edgeContinuity = { tones: state.sourceColors, width: rimWidth };
+    }
     if (state.source.rim && state.target.rim) {
       const { sourceColors: source, targetColors: target } = state;
       Object.assign(state, { sourceColors: source, targetColors: target, sharedRim: true });

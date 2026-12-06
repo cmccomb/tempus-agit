@@ -1,4 +1,5 @@
 import Catalog from "../src/modes.js";
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -237,13 +238,68 @@ try {
       enabledModes: ["structural", "electrostatics"]
     }));
   });
-  await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
-  const boundary = new Date(2026, 0, 1, 12, 1).getTime();
-  const outgoing = await page.locator("#mode-name").textContent();
+  let boundary = new Date(2026, 0, 1, 12, 1).getTime();
+  while (Core.pickEnabledMode(boundary - 1, 1, ["structural", "electrostatics"]) !== "structural") {
+    boundary += 60_000;
+  }
+  const transitionStart = encodeURIComponent(new Date(boundary - 10_000).toISOString());
+  await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=${transitionStart}`, { waitUntil: "networkidle" });
   const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
-  const fracture = /FRACTURE/.test(outgoing);
-  const sequenceStart = fracture ? boundary : boundary - 4700;
+  const sequenceStart = boundary - 4700;
+  await page.evaluate(() => {
+    const draw = ChronoSimulations.draw;
+    const paint = ChronoTransitions.paint;
+    let scene, transition;
+    ChronoSimulations.draw = (mode, nextScene) => {
+      if (nextScene.ctx.canvas.id === "simulation") scene = nextScene;
+      return draw(mode, nextScene);
+    };
+    ChronoTransitions.paint = (ctx, state, ...args) => {
+      transition = state;
+      return paint(ctx, state, ...args);
+    };
+    window.measureRimStrength = inTransition => {
+      const shape = inTransition ? transition.source : ChronoTransitions.capture(scene);
+      const combined = document.createElement("canvas");
+      combined.width = scene.ctx.canvas.width;
+      combined.height = scene.ctx.canvas.height;
+      const ctx = combined.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(scene.ctx.canvas, 0, 0);
+      ctx.drawImage(scene.fg.canvas, 0, 0);
+      const layer = document.getElementById("transition");
+      ctx.globalAlpha = Number(getComputedStyle(layer).opacity);
+      ctx.drawImage(layer, 0, 0);
+      const pixels = ctx.getImageData(0, 0, combined.width, combined.height).data;
+      const luma = (x, y) => {
+        const i = 4 * (Math.floor(y) * combined.width + Math.floor(x));
+        return 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      };
+      const profiles = [];
+      const pose = point => [point.x + (inTransition ? 0 : point.dx), point.y + (inTransition ? 0 : point.dy)];
+      // The first numeral is unchanged at this scheduled handoff.
+      for (const loop of shape.loops.filter(item => item.slot === 0)) {
+        for (let j = 0; j < loop.points.length; j++) {
+          const [x, y] = pose(loop.points[j]);
+          const [qx, qy] = pose(loop.points[(j + 1) % loop.points.length]);
+          const length = Math.hypot(qx - x, qy - y);
+          if (length < 1) continue;
+          const normalX = (qy - y) / length, normalY = (x - qx) / length;
+          const sample = distance => luma((x + qx) / 2 + distance * normalX, (y + qy) / 2 + distance * normalY);
+          const shoulders = Math.max(Math.min(sample(-2), sample(-3)), Math.min(sample(2), sample(3)));
+          // Integrate across the ridge so a one-pixel registration change
+          // cannot turn the same subpixel stroke into a false brightness dip.
+          const strength = [-1.5, -0.5, 0.5, 1.5].reduce((sum, distance) =>
+            sum + Math.max(0, sample(distance) - shoulders), 0);
+          profiles.push(strength);
+        }
+      }
+      profiles.sort((a, b) => a - b);
+      return profiles[Math.floor(profiles.length / 2)];
+    };
+  });
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
+  const outgoingContrast = await page.evaluate(() => window.measureRimStrength(false));
+  if (!(outgoingContrast > 1)) throw new Error(`Missing outgoing numeral boundary: ${outgoingContrast}`);
   for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({
@@ -252,16 +308,11 @@ try {
       legendMode: document.querySelector("#simulation-legend").dataset.mode
     }));
     if (expected === "morph") {
-      const contrast = await page.evaluate(() => {
-        const layer = document.getElementById("transition");
-        const pixels = layer.getContext("2d").getImageData(0, 0, layer.width, layer.height).data;
-        const luma = i => 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
-        const background = luma(0);
-        let peak = background;
-        for (let i = 4; i < pixels.length; i += 4) peak = Math.max(peak, luma(i));
-        return peak - background;
-      });
-      if (contrast < 1 || contrast > 85) throw new Error(`Morph boundary contrast: ${contrast}`);
+      const contrast = await page.evaluate(() => window.measureRimStrength(true));
+      const relative = contrast / outgoingContrast;
+      if (!(relative >= 0.8 && relative <= 1.2)) {
+        throw new Error(`Morph boundary strength ${contrast.toFixed(1)} vs outgoing ${outgoingContrast.toFixed(1)}`);
+      }
     }
     if (expected === "reveal") {
       const opacity = await page.locator("#transition").evaluate(layer => Number(getComputedStyle(layer).opacity));
