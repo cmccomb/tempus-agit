@@ -1,8 +1,8 @@
 (function (root, factory) {
-  const api = factory(root.ChronoCore);
+  const api = factory(root.ChronoCore, root.ChronoSmoothContours);
   if (typeof module === "object" && module.exports) module.exports = api;
   root.ChronoTransitions = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Smooth) {
   "use strict";
 
   // Times are elapsed display milliseconds at a selection boundary.
@@ -11,6 +11,7 @@
   const digitMorphMs = 820;
   const digitDurationMs = 1180;
   const mix = (a, b, t) => a + (b - a) * t;
+  const continuousFamilies = new Set(["smooth", "continuum", "grain-wall"]);
 
   function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
     const columns = Math.ceil((w - originX) / cellWidth);
@@ -190,7 +191,7 @@
       ? { ...geometry.plate, filled: false } : geometry.plate;
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
-      wall: geometry.wall, plate, continuum,
+      wall: geometry.wall, plate, continuum, slots: mask.slots,
       edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
@@ -476,7 +477,7 @@
     return "smooth";
   }
 
-  function pairContours(state) {
+  function pairContours(state, continuous = false) {
     const { source, target, fixedSlots } = state;
     const targetLoops = fixedSlots ? [
       ...target.loops.filter(loop => !fixedSlots.has(loop.slot)),
@@ -484,20 +485,28 @@
         ...loop, points: loop.points.map(point => ({ ...point, dx: 0, dy: 0 }))
       }))
     ] : target.loops;
-    const pairs = correspond(source, { loops: targetLoops });
     state.byDigit = new Map();
-    for (const slot of new Set(pairs.map(pair => pair.slot))) {
-      state.byDigit.set(slot, {
-        source: state.source.loops.filter(loop => loop.slot === slot),
-        target: targetLoops.filter(loop => loop.slot === slot),
-        pairs: pairs.filter(pair => pair.slot === slot)
-      });
+    for (const slot of new Set([...source.loops, ...targetLoops].map(loop => loop.slot))) {
+      const curves = {
+        source: source.loops.filter(loop => loop.slot === slot),
+        target: targetLoops.filter(loop => loop.slot === slot)
+      };
+      const registration = source.slots?.find(item => item.index === slot);
+      if (continuous && Smooth && registration) {
+        curves.field = Smooth.prepare(curves.source, curves.target, registration);
+      } else {
+        curves.pairs = correspond({ loops: curves.source }, { loops: curves.target });
+      }
+      state.byDigit.set(slot, curves);
     }
   }
 
   function preparePair(state) {
     state.representation = prepare(state);
-    if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") pairContours(state);
+    const family = representationOf(state.source);
+    if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") {
+      pairContours(state, family === representationOf(state.target) && continuousFamilies.has(family));
+    }
     return state;
   }
 
@@ -755,7 +764,11 @@
       const fill = plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph);
       ctx.strokeStyle = cssColor(tone);
       if (fill) ctx.fillStyle = cssColor(blendColor(rgb(colors.ink), tone, fill));
-      if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
+      if (curves.field) {
+        Smooth.trace(ctx, curves.field, morph, recover);
+        if (fill) ctx.fill("evenodd");
+        ctx.stroke();
+      } else if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
       else if (morph === 1) contours(ctx, curves.target, 1, fill);
       else {
         ctx.beginPath();
