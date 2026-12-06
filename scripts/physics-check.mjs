@@ -231,6 +231,7 @@ try {
     );
     await page.evaluate(() => document.fonts.ready);
 
+    const minContourSegments = Math.min(500, Math.floor(page.viewportSize().width * 0.75));
     const samples = [];
     for (const seconds of [0, 6, 15, 30, 45, 48, 54, 59.96]) {
       await page.evaluate(time => window.__chronoCaptureFrame(time), startMs + seconds * 1000);
@@ -243,7 +244,7 @@ try {
         || sample.invalidCount || sample.bypassedNeckCount || counts.boundaryExit
         || sample.wallGeometry !== "smooth-mask-contour"
         || sample.outlineRenderOrder !== "after-particles"
-        || sample.persistentOutlineAlpha < 0.18 || sample.contourSegmentCount < 500) {
+        || sample.persistentOutlineAlpha < 0.18 || sample.contourSegmentCount < minContourSegments) {
         throw new Error(`Granular conservation or geometry at ${clock} +${seconds}s: ${JSON.stringify(sample)}`);
       }
       const previous = samples.at(-1);
@@ -273,6 +274,10 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkHourglass("01:11");
+  await page.setViewportSize({ width: 390, height: 520 });
+  for (const clock of ["11:11", "08:08"]) await checkHourglass(clock);
+  await page.setViewportSize({ width: 640, height: 360 });
+  await checkHourglass("08:08");
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const granularFlow = await visit("granularflow", 0.6);

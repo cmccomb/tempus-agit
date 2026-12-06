@@ -1830,8 +1830,7 @@
     return `D2Q9 LATTICE–BOLTZMANN · SCREEN-EDGE INLETS → FOUR DIGIT PIPES → SCREEN-EDGE OUTLETS · SEPARATOR GAP UNMESHED\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
-  function lattice(mask, step) {
-    const points = mask.points(step);
+  function lattice(mask, step, points = mask.points(step)) {
     const byKey = new Map();
     for (const point of points) byKey.set(`${point.gx}:${point.gy}`, point);
     const components = [];
@@ -3102,10 +3101,26 @@
     return { x, halfWidth, neckBottom, initialCount: particleCount, walls };
   }
 
+  function compactGranularPoints(mask, step) {
+    const points = [];
+    const { left, right, top, bottom } = mask.bounds;
+    for (let gy = 0, y = top; y <= bottom; gy += 1, y += step) {
+      for (let gx = 0, x = left; x <= right; gx += 1, x += step) {
+        if (mask.contains(x, y)) points.push({ x, y, gx, gy });
+      }
+    }
+    return points;
+  }
+
   function createGranularSolver(mask, bounds, seed, w, h) {
-    const grainRadius = Core.clamp(Math.min(w, h) / 410, 1.85, 2.45);
+    // Very small glyphs need proportionally smaller grains and chambers to
+    // hold a minute's charge. Higher viewports can still have narrow glyphs.
+    const grainScale = Math.min(1, mask.fontSize / 225);
+    const grainRadius = Core.clamp(Math.min(w, h) / 410, 1.85, 2.45) * grainScale;
+    const chamberHeight = grainScale < 1 ? Math.min(h, 720 * mask.fontSize / 243.2) : h;
     const packingStep = grainRadius * 2.45;
-    const structure = lattice(mask, packingStep);
+    const points = packingStep < 3 ? compactGranularPoints(mask, packingStep) : undefined;
+    const structure = lattice(mask, packingStep, points);
     const components = structure.components.filter((component) => component.height >= bounds.height * 0.34);
     const activeComponents = new Set(components.map((component) => component.index));
     const maximumParticles = Math.round(Core.clamp(Math.min(w, h) / 900, 0.8, 1.25) * 880);
@@ -3122,7 +3137,7 @@
       byComponent.set(id, (byComponent.get(id) || 0) + 1);
     }
     const hoppers = new Map(components.map((component) => [
-      component.index, createNumeralHopper(component, bounds, grainRadius, h, byComponent.get(component.index) || 0)
+      component.index, createNumeralHopper(component, bounds, grainRadius, chamberHeight, byComponent.get(component.index) || 0)
     ]));
     const particles = [];
     for (let index = 0; index < selected.length; index += 1) {
@@ -3147,8 +3162,9 @@
       step: 0,
       progress: 0,
       dt: 1 / 60,
-      gravity: 7.45 * h / 720,
-      groundY: Math.min(h * 0.84, bounds.bottom + h * 0.26),
+      gravity: 7.45 * chamberHeight / 720,
+      groundY: Math.min(h * 0.84, bounds.bottom + chamberHeight * 0.26),
+      contactCellSize: grainScale < 1 ? grainRadius * 3.36 : 6.2,
       groundLeft: chambers.length ? Math.min(...chambers.map((hopper) => hopper.walls[0].x0)) - 24 : 0,
       groundRight: chambers.length ? Math.max(...chambers.map((hopper) => hopper.walls[3].x0)) + 24 : w
     };
@@ -3211,7 +3227,7 @@
   }
 
   function resolveGranularContacts(state) {
-    const cellSize = 6.2;
+    const cellSize = state.contactCellSize || 6.2;
     const hash = granularHash(state.particles, cellSize);
     for (let index = 0; index < state.particles.length; index += 1) {
       const particle = state.particles[index];
