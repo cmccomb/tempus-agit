@@ -214,45 +214,57 @@ try {
   }
   console.log("fracture", JSON.stringify({ rest: fractureRest, loaded: fracture }));
 
-  const granularPacing = [];
-  for (const progress of [0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98]) {
-    const sample = await visit("granular", progress, "12:34");
-    granularPacing.push({ progress, dischargedPercent: sample.dischargedPercent, remainingCount: sample.remainingCount });
-  }
-  for (let index = 1; index < granularPacing.length; index += 1) {
-    if (granularPacing[index].remainingCount > granularPacing[index - 1].remainingCount) {
-      throw new Error(`Granular discharge must be monotonic: ${JSON.stringify(granularPacing)}`);
-    }
-  }
-  if (granularPacing[0].remainingCount < 300
-    || granularPacing[1].dischargedPercent > 70
-    || granularPacing[3].dischargedPercent < 75
-    || granularPacing[4].remainingCount < 1
-    || granularPacing.at(-1).remainingCount > 20) {
-    throw new Error(`Granular flow must remain gradual and active late in the minute: ${JSON.stringify(granularPacing)}`);
-  }
-  console.log("granular-pacing-12:34", JSON.stringify(granularPacing));
+  async function checkHourglass(clock) {
+    const startMs = new Date(`2026-01-01T${clock}:00`).getTime();
+    const start = encodeURIComponent(new Date(startMs).toISOString());
+    await page.goto(
+      `http://127.0.0.1:${port}/?mode=granular&start=${start}&rate=0.000001&view=technical&ui=0`,
+      { waitUntil: "networkidle", timeout: 180_000 }
+    );
+    await page.evaluate(() => document.fonts.ready);
 
-  for (const clock of ["12:34", "20:58", "01:11", "08:08", "23:59"]) {
-    const granular = await visit("granular", 1, clock);
-    if (granular?.remainingCount !== 0
-      || granular.outletCount !== 4
-      || granular.wallGeometry !== "smooth-mask-contour"
-      || granular.outlineRenderOrder !== "after-particles"
-      || granular.persistentOutlineAlpha < 0.18
-      || granular.contourSegmentCount < 500
-      || granular.openContourSegmentCount < 20) {
-      throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
+    const samples = [];
+    for (const seconds of [0, 6, 15, 30, 45, 48, 54, 59.96]) {
+      await page.evaluate(time => window.__chronoCaptureFrame(time), startMs + seconds * 1000);
+      const sample = await page.evaluate(() => window.ChronoSimulations.getTelemetry("granular"));
+      const { counts, mass, initialMass, particleCount, outletCount } = sample;
+      const totalCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
+      const totalMass = Object.values(mass).reduce((sum, m) => sum + m, 0);
+      if (outletCount !== 4 || particleCount < 300 || totalCount !== particleCount
+        || Math.abs(totalMass - initialMass) > 1e-7
+        || sample.invalidCount || sample.bypassedNeckCount || counts.boundaryExit
+        || sample.wallGeometry !== "smooth-mask-contour"
+        || sample.outlineRenderOrder !== "after-particles"
+        || sample.persistentOutlineAlpha < 0.18 || sample.contourSegmentCount < 500) {
+        throw new Error(`Granular conservation or geometry at ${clock} +${seconds}s: ${JSON.stringify(sample)}`);
+      }
+      const previous = samples.at(-1);
+      if (previous && (counts.retained > previous.retained || counts.collected < previous.collected
+        || particleCount !== previous.particleCount)) {
+        throw new Error(`Granular transport reversed at ${clock} +${seconds}s`);
+      }
+      samples.push({ seconds, particleCount, ...counts });
     }
-    console.log(`granular-${clock}`, JSON.stringify(granular));
+    const [startSample, startup, early, middle, late, beforeEnd, , end] = samples;
+    const charge = startSample.particleCount;
+    // Make sure a nominally empty reservoir also produces visible flow and a
+    // pile. The bounds allow varying rates and occasional brief arching.
+    if (startSample.retained !== charge || startup.retained < charge * 0.65
+      || early.retained < charge * 0.25 || middle.retained < charge * 0.12
+      || middle.falling < 1 || middle.collected < charge * 0.27
+      || late.collected < middle.collected + charge * 0.08
+      || (beforeEnd.retained + beforeEnd.falling) > charge * 0.25
+      || end.retained > Math.ceil(charge * 0.01) || end.collected < charge * 0.98) {
+      throw new Error(`Granular hourglass pacing at ${clock}: ${JSON.stringify(samples)}`);
+    }
+    console.log(`granular-${page.viewportSize().width}x${page.viewportSize().height}-${clock}`, JSON.stringify(samples));
   }
 
+  for (const clock of ["12:34", "20:58", "01:11", "08:08", "23:59", "00:00"]) {
+    await checkHourglass(clock);
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
-  const tallGranularStems = await visit("granular", 1, "01:11");
-  if (tallGranularStems?.remainingCount !== 0 || tallGranularStems.outletCount !== 4) {
-    throw new Error(`Tall granular stems must clear by the end of the minute: ${JSON.stringify(tallGranularStems)}`);
-  }
-  console.log("granular-wide-01:11", JSON.stringify(tallGranularStems));
+  await checkHourglass("01:11");
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const granularFlow = await visit("granularflow", 0.6);
