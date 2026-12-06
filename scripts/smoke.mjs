@@ -23,7 +23,7 @@ const solverSignatures = {
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
   waterfill: "CONSERVATIVE FREE-SURFACE CELL FLOW",
-  watertank: "HYDROSTATIC FILLING TANK",
+  watertank: "PLANAR FILLING TANK",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
