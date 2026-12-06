@@ -1,4 +1,5 @@
 import Core from "../src/core.js";
+import { previewClock, previewTimezone } from "./preview-config.mjs";
 import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -10,14 +11,14 @@ const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTP
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const fps = 30;
 
-const zone = "America/New_York";
+const zone = previewTimezone;
 process.env.TZ = zone;
 const start = Date.parse("2026-01-01T00:00:00-05:00");
 
 function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
   const interval = Core.rotationIntervalMs(rotationMinutes);
   for (let boundary = start; boundary < start + 14 * 86400000; boundary += interval) {
-    if (!acceptClock(Core.formatClock(new Date(boundary)), Core.formatClock(new Date(boundary - 1)))) continue;
+    if (!acceptClock(previewClock(boundary), previewClock(boundary - 1))) continue;
     if (Core.pickEnabledMode(boundary - 1, rotationMinutes, enabledModes) === from
       && Core.pickEnabledMode(boundary, rotationMinutes, enabledModes) === to) {
       return { boundary, from, to, rotationMinutes, enabledModes };
@@ -60,7 +61,7 @@ function encode(frames, target) {
 }
 try {
   for (const { boundary, from, to, rotationMinutes, enabledModes, representation, file } of examples) {
-    const time = Core.formatClock(new Date(boundary));
+    const time = previewClock(boundary);
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
     });

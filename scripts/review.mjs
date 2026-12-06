@@ -1,4 +1,5 @@
 import Catalog from "../src/modes.js";
+import { openPreview, previewModes, previewStart, previewTimezone, renderPreviewFrame } from "./preview-config.mjs";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -11,11 +12,7 @@ const work = path.join(repo, ".review-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_REVIEW_PORT || process.env.CHRONO_REVIEW_PORT || 4174);
 const { MODES: modeCatalog, META } = Catalog;
-const requestedModes = (process.env.TEMPUS_REVIEW_MODES || "")
-  .split(",")
-  .map((mode) => mode.trim())
-  .filter((mode) => modeCatalog.includes(mode));
-const modes = requestedModes.length ? requestedModes : modeCatalog;
+const modes = previewModes("TEMPUS_REVIEW_MODES");
 const progress = [0, 0.25, 0.5, 0.75, 0.95];
 const allModesWork = path.join(work, "all-modes");
 await mkdir(output, { recursive: true });
@@ -27,13 +24,14 @@ const server = spawn("python3", ["-m", "http.server", String(port), "--directory
 try {
   await waitForServer(`http://127.0.0.1:${port}/`);
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ["--hide-scrollbars"] });
-  const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1, timezoneId: previewTimezone });
+  const startMs = Date.parse(previewStart);
+  const openMode = mode => openPreview(page, `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=technical&ui=0`);
   let index = 0;
   for (const mode of modes) {
+    await openMode(mode);
     for (const p of progress) {
-      const url = `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=technical&ui=0&p=${p}&start=2026-01-01T12%3A34%3A00`;
-      await page.goto(url, { waitUntil: "networkidle" });
-      await page.waitForTimeout(220);
+      await renderPreviewFrame(page, startMs + Math.round(p * 60_000));
       await page.screenshot({ path: path.join(work, `${String(index).padStart(2, "0")}-${mode}-${Math.round(p * 100)}.png`) });
       index += 1;
     }
@@ -41,9 +39,8 @@ try {
 
   let modeIndex = 0;
   for (const mode of modes) {
-    const url = `http://127.0.0.1:${port}/?mode=${mode}&format=hhmm&view=technical&ui=0&p=0.56&start=2026-01-01T12%3A34%3A00`;
-    await page.goto(url, { waitUntil: "networkidle" });
-    await page.waitForTimeout(180);
+    await openMode(mode);
+    await renderPreviewFrame(page, startMs + 33_600);
     await page.screenshot({ path: path.join(allModesWork, `${String(modeIndex).padStart(2, "0")}-${mode}.png`) });
     modeIndex += 1;
   }
