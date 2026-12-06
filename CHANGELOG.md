@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- Replaced aerodynamic ray reflection with a D2Q9 lattice–Boltzmann CFD solve using top-to-bottom inflow, bottom outflow, lateral periodicity, and no-slip numeral bounce-back.
+- Replaced the scalar structural overlay with a geometrically nonlinear spring-network relaxation on the actual triangulated numeral topology.
+- Rebuilt fracture on that same equilibrated lattice with separate digit grips, initial notches, heterogeneous cohesive thresholds, and irreversible failed bonds.
+- Replaced scheduled granular density samples with a 2D hard-disk discrete-element solve including gravity, finite-radius contact, restitution, Coulomb friction, numeral-wall collision, open outlets, and collision-built piles.
+- Removed obsolete reduced-order helpers and tests that no longer drove the rendered application; browser smoke tests now verify each active solver signature.
+- Corrected the orbital and wave readouts so they no longer overstate fixed-source gravity or displacement magnitude as N-body dynamics or modal energy.
+- Added dedicated CFD and mechanics previews plus a regenerated all-mode video.
+
 ## 0.5.4
 
 - Rebuilt fracture mechanics as independently gripped numeral coupons under vertical tension.

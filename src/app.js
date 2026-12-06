@@ -23,7 +23,7 @@
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
-  const STORAGE_KEY = "chronophysics:v0.5:settings";
+  const STORAGE_KEY = "chronophysics:v0.6:settings";
   const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
 
   let settings = loadSettings();
@@ -264,7 +264,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.5.4",
+          version: "0.6.0",
           clock: text,
           mode,
           width,
@@ -284,17 +284,16 @@
     let label = "EXPERIMENT";
     let measuredPercent = percent;
     if (mode === "structural") {
-      label = "P / PCR";
-      measuredPercent = Core.structuralLoad(experiment.progress).loadRatio * 100;
+      label = "COMPRESSION";
+      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
     }
     if (mode === "fracture") {
       label = "TENSION";
-      measuredPercent = Core.fractureState(experiment.progress).load * 100;
+      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
     }
     if (mode === "granular") {
       label = "DISCHARGED";
-      const meter = Core.granularMeter(experiment.progress, 1000);
-      measuredPercent = meter.collected / meter.total * 100;
+      measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
     }
     phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;

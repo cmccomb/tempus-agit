@@ -55,7 +55,7 @@ try {
   }
   await browser.close();
 
-  const target = path.join(output, "chronophysics-all-modes-v054.mp4");
+  const target = path.join(output, "chronophysics-all-modes-v060.mp4");
   const result = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", String(fps),
     "-i", path.join(work, "frame-%05d.png"),

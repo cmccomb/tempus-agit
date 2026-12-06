@@ -7,6 +7,17 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.CHRONO_SMOKE_PORT || 4175);
 const modes = ["thermal", "wave", "reaction", "orbital", "aerodynamics", "structural", "fracture", "granular", "electrostatics"];
+const solverSignatures = {
+  thermal: "HEAT EQUATION",
+  wave: "2D WAVE EQUATION",
+  reaction: "GRAY–SCOTT",
+  orbital: "RESTRICTED GRAVITY FIELD",
+  aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
+  structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
+  fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
+  granular: "2D HARD-DISK DEM",
+  electrostatics: "DISTRIBUTED NUMERAL ELECTRODES"
+};
 const errors = [];
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
 
@@ -20,7 +31,7 @@ try {
   });
 
   for (const mode of modes) {
-    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.55&ui=0`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.55&view=technical&ui=0`, { waitUntil: "networkidle" });
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     const state = await page.evaluate(() => ({
       clock: document.querySelector("#clock")?.textContent,
@@ -28,12 +39,14 @@ try {
       canvasWidth: document.querySelector("#simulation")?.width,
       foregroundWidth: document.querySelector("#foreground")?.width,
       progress: document.querySelector("#progress-bar")?.style.width,
+      readout: document.querySelector("#technical-readout")?.textContent,
       playbackReady: document.body.dataset.playbackReady
     }));
     if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - 55) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
+    if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
   }
 

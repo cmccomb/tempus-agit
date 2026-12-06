@@ -1,8 +1,8 @@
 # Chronophysics
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.4 gives every experiment one complete minute for a legible loading, failure, diffusion, or transfer cycle.
+Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.6.0 gives every experiment one complete minute and makes the numeral geometry part of every solved domain, obstacle, lattice, vessel, or source distribution.
 
-## v0.5 controls
+## v0.6 controls
 
 - **Clock:** `HH:MM` or `HH:MM:SS`.
 - **Simulation selection:** fixed, or reproducibly randomized each minute, hour, or day.
@@ -25,11 +25,12 @@ The release includes nine simulation modes:
 8. Granular mechanics
 9. Electrostatics
 
-The v0.5 mechanics modes are purposefully legible without their labels:
+The v0.6 mechanics modes are purposefully legible without their labels:
 
-- Structural mechanics applies displacement-controlled compression to initially imperfect pinned beam-columns. A Rayleigh–Ritz energy solution produces the amplified lateral mode as the commanded shortening crosses the ideal Euler threshold.
-- Fracture mechanics treats each digit as its own vertically loaded tensile coupon, with independent grips, notch direction, cohesive crack front, and fragment separation. Punctuation is unloaded.
-- Granular mechanics represents a continuous bed with irregular density samples. Beverloo mass flux schedules release, gravity and wall restitution govern visible flight, and discharged mass forms angle-of-repose piles below each digit.
+- Aerodynamics sends a solved flow from top to bottom so wakes and vorticity develop around the numeral walls and through their gaps.
+- Structural mechanics compresses the actual numeral spring lattice between independent supports and load platens; geometric imperfection lets the solved network displace laterally under increasing load.
+- Fracture mechanics pulls each digit between its own top and bottom grips. Strain-driven cohesive damage irreversibly removes failed lattice bonds, so the visible gaps are failed connections rather than a drawn crack overlay. Punctuation is unloaded.
+- Granular mechanics fills the numeral strokes with finite-radius DEM grains. Gravity, grain contacts, wall contacts, restitution, and friction create the bottom trails, jams, and deposited piles.
 
 ## Physics models and assumptions
 
@@ -40,14 +41,14 @@ Every mode evolves from a governing physical model rather than a decorative moti
 | Thermal diffusion | Explicit finite-difference heat equation | Numeral strokes are the solid domain with insulated boundaries |
 | Wave propagation | Finite-difference 2D wave equation | Numeral strokes are fixed-boundary vibrating membranes |
 | Reaction–diffusion | Finite-difference Gray–Scott PDE integration | Each connected numeral region is a no-flux reaction domain; `F = 0.035`, `k = 0.062` |
-| Orbital mechanics | Velocity-Verlet integration in a softened many-body gravity field | Sampled numeral pixels form the distributed gravitating mass |
-| Aerodynamics | Free-molecular trajectories with energy-conserving specular reflection | Numeral strokes are solid collision boundaries in a rarefied flow |
-| Structural mechanics | Imperfect pinned beam-column solved by Rayleigh–Ritz energy minimization, with `Pcr = π²EI/L²` | Equivalent aluminum columns; displacement is amplified ×8 onscreen |
-| Fracture mechanics | Mode-I LEFM driving ratio `K/KIC` plus heterogeneous cohesive lattices | Each digit is a separate vertically loaded notched coupon; punctuation carries no load |
-| Granular mechanics | Beverloo discharge, wall-collision integration, constant-gravity flight, and angle-of-repose deposition | Literal 60 s continuum model visualized with thousands of irregular density samples |
-| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Sampled numeral pixels are distributed positive and negative electrodes |
+| Orbital mechanics | Velocity-Verlet integration of test bodies in a fixed softened gravity field | Sampled numeral pixels are fixed source masses; this is a restricted field, not mutually interacting N-body dynamics |
+| Aerodynamics | D2Q9 BGK lattice–Boltzmann CFD with halfway bounce-back | A 2D, low-Mach lattice flow enters at the top, exits at the bottom, wraps laterally, and treats numeral cells as no-slip solids |
+| Structural mechanics | Geometrically nonlinear spring-network relaxation under prescribed end shortening | Each digit uses its actual triangulated numeral topology; it is a qualitative quasi-static lattice model, not a calibrated finite-element design analysis |
+| Fracture mechanics | The same equilibrated lattice with heterogeneous irreversible cohesive bond damage | Each digit is an independently gripped notched coupon; failure thresholds are illustrative material parameters |
+| Granular mechanics | 2D hard-disk discrete-element dynamics with gravity, impulse contact, restitution, and Coulomb friction | 800–1100 visible disks are representative macro-grains; trapped grains remain where the numeral geometry physically jams them |
+| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Sampled numeral pixels are prescribed positive and negative point charges, not a conductor-equilibrium solve |
 
-The technical readout exposes parameters and units from the active model. Color and geometric displacement may be normalized or amplified for legibility, but the evolving state comes from the equations above. In every mode, the numeral is the physical domain, boundary, obstacle, mass, lattice, vessel, or electrode—not a passive foreground label. Only a compact header timestamp remains as a reference.
+The technical readout names the active solver and reports its state. Color is normalized for legibility, but the evolving state comes from the equations above. These are honest real-time reduced models, not engineering-validation solvers. In every mode, the numeral is the physical domain, boundary, obstacle, mass, lattice, vessel, or source distribution—not a passive foreground label. Only a compact header timestamp remains as a reference.
 
 ## Run
 

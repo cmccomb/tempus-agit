@@ -12,9 +12,10 @@ const port = Number(process.env.CHRONO_PORT || 4173);
 const fps = 12;
 
 const specs = [
-  { name: "chronophysics-structural-minute-v054", query: "mode=structural&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-fracture-minute-v054", query: "mode=fracture&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-granular-minute-v054", query: "mode=granular&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 }
+  { name: "chronophysics-aerodynamics-minute-v060", query: "mode=aerodynamics&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-structural-minute-v060", query: "mode=structural&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-fracture-minute-v060", query: "mode=fracture&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-granular-minute-v060", query: "mode=granular&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 }
 ];
 
 await mkdir(output, { recursive: true });
