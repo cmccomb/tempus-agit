@@ -5,6 +5,7 @@
   const smooth = n => clamp(n) ** 2 * (3 - 2 * clamp(n));
   const vesselDt = 1 / 30;
   const tankDt = 1 / 60;
+  const tankLiveBudgetMs = 8;
   // Absolute pressure in kPa. One digit pitch represents one metre of
   // elevation. A regulated 67 kPa gauge liquid supply feeds each roof slit.
   const atmosphere = 101.325;
@@ -460,7 +461,7 @@
     }
   }
 
-  function advanceTank(tank, elapsed) {
+  function advanceTank(tank, elapsed, seek) {
     const target = Math.floor(elapsed / tankDt + 1e-8);
     if (target < tank.step) {
       for (const body of tank.bodies) {
@@ -470,6 +471,9 @@
       }
       Object.assign(tank, { step: 0, surface: tank.bottom, volume: 0, residual: 0 });
     }
+    // Resume live catch-up across draws. Seek captures still calculate every
+    // requested step before rendering the frame.
+    const deadline = seek ? Infinity : performance.now() + tankLiveBudgetMs;
     while (tank.step < target) {
       const time = ++tank.step * tankDt;
       // Start the floor manifold gently, then maintain a nearly constant inlet flow.
@@ -496,8 +500,10 @@
         body.angle += body.spin * tankDt;
         for (let i = 0; i < 7; i++) constrain(tank, body);
       }
+      if (!seek && performance.now() >= deadline) break;
     }
     solveSurface(tank);
+    return tank.step === target;
   }
 
   function line(ctx, ax, ay, bx, by) {
@@ -696,11 +702,12 @@
     }
   }
 
-  function drawTank({ ctx, mask, w, h, progress, geometry }, colors) {
+  function drawTank({ ctx, mask, w, h, progress, geometry, seek }, colors) {
     if (!tankCache.has(mask)) tankCache.set(mask, createTank(mask, w, h));
     const tank = tankCache.get(mask);
-    const time = progress * 60;
-    advanceTank(tank, time);
+    const requestedTime = progress * 60;
+    const caughtUp = advanceTank(tank, requestedTime, seek);
+    const time = caughtUp ? requestedTime : tank.step * tankDt;
     const { unit, geo, bottom, rest } = tank;
     const surface = tank.surface * unit;
     ctx.save();
