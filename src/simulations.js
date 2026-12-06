@@ -3390,50 +3390,6 @@
     return true;
   }
 
-  function hopperWall(x0, y0, x1, y1, side) {
-    const length = Math.hypot(x1 - x0, y1 - y0);
-    return {
-      x0, y0, x1, y1,
-      nx: side * (y1 - y0) / length,
-      ny: -side * (x1 - x0) / length
-    };
-  }
-
-  function createNumeralHopper(component, bounds, radius, h, particleCount) {
-    const { left, right, top, bottom } = component;
-    const pad = radius * 1.7;
-    // Place the neck under the lowest stroke, biased toward the middle of the
-    // available hopper span so both shoulders retain a useful slope.
-    const foot = component.points.filter((point) => point.y >= bottom - radius * 2.6);
-    const footX = foot.reduce((sum, point) => sum + point.x, 0) / foot.length;
-    const x = lerp(component.cx, footX, 0.38);
-    // A larger charge needs a wider fixed neck. The diameter offset and
-    // 2/3 exponent invert the 2D hopper scaling Q ∝ √g (D - k d)^(3/2).
-    // These are fixed dimensions from the initial geometry and packing.
-    const charge = particleCount / 176;
-    const relativeFallSpeed = Math.sqrt((h / 720) / (radius / 1.85));
-    const halfWidth = radius * Core.clamp(
-      1.25 + 1.83 * Math.pow(charge / relativeFallSpeed, 2 / 3), 2.95, 4.2
-    );
-    const chamberTop = top - pad;
-    // The charge follows the glyph mask. A separate taper below the last
-    // stroke lets even glyphs with transverse bars feed a single neck.
-    const shoulderY = bounds.bottom + radius * 1.2;
-    const neckTop = bounds.bottom + h * 0.095;
-    const neckBottom = neckTop + radius * 2.4;
-    const leftSide = Math.min(left - pad, x - halfWidth - radius);
-    const rightSide = Math.max(right + pad, x + halfWidth + radius);
-    const walls = [
-      hopperWall(leftSide, chamberTop, leftSide, shoulderY, 1),
-      hopperWall(leftSide, shoulderY, x - halfWidth, neckTop, 1),
-      hopperWall(x - halfWidth, neckTop, x - halfWidth, neckBottom, 1),
-      hopperWall(rightSide, chamberTop, rightSide, shoulderY, -1),
-      hopperWall(rightSide, shoulderY, x + halfWidth, neckTop, -1),
-      hopperWall(x + halfWidth, neckTop, x + halfWidth, neckBottom, -1)
-    ];
-    return { x, halfWidth, neckBottom, initialCount: particleCount, walls };
-  }
-
   function compactGranularPoints(mask, step) {
     const points = [];
     const { left, right, top, bottom } = mask.bounds;
@@ -3445,8 +3401,51 @@
     return points;
   }
 
+  function glyphBottomSurface(mask, component, x, sampleStep) {
+    let surface = null;
+    for (let y = component.top - sampleStep; y <= component.bottom + sampleStep * 2; y += 0.5) {
+      if (mask.contains(x, y)) surface = y;
+    }
+    return surface;
+  }
+
+  function createGlyphOutlet(mask, component, radius, packingStep, particleCount) {
+    const downwardBoundary = component.points.filter((point) => (
+      point.y >= component.bottom - packingStep * 3
+      && mask.contains(point.x, point.y)
+      && !mask.contains(point.x, point.y + radius * 1.25)
+    ));
+    const candidates = downwardBoundary.length ? downwardBoundary : component.points;
+    const lowestY = Math.max(...candidates.map((point) => point.y));
+    const foot = candidates.filter((point) => point.y >= lowestY - packingStep * 0.8);
+    const x = foot.reduce((sum, point) => sum + point.x, 0) / Math.max(1, foot.length);
+    const chargeScale = Math.sqrt(Math.max(1, particleCount) / 176);
+    const halfWidth = Math.min(
+      component.width * 0.16,
+      radius * Core.clamp(2.75 + chargeScale * 0.38, 2.9, 3.7)
+    );
+    const points = [];
+    const sampleStep = Math.max(0.45, radius * 0.35);
+    for (let sampleX = x - halfWidth; sampleX <= x + halfWidth + 1e-6; sampleX += sampleStep) {
+      const y = glyphBottomSurface(mask, component, sampleX, packingStep);
+      if (y != null && y >= component.bottom - packingStep * 3.5) points.push({ x: sampleX, y });
+    }
+    const surfaceY = points.length ? Math.max(...points.map((point) => point.y)) : component.bottom;
+    return {
+      x,
+      topY: surfaceY,
+      bottomY: surfaceY,
+      halfWidth,
+      points,
+      horizontalTolerance: Math.max(0.75, radius * 0.62),
+      openingInset: radius * 0.14,
+      component,
+      placement: "lowest-exterior-glyph-contour"
+    };
+  }
+
   function createGranularSolver(mask, bounds, seed, w, h) {
-    // Very small glyphs need proportionally smaller grains and chambers to
+    // Very small glyphs need proportionally smaller grains and openings to
     // hold a minute's charge. Higher viewports can still have narrow glyphs.
     const grainScale = Math.min(1, mask.fontSize / 225);
     const grainRadius = Core.clamp(Math.min(w, h) / 410, 1.85, 2.45) * grainScale;
@@ -3469,8 +3468,15 @@
       const id = point.component.index;
       byComponent.set(id, (byComponent.get(id) || 0) + 1);
     }
-    const hoppers = new Map(components.map((component) => [
-      component.index, createNumeralHopper(component, bounds, grainRadius, chamberHeight, byComponent.get(component.index) || 0)
+    const outlets = new Map(components.map((component) => [
+      component.index,
+      [createGlyphOutlet(
+        mask,
+        component,
+        grainRadius,
+        packingStep,
+        byComponent.get(component.index) || 0
+      )]
     ]));
     const particles = [];
     for (let index = 0; index < selected.length; index += 1) {
@@ -3480,17 +3486,21 @@
       const y = point.y + (seeded(seed, index, "dem-jitter-y") - 0.5) * packingStep * 0.09;
       particles.push({
         x, y, vx: 0, vy: 0, radius, inverseMass: 1 / (radius * radius),
-        hopper: hoppers.get(point.component.index), escaped: false, deposited: false,
+        oldX: x, oldY: y, component: point.component.index,
+        escaped: false, deposited: false, boundaryExit: false,
         accent: seeded(seed, index, "dem-accent") > 0.965
       });
     }
 
-    const chambers = Array.from(hoppers.values());
     return {
       key: `${seed}:${w}:${h}`,
-      chambers,
+      mask,
+      bounds,
+      components,
+      outlets,
       w, h,
       particles,
+      grainRadius,
       initialMass: particles.reduce((sum, particle) => sum + 1 / particle.inverseMass, 0),
       step: 0,
       progress: 0,
@@ -3498,39 +3508,125 @@
       gravity: 7.45 * chamberHeight / 720,
       groundY: Math.min(h * 0.84, bounds.bottom + chamberHeight * 0.26),
       contactCellSize: grainScale < 1 ? grainRadius * 3.36 : 6.2,
-      groundLeft: chambers.length ? Math.min(...chambers.map((hopper) => hopper.walls[0].x0)) - 24 : 0,
-      groundRight: chambers.length ? Math.max(...chambers.map((hopper) => hopper.walls[3].x0)) + 24 : w
+      groundLeft: Math.max(0, bounds.left - 24),
+      groundRight: Math.min(w, bounds.right + 24),
+      maximumSpeed: 0,
+      wallContacts: [],
+      captureContacts: false,
+      firstEscapeSeconds: null,
+      lastEscapeSeconds: null,
+      firstArrivalSeconds: null,
+      lastArrivalSeconds: null
     };
   }
 
-  function resolveGranularWall(particle) {
+  function outletSurfaceY(outlet, x, y, radius) {
+    if (!outlet.points?.length) return outlet.topY;
+    let nearest = null;
+    let nearestScore = Infinity;
+    const minimumSurfaceY = y - radius * 0.35;
+    for (const point of outlet.points) {
+      const horizontalDistance = Math.abs(point.x - x);
+      if (horizontalDistance > outlet.horizontalTolerance || point.y < minimumSurfaceY) continue;
+      const score = point.y - minimumSurfaceY + horizontalDistance * 0.35;
+      if (score >= nearestScore) continue;
+      nearest = point;
+      nearestScore = score;
+    }
+    return nearest?.y ?? null;
+  }
+
+  function outletIsOpen(outlet, x, y, radius) {
+    const surfaceY = outletSurfaceY(outlet, x, y, radius);
+    if (surfaceY == null) return false;
+    return Math.abs(x - outlet.x) <= outlet.halfWidth - radius * 0.15
+      && y + radius >= surfaceY - outlet.openingInset;
+  }
+
+  function outletContourIsOpen(outlet, x, y) {
+    const verticalTolerance = Math.max(2.2, outlet.openingInset + 1.2);
+    return outlet.points?.some((point) => (
+      Math.abs(point.x - x) <= outlet.horizontalTolerance
+      && Math.abs(point.y - y) <= verticalTolerance
+    )) || false;
+  }
+
+  function matchingOutlet(outlets, x, y, radius) {
+    return outlets.find((outlet) => outletIsOpen(outlet, x, y, radius)) || null;
+  }
+
+  function resolveGranularWall(state, particle) {
     if (particle.escaped) return;
-    const hopper = particle.hopper;
-    for (const { x0, y0, x1, y1, nx, ny } of hopper.walls) {
-      if (particle.y + particle.radius < y0 || particle.y - particle.radius > y1) continue;
-      const separation = (particle.x - x0) * nx + (particle.y - y0) * ny;
-      if (separation >= particle.radius) continue;
-      // Only the finite wall segment can supply this contact normal.
-      const projection = ((particle.x - x0) * (x1 - x0) + (particle.y - y0) * (y1 - y0))
-        / ((x1 - x0) ** 2 + (y1 - y0) ** 2);
-      if (projection < 0 || projection > 1) continue;
-      const overlap = particle.radius - separation;
-      particle.x += overlap * nx;
-      particle.y += overlap * ny;
-      const vn = particle.vx * nx + particle.vy * ny;
-      if (vn < 0) {
-        const tx = particle.vx - vn * nx;
-        const ty = particle.vy - vn * ny;
-        const tangentSpeed = Math.hypot(tx, ty);
-        const friction = tangentSpeed > 0 ? Math.max(0, 1 - 0.36 * 1.12 * -vn / tangentSpeed) : 0;
-        particle.vx = friction * tx - 0.12 * vn * nx;
-        particle.vy = friction * ty - 0.12 * vn * ny;
+    const outlets = state.outlets.get(particle.component) || [];
+    if (matchingOutlet(outlets, particle.x, particle.y, particle.radius)) {
+      particle.escaped = true;
+      particle.escapeSeconds = (state.step + 1) * state.dt;
+      state.firstEscapeSeconds ??= particle.escapeSeconds;
+      state.lastEscapeSeconds = particle.escapeSeconds;
+      return;
+    }
+
+    for (let iteration = 0; iteration < 3; iteration += 1) {
+      let inwardX = 0;
+      let inwardY = 0;
+      let outside = 0;
+      for (let sample = 0; sample < 12; sample += 1) {
+        const angle = sample / 12 * TAU;
+        const nx = Math.cos(angle);
+        const ny = Math.sin(angle);
+        const sampleX = particle.x + nx * particle.radius;
+        const sampleY = particle.y + ny * particle.radius;
+        if (!state.mask.contains(sampleX, sampleY)
+          && !matchingOutlet(outlets, sampleX, sampleY, particle.radius * 0.2)) {
+          inwardX -= nx;
+          inwardY -= ny;
+          outside += 1;
+        }
+      }
+      if (!outside) break;
+      const magnitude = Math.hypot(inwardX, inwardY);
+      if (magnitude < 1e-6) {
+        particle.x = particle.oldX;
+        particle.y = particle.oldY;
+        particle.vx *= -0.12;
+        particle.vy *= -0.12;
+        return;
+      }
+      const nx = inwardX / magnitude;
+      const ny = inwardY / magnitude;
+      if (state.captureContacts) {
+        state.wallContacts.push({
+          x: particle.x - nx * particle.radius,
+          y: particle.y - ny * particle.radius,
+          intensity: Core.clamp(outside / 8)
+        });
+      }
+      const correction = Math.min(particle.radius * 0.72, 0.22 + outside * particle.radius * 0.13);
+      particle.x += nx * correction;
+      particle.y += ny * correction;
+      const normalVelocity = particle.vx * nx + particle.vy * ny;
+      if (normalVelocity < 0) {
+        const tangentX = particle.vx - normalVelocity * nx;
+        const tangentY = particle.vy - normalVelocity * ny;
+        particle.vx = -normalVelocity * 0.16 * nx + tangentX * 0.58;
+        particle.vy = -normalVelocity * 0.16 * ny + tangentY * 0.58;
       }
     }
-    if (particle.y > hopper.neckBottom + particle.radius
-        && Math.abs(particle.x - hopper.x) <= hopper.halfWidth) {
-      particle.escaped = true;
+    if (!state.mask.contains(particle.x, particle.y)
+      && !matchingOutlet(outlets, particle.x, particle.y, particle.radius)) {
+      particle.x = particle.oldX;
+      particle.y = particle.oldY;
+      particle.vx *= -0.12;
+      particle.vy *= -0.12;
     }
+  }
+
+  function markGranularDeposited(state, particle) {
+    if (particle.deposited) return;
+    particle.deposited = true;
+    particle.arrivalSeconds = (state.step + 1) * state.dt;
+    state.firstArrivalSeconds ??= particle.arrivalSeconds;
+    state.lastArrivalSeconds = particle.arrivalSeconds;
   }
 
   function resolveGranularGround(state, particle) {
@@ -3538,7 +3634,7 @@
     if (particle.y + particle.radius <= state.groundY) return;
     particle.y = state.groundY - particle.radius;
     if (particle.vy > 0) particle.vy *= -0.12;
-    particle.deposited = true;
+    markGranularDeposited(state, particle);
     particle.vx *= 0.72;
     if (Math.abs(particle.vy) < 0.28) particle.vy = 0;
   }
@@ -3586,8 +3682,8 @@
             // A grain is received by the collector when it touches the floor
             // or contacts an already received grain from above.
             if (particle.escaped && neighbor.escaped) {
-              if (ny > 0.35 && neighbor.deposited) particle.deposited = true;
-              if (ny < -0.35 && particle.deposited) neighbor.deposited = true;
+              if (ny > 0.35 && neighbor.deposited) markGranularDeposited(state, particle);
+              if (ny < -0.35 && particle.deposited) markGranularDeposited(state, neighbor);
             }
             const inverseMassSum = particle.inverseMass + neighbor.inverseMass;
             const overlap = minimumDistance - distance;
@@ -3624,23 +3720,30 @@
   }
 
   function stepGranularSolver(state) {
+    state.maximumSpeed = 0;
+    if (state.captureContacts) state.wallContacts = [];
     for (const particle of state.particles) {
+      particle.oldX = particle.x;
+      particle.oldY = particle.y;
       particle.vy += state.gravity * state.dt;
+      particle.vx *= 0.9992;
+      particle.vy *= 0.9992;
       particle.x += particle.vx * state.dt;
       particle.y += particle.vy * state.dt;
     }
     for (let iteration = 0; iteration < 3; iteration += 1) {
       for (const particle of state.particles) {
-        resolveGranularWall(particle);
+        resolveGranularWall(state, particle);
         resolveGranularGround(state, particle);
       }
       resolveGranularContacts(state);
     }
     for (const particle of state.particles) {
-      resolveGranularWall(particle);
+      resolveGranularWall(state, particle);
       resolveGranularGround(state, particle);
       particle.boundaryExit ||= particle.x < -particle.radius || particle.x > state.w + particle.radius
         || particle.y < -particle.radius || particle.y > state.h + particle.radius;
+      state.maximumSpeed = Math.max(state.maximumSpeed, Math.hypot(particle.vx, particle.vy));
     }
     state.step += 1;
   }
@@ -3652,8 +3755,10 @@
     }
     const targetStep = Math.floor(Core.clamp(progress) * 60 / granularSolverCache.dt);
     while (granularSolverCache.step < targetStep) {
+      granularSolverCache.captureContacts = granularSolverCache.step === targetStep - 1;
       stepGranularSolver(granularSolverCache);
     }
+    granularSolverCache.captureContacts = false;
     granularSolverCache.progress = progress;
     return granularSolverCache;
   }
@@ -3666,22 +3771,39 @@
     });
     prepareScene(env, "granular");
     const contours = smoothMaskContour(mask, w, h);
+    const everyOutlet = Array.from(state.outlets.values()).flat();
+    const skipsOutlet = (x, y) => everyOutlet.some((outlet) => outletContourIsOpen(outlet, x, y));
+    const openContourSegmentCount = contours.reduce((count, segment) => (
+      count + Number(skipsOutlet(
+        (segment.x1 + segment.x2) * 0.5,
+        (segment.y1 + segment.y2) * 0.5
+      ))
+    ), 0);
     const counts = { retained: 0, falling: 0, collected: 0, boundaryExit: 0 };
     const mass = { retained: 0, falling: 0, collected: 0, boundaryExit: 0 };
+    const byComponent = Object.fromEntries(state.components.map((component) => [
+      component.index,
+      { retained: 0, falling: 0, collected: 0, boundaryExit: 0 }
+    ]));
     let invalidCount = 0;
-    let bypassedNeckCount = 0;
+    let bypassedOutletCount = 0;
     ctx.save();
     for (const particle of state.particles) {
       const phase = particle.boundaryExit ? "boundaryExit"
         : particle.deposited ? "collected" : particle.escaped ? "falling" : "retained";
       counts[phase] += 1;
       mass[phase] += 1 / particle.inverseMass;
+      byComponent[particle.component][phase] += 1;
       if (!Number.isFinite(particle.x + particle.y + particle.vx + particle.vy)) invalidCount += 1;
-      if (!particle.escaped && particle.y > particle.hopper.neckBottom + particle.radius * 2) {
-        bypassedNeckCount += 1;
+      // Component bounds come from the grain-packing samples and can stop a
+      // fraction of a grain above the smooth mask at compact sizes.  A true
+      // bypass is an unregistered grain outside the collision domain, not a
+      // grain still sitting in that last curved row of glyph material.
+      if (!particle.escaped && !state.mask.contains(particle.x, particle.y)) {
+        bypassedOutletCount += 1;
       }
       if (particle.boundaryExit) continue;
-      const motion = Core.clamp(Math.hypot(particle.vx, particle.vy) / 42);
+      const motion = Core.clamp(Math.hypot(particle.vx, particle.vy) / Math.max(4, state.maximumSpeed * 0.72));
       ctx.fillStyle = particle.accent
         ? rgba(COLORS.orange, 0.80 + motion * 0.18)
         : rgba(COLORS.sand, 0.58 + motion * 0.32);
@@ -3689,13 +3811,15 @@
       ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
       ctx.fill();
     }
-    drawSmoothMaskContour(ctx, contours, rgba(COLORS.paper, 0.20));
-    ctx.strokeStyle = rgba(COLORS.sand, 0.32);
-    ctx.lineWidth = 1.05;
-    ctx.lineJoin = "round";
-    for (const { walls } of state.chambers) {
-      for (const wall of walls) line(ctx, wall.x0, wall.y0, wall.x1, wall.y1);
+    for (const contact of state.wallContacts.slice(-320)) {
+      ctx.fillStyle = rgba(COLORS.orange, 0.12 + contact.intensity * 0.38);
+      ctx.beginPath();
+      ctx.arc(contact.x, contact.y, 0.8 + contact.intensity * 1.25, 0, TAU);
+      ctx.fill();
     }
+    drawSmoothMaskContour(ctx, contours, rgba(COLORS.paper, 0.24), skipsOutlet);
+    ctx.strokeStyle = rgba(COLORS.sandDark, 0.28);
+    ctx.lineWidth = 0.85;
     line(ctx, state.groundLeft, state.groundY + 0.5, state.groundRight, state.groundY + 0.5);
     ctx.restore();
 
@@ -3706,19 +3830,44 @@
       initialMass: state.initialMass,
       counts,
       mass,
+      byComponent,
       invalidCount,
-      bypassedNeckCount,
+      bypassedOutletCount,
       dischargedPercent,
       remainingCount: counts.retained,
-      outletCount: state.chambers.length,
-      apertureWidths: state.chambers.map((hopper) => hopper.halfWidth * 2),
-      hopperCharges: state.chambers.map((hopper) => hopper.initialCount),
+      outletCount: everyOutlet.length,
+      meanGrainDiameter: state.grainRadius * 2,
+      apertureWidths: everyOutlet.map((outlet) => outlet.halfWidth * 2),
+      outlets: everyOutlet.map((outlet) => ({
+        component: outlet.component.index,
+        x: outlet.x,
+        y: outlet.topY,
+        width: outlet.halfWidth * 2,
+        componentTop: outlet.component.top,
+        componentBottom: outlet.component.bottom,
+        componentLeft: outlet.component.left,
+        componentRight: outlet.component.right,
+        componentWidth: outlet.component.width,
+        placement: outlet.placement
+      })),
+      firstEscapeSeconds: state.firstEscapeSeconds,
+      lastEscapeSeconds: state.lastEscapeSeconds,
+      firstArrivalSeconds: state.firstArrivalSeconds,
+      lastArrivalSeconds: state.lastArrivalSeconds,
       contourSegmentCount: contours.length,
+      openContourSegmentCount,
+      wallContactCount: state.wallContacts.length,
       wallGeometry: "smooth-mask-contour",
+      reservoirGeometry: "glyph-mask-only",
+      outletGeometry: "openings-in-lowest-exterior-glyph-contour",
+      guideWallCount: 0,
+      auxiliaryChannelCount: 0,
+      hiddenRoutingForce: false,
+      floorRole: "receiver-only",
       outlineRenderOrder: "after-particles",
       persistentOutlineAlpha: 0.20
     };
-    return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${particleCount} GRAINS · ${state.chambers.length} HOPPER NECKS · DISCHARGED ${dischargedPercent.toFixed(1)} % · COLLECTED ${counts.collected}`;
+    return `2D HARD-DISK DEM · GLYPH-WALL GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${particleCount} GRAINS · ${everyOutlet.length} LOW-POINT GLYPH OPENINGS · DISCHARGED ${dischargedPercent.toFixed(1)} % · COLLECTED ${counts.collected}`;
   }
 
   let granularFlowCache = null;

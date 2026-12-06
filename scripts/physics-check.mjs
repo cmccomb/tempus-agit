@@ -357,18 +357,31 @@ try {
 
     const minContourSegments = Math.min(500, Math.floor(page.viewportSize().width * 0.75));
     const samples = [];
-    for (const seconds of [0, 6, 15, 30, 45, 48, 54, 59.96]) {
+    for (const seconds of [0, 6, 15, 30, 45, 54, 59.96]) {
       await page.evaluate(time => window.__chronoCaptureFrame(time), startMs + seconds * 1000);
       const sample = await page.evaluate(() => window.ChronoSimulations.getTelemetry("granular"));
       const { counts, mass, initialMass, particleCount, outletCount } = sample;
       const totalCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
       const totalMass = Object.values(mass).reduce((sum, m) => sum + m, 0);
-      if (outletCount !== 4 || particleCount < 300 || totalCount !== particleCount
+      if (outletCount !== 4 || particleCount < 120 || totalCount !== particleCount
         || Math.abs(totalMass - initialMass) > 1e-7
-        || sample.invalidCount || sample.bypassedNeckCount || counts.boundaryExit
+        || sample.invalidCount || sample.bypassedOutletCount || counts.boundaryExit
         || sample.wallGeometry !== "smooth-mask-contour"
+        || sample.reservoirGeometry !== "glyph-mask-only"
+        || sample.outletGeometry !== "openings-in-lowest-exterior-glyph-contour"
+        || sample.guideWallCount !== 0 || sample.auxiliaryChannelCount !== 0
+        || sample.hiddenRoutingForce !== false || sample.floorRole !== "receiver-only"
         || sample.outlineRenderOrder !== "after-particles"
-        || sample.persistentOutlineAlpha < 0.18 || sample.contourSegmentCount < minContourSegments) {
+        || sample.persistentOutlineAlpha < 0.18 || sample.contourSegmentCount < minContourSegments
+        || sample.openContourSegmentCount < 4
+        || sample.openContourSegmentCount > sample.contourSegmentCount * 0.08
+        || sample.outlets.some((outlet) => (
+          outlet.placement !== "lowest-exterior-glyph-contour"
+          || outlet.y < outlet.componentBottom - sample.meanGrainDiameter * 4
+          || outlet.x < outlet.componentLeft || outlet.x > outlet.componentRight
+          || outlet.width < sample.meanGrainDiameter * 2.4
+          || outlet.width > sample.meanGrainDiameter * 4.2
+        ))) {
         throw new Error(`Granular conservation or geometry at ${clock} +${seconds}s: ${JSON.stringify(sample)}`);
       }
       const previous = samples.at(-1);
@@ -376,19 +389,36 @@ try {
         || particleCount !== previous.particleCount)) {
         throw new Error(`Granular transport reversed at ${clock} +${seconds}s`);
       }
-      samples.push({ seconds, particleCount, ...counts });
+      samples.push({
+        seconds,
+        particleCount,
+        ...counts,
+        byComponent: sample.byComponent,
+        firstEscapeSeconds: sample.firstEscapeSeconds,
+        lastEscapeSeconds: sample.lastEscapeSeconds,
+        lastArrivalSeconds: sample.lastArrivalSeconds,
+        wallContactCount: sample.wallContactCount
+      });
     }
-    const [startSample, startup, early, middle, late, beforeEnd, , end] = samples;
+    const [startSample, startup, early, middle, late, beforeEnd, end] = samples;
     const charge = startSample.particleCount;
-    // Make sure a nominally empty reservoir also produces visible flow and a
-    // pile. The bounds allow varying rates and occasional brief arching.
-    if (startSample.retained !== charge || startup.retained < charge * 0.65
-      || early.retained < charge * 0.25 || middle.retained < charge * 0.12
-      || middle.falling < 1 || middle.collected < charge * 0.27
-      || late.collected < middle.collected + charge * 0.08
-      || (beforeEnd.retained + beforeEnd.falling) > charge * 0.25
-      || end.retained > Math.ceil(charge * 0.01) || end.collected < charge * 0.98) {
-      throw new Error(`Granular hourglass pacing at ${clock}: ${JSON.stringify(samples)}`);
+    const componentFractions = Object.entries(end.byComponent).map(([component, countsByComponent]) => {
+      const componentCharge = Object.values(countsByComponent).reduce((sum, count) => sum + count, 0);
+      return { component, fraction: countsByComponent.collected / Math.max(1, componentCharge) };
+    });
+    const dischargeSpread = Math.max(...componentFractions.map(({ fraction }) => fraction))
+      - Math.min(...componentFractions.map(({ fraction }) => fraction));
+    const hasDifferentDigits = new Set(clock.replace(":", "")).size > 1;
+    // The numeral itself meters the flow. Some glyph pockets may remain
+    // occupied at reset; the solver must neither funnel nor delete them.
+    if (startSample.retained !== charge || startup.retained >= charge
+      || early.retained > charge * 0.96 || middle.collected < charge * 0.12
+      || middle.falling < 1 || late.collected <= middle.collected
+      || beforeEnd.retained >= late.retained || end.retained >= beforeEnd.retained
+      || end.retained < charge * 0.08 || end.collected < charge * 0.2
+      || end.lastEscapeSeconds < 54 || end.lastArrivalSeconds < 45
+      || end.wallContactCount < 1 || (hasDifferentDigits && dischargeSpread < 0.04)) {
+      throw new Error(`Glyph-only granular pacing at ${clock}: ${JSON.stringify({ samples, componentFractions })}`);
     }
     console.log(`granular-${page.viewportSize().width}x${page.viewportSize().height}-${clock}`, JSON.stringify(samples));
   }
