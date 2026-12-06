@@ -72,7 +72,7 @@
     return a + (b - a) * t;
   }
 
-  function mixColor(a, b, t, alpha = 1) {
+  function mixRgb(a, b, t) {
     const av = parseInt(a.slice(1), 16);
     const bv = parseInt(b.slice(1), 16);
     const ar = (av >> 16) & 255;
@@ -81,7 +81,11 @@
     const br = (bv >> 16) & 255;
     const bg = (bv >> 8) & 255;
     const bb = bv & 255;
-    return `rgba(${Math.round(lerp(ar, br, t))}, ${Math.round(lerp(ag, bg, t))}, ${Math.round(lerp(ab, bb, t))}, ${alpha})`;
+    return [Math.round(lerp(ar, br, t)), Math.round(lerp(ag, bg, t)), Math.round(lerp(ab, bb, t))];
+  }
+
+  function mixColor(a, b, t, alpha = 1) {
+    return `rgba(${mixRgb(a, b, t).join(", ")}, ${alpha})`;
   }
 
   function legendNumber(value) {
@@ -627,7 +631,10 @@
     prepareScene(env, "thermalfield");
     const state = thermalFieldState(mask, w, h, seed, progress);
     env.legend = temperatureLegend(true);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.heater, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.heater, edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? mixRgb(COLORS.cyan, COLORS.orange, state.sourceTemperature) : null
+    });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let maximumTemperature = 0;
@@ -650,7 +657,7 @@
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
     }
-    drawGridBoundary(
+    if (!env.sharedRim) drawGridBoundary(
       ctx,
       state.heater,
       state.columns,
@@ -5233,7 +5240,10 @@
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = electrostaticState(mask, seed, w, h);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? COLORS.paper : null
+    });
     const drive = Core.smoothstep(0.02, 0.72, progress);
     const appliedVoltage = 120 * drive;
     const cellWidth = w / state.columns;
@@ -5281,7 +5291,7 @@
         }
       );
     }
-    drawGridBoundary(
+    if (!env.sharedRim) drawGridBoundary(
       ctx,
       state.solid,
       state.columns,

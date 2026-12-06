@@ -935,7 +935,7 @@
 
   function rimTones(shape, colors) {
     const ink = rgb(colors.ink);
-    const tint = rgb(shape.rim);
+    const tint = Array.isArray(shape.rim) ? shape.rim : rgb(shape.rim);
     const endpoint = luma(tint) > luma(ink) + rimContrast ? ink : rgb(colors.paper);
     const fraction = (luma(ink) + rimContrast - luma(tint)) / (luma(endpoint) - luma(tint));
     const tone = blendColor(tint, endpoint, fraction);
