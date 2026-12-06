@@ -180,7 +180,15 @@ try {
     || Math.sign(magneticPositive.sourceMomentX) === Math.sign(magneticReturn.sourceMomentX)) {
     throw new Error(`External magnetostatic field must follow RFIM reversal and remain source-free outside: ${JSON.stringify({ magneticNegative, magneticPositive, magneticReturn })}`);
   }
-  console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn }));
+  const risingMixed = await visit("magneticfield", 1 / 3);
+  const fallingMixed = await visit("magneticfield", 5 / 6);
+  if ([risingMixed, fallingMixed].some(state => state.digitMagnetization.length !== 4
+      || state.gapLineCount < 3 || Math.abs(state.netMagneticCharge) > 1e-8 || state.meanLaplaceResidual > 1e-4)
+    || risingMixed.digitMagnetization[0] < 0.5 || risingMixed.digitMagnetization[3] > -0.5
+    || fallingMixed.digitMagnetization[0] > -0.5 || fallingMixed.digitMagnetization[3] < 0.5) {
+    throw new Error(`External field must trace the gaps while soft and hard digits oppose one another: ${JSON.stringify({ risingMixed, fallingMixed })}`);
+  }
+  console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn, risingMixed, fallingMixed }));
 
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
   const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
