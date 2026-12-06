@@ -29,7 +29,15 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
 
 const representations = process.argv.includes("--representations");
 const progressive = process.argv.includes("--progressive");
-const examples = progressive ? [
+const crossDomain = process.argv.includes("--cross-domain");
+const examples = crossDomain ? [
+  { ...findChange("optics", "thermal", 1, ["optics", "thermal"], after => after === "12:59"),
+    families: ["smooth", "cells"], file: "tempus-agit-smooth-to-stepped.mp4" },
+  { ...findChange("thermal", "optics", 1, ["thermal", "optics"], after => after === "13:00"),
+    families: ["cells", "smooth"], file: "tempus-agit-stepped-to-smooth.mp4" },
+  { ...findChange("structural", "granular", 1, ["structural", "granular"], after => after === "13:00"),
+    families: ["lattice", "grain-wall"], file: "tempus-agit-lattice-to-grains.mp4" }
+] : progressive ? [
   { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
     representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
   { ...findChange("reaction", "thermal", 3, ["reaction", "thermal"], after => after === "13:00"),
@@ -60,7 +68,7 @@ function encode(frames, target) {
   console.log(target);
 }
 try {
-  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, file } of examples) {
+  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, families, file } of examples) {
     const time = previewClock(boundary);
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
@@ -92,6 +100,30 @@ try {
     await page.goto(url.href);
     await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
       && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
+    if (families) {
+      await page.evaluate(() => {
+        const paint = ChronoTransitions.paint;
+        ChronoTransitions.paint = (ctx, state, ...args) => {
+          const phase = paint(ctx, state, ...args);
+          const cross = state.cross;
+          if (state.stage === "registered" && !window.registeredTransition) {
+            queueMicrotask(() => {
+              window.registeredTransition = {
+                source: state.source.text,
+                bridge: cross.bridge.text,
+                target: state.target.text,
+                families: [cross.sourceFamily, cross.targetFamily],
+                selectedMode: document.body.dataset.selectedMode,
+                clock: document.body.dataset.physicalClock,
+                geometry: cross.numerals.representation,
+                fixedSlots: [...cross.numerals.fixedSlots]
+              };
+            });
+          }
+          return phase;
+        };
+      });
+    }
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
     // playback and mode selection run freely for the entire recorded segment.
@@ -108,6 +140,16 @@ try {
         await page.waitForFunction(() => Number(document.body.dataset.transitionProgress) >= 55);
         const rendered = await page.evaluate(() => document.body.dataset.transitionRepresentation);
         if (rendered !== representation) throw new Error(`Expected ${representation}, got ${rendered}`);
+      }
+      if (phase === "morph" && families) {
+        await page.waitForFunction(() => Boolean(window.registeredTransition), null, { timeout: 6000 });
+        const midpoint = await page.evaluate(() => window.registeredTransition);
+        if (midpoint.bridge !== midpoint.target || midpoint.bridge === midpoint.source
+          || midpoint.bridge.replaceAll(" ", ":") !== time || midpoint.clock !== time || midpoint.selectedMode !== to
+          || midpoint.families.join("/") !== families.join("/")) {
+          throw new Error(`Unexpected intermediate geometry: ${JSON.stringify(midpoint)}`);
+        }
+        console.log(`${from} → ${to} midpoint ${JSON.stringify(midpoint)}`);
       }
       phases.push(phase);
     }

@@ -309,7 +309,7 @@
         // displayed step. Also handles a renderer that missed the lead-in.
         beginTransition(minute, minute, lastScene, selectedMode);
       } else if (upcoming - nowMs <= Transitions.revealMs
-        && lastScene.mode === selectedMode && !["fracture", "voidfracture"].includes(selectedMode)) {
+        && lastScene.mode === selectedMode && !/^(?:soft)?(?:void)?fracture$/.test(selectedMode)) {
         const nextBucket = bucketAt(upcoming);
         if (!plannedSelection && nextBucket !== bucket) {
           plannedSelection = {
@@ -384,7 +384,7 @@
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
     }
-    const visibleMode = isModeChange && elapsed < Transitions.revealMs
+    const visibleMode = isModeChange && elapsed < transitionState.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
@@ -393,7 +393,7 @@
 
     const detailsOpacity = isModeChange
       ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
-    if (!isModeChange || elapsed >= Transitions.revealMs) {
+    if (!isModeChange || elapsed >= transitionState.revealMs) {
       updateTelemetry(mode, experiment, readout);
     }
     technicalReadout.style.opacity = detailsOpacity;
@@ -465,18 +465,7 @@
       transitionState.target = Transitions.capture(scene);
       const state = transitionState;
       state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, true);
-      state.representation = Transitions.prepare(state);
-      if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") {
-        const pairs = Transitions.correspond(state.source, state.target);
-        state.byDigit = new Map();
-        for (const slot of new Set(pairs.map(pair => pair.slot))) {
-          state.byDigit.set(slot, {
-            source: state.source.loops.filter(loop => loop.slot === slot),
-            target: state.target.loops.filter(loop => loop.slot === slot),
-            pairs: pairs.filter(pair => pair.slot === slot)
-          });
-        }
-      }
+      Transitions.plan(state, () => captureNewDigits(scene, state));
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
@@ -486,7 +475,26 @@
       document.body.dataset.transitionRepresentation = transitionState.representation;
       document.body.dataset.transitionPhase = phase;
       document.body.dataset.transitionProgress = (elapsed / transitionState.durationMs * 100).toFixed(1);
+      if (transitionState.cross) document.body.dataset.transitionStage = transitionState.stage;
     }
+  }
+
+  function captureNewDigits(scene, state) {
+    function detachedContext() {
+      const layer = document.createElement("canvas");
+      layer.width = scene.w;
+      layer.height = scene.h;
+      return layer.getContext("2d");
+    }
+    const mode = state.fromMode;
+    const minute = Core.bucketFor(state.boundaryMs, "minute");
+    const bridge = {
+      ...scene, ctx: detachedContext(), fg: detachedContext(), dpr: 1, mode, geometry: {},
+      nowMs: state.boundaryMs, deltaMs: 0, progress: 0, seek: false,
+      seed: Core.hashString(`${mode}:${minute}:${scene.displayText}`)
+    };
+    Simulations.draw(mode, bridge);
+    return Transitions.capture(bridge);
   }
 
   function endTransition() {
@@ -505,6 +513,7 @@
     delete document.body.dataset.transitionPhase;
     delete document.body.dataset.transitionProgress;
     delete document.body.dataset.transitionRepresentation;
+    delete document.body.dataset.transitionStage;
     delete document.body.dataset.digitTransition;
   }
 
