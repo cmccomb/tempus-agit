@@ -2542,7 +2542,8 @@
   }
 
   function drawFracture(env) {
-    const { ctx, w, h, progress, mask, seed } = env;
+    const { ctx, fg, w, h, progress, mask, seed } = env;
+    const fixtureCtx = fg || ctx;
     const bounds = mask.bounds;
     const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture");
     const deformationScale = 2;
@@ -2641,19 +2642,19 @@
     }
     ctx.restore();
 
-    crackCtx.save();
-    crackCtx.strokeStyle = rgba(COLORS.orange, 0.52);
-    crackCtx.lineWidth = 1.15;
+    fixtureCtx.save();
+    fixtureCtx.strokeStyle = rgba(COLORS.orange, 0.52);
+    fixtureCtx.lineWidth = 1.15;
     for (const constraint of state.constraints) {
       const topY = constraint.top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.top.length) - 9;
       const bottomY = constraint.bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.bottom.length) + 9;
-      line(crackCtx, constraint.component.left - 3, topY, constraint.component.right + 3, topY);
-      line(crackCtx, constraint.component.left - 3, bottomY, constraint.component.right + 3, bottomY);
+      line(fixtureCtx, constraint.component.left - 3, topY, constraint.component.right + 3, topY);
+      line(fixtureCtx, constraint.component.left - 3, bottomY, constraint.component.right + 3, bottomY);
       const extension = 23 + progress * 34;
-      arrow(crackCtx, constraint.component.cx, topY - 3, constraint.component.cx, topY - extension, 7);
-      arrow(crackCtx, constraint.component.cx, bottomY + 3, constraint.component.cx, bottomY + extension, 7);
+      arrow(fixtureCtx, constraint.component.cx, topY - 3, constraint.component.cx, topY - extension, 7);
+      arrow(fixtureCtx, constraint.component.cx, bottomY + 3, constraint.component.cx, bottomY + extension, 7);
     }
-    crackCtx.restore();
+    fixtureCtx.restore();
 
     const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
     if (mask.negativeSpace) {
