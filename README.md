@@ -47,7 +47,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
 | Wave | high-resolution vibrating numeral membranes | acoustic wavefronts scattered by rigid numeral obstacles |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
-| Fluid | D2Q9 lattice–Boltzmann flow through numeral-shaped pipes | top-to-bottom D2Q9 CFD around no-slip numerals |
+| Fluid | D2Q9 lattice–Boltzmann flow through open numeral pipes, with annular Couette flow in the closed colon glyphs | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |

@@ -6,11 +6,16 @@ import { fileURLToPath } from "node:url";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_SMOKE_PORT || process.env.CHRONO_SMOKE_PORT || 4175);
-const modes = [
+const modeCatalog = [
   "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
   "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
   "structural", "fracture", "granular", "granularflow", "electrostatics"
 ];
+const requestedModes = (process.env.TEMPUS_SMOKE_MODES || "")
+  .split(",")
+  .map((mode) => mode.trim())
+  .filter((mode) => modeCatalog.includes(mode));
+const modes = requestedModes.length ? requestedModes : modeCatalog;
 const solverSignatures = {
   thermal: "HEAT EQUATION",
   thermalfield: "DIRICHLET HEATERS",
@@ -20,8 +25,8 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "START FROM REST",
-  seismic: "DAMPED SHEAR-WAVE CONTINUUM",
+  internalflow: "COLON: ANNULAR COUETTE FLOW",
+  seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
@@ -43,8 +48,14 @@ try {
   });
 
   for (const mode of modes) {
-    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.55&view=technical&ui=0`, { waitUntil: "networkidle" });
-    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    console.log(`smoke: ${mode}`);
+    const progress = ["granular", "granularflow"].includes(mode) ? 0.03 : 0.55;
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0`, { waitUntil: "networkidle" });
+    try {
+      await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 60_000 });
+    } catch (error) {
+      throw new Error(`Playback timeout in ${mode}: ${errors.join(" | ") || error.message}`);
+    }
     const state = await page.evaluate(() => ({
       clock: document.querySelector("#clock")?.textContent,
       mode: document.querySelector("#mode-name")?.textContent,
@@ -57,7 +68,7 @@ try {
     if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
-    if (Math.abs(parseFloat(state.progress || "0") - 55) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
+    if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
   }

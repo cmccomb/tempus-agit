@@ -1,0 +1,99 @@
+import { chromium } from "playwright-core";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const port = Number(process.env.TEMPUS_PHYSICS_PORT || 4182);
+const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
+
+async function waitForServer(url) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch (_) {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Physics-check server did not start");
+}
+
+try {
+  await waitForServer(`http://127.0.0.1:${port}/`);
+  const browser = await chromium.launch({ executablePath: chrome, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+  const visit = async (mode, progress, clock = "12:34") => {
+    const start = encodeURIComponent(`2026-01-01T${clock}:00`);
+    await page.goto(
+      `http://127.0.0.1:${port}/?mode=${mode}&p=${progress}&view=technical&ui=0&start=${start}`,
+      { waitUntil: "networkidle", timeout: 180_000 }
+    );
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 180_000 });
+    return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
+  };
+
+  const internalFlow = await visit("internalflow", 0.82);
+  if (internalFlow?.annulusCount !== 2 || internalFlow.annularMeanSpeeds.some((speed) => speed <= 1e-4)) {
+    throw new Error(`Both colon annuli must move: ${JSON.stringify(internalFlow)}`);
+  }
+  console.log("internalflow", JSON.stringify(internalFlow));
+
+  const reaction = await visit("reaction", 0.95);
+  if (!reaction?.restartCounts?.length || reaction.restartCounts.some((count) => count < 1)) {
+    throw new Error(`Each reaction component must restart: ${JSON.stringify(reaction)}`);
+  }
+  if (!reaction.restartEvents.some((event) => event.otherActive)) {
+    throw new Error(`Expected a restart while another character remains active: ${JSON.stringify(reaction)}`);
+  }
+  console.log("reaction", JSON.stringify(reaction));
+
+  const seismic = await visit("seismic", 0.5);
+  if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
+    || seismic.driveFrequencyHz < 0.9 || seismic.driveFrequencyHz > 1.05
+    || seismic.highFrequencyAmplitudeRatio >= 0.3) {
+    throw new Error(`Shake-table drive and free decay must remain coherently near 1 Hz: ${JSON.stringify(seismic)}`);
+  }
+  console.log("seismic", JSON.stringify(seismic));
+
+  const voidCompression = await visit("voidcompression", 0.9, "12:08");
+  if (voidCompression?.islandCount < 3 || voidCompression.strutCount < voidCompression.islandCount * 3
+    || voidCompression.islandMovement <= 0.05 || voidCompression.loadJointCount < 4) {
+    throw new Error(`Negative-space compression islands must be strut-connected and loaded: ${JSON.stringify(voidCompression)}`);
+  }
+  console.log("voidcompression", JSON.stringify(voidCompression));
+
+  const voidFractureRest = await visit("voidfracture", 0, "12:08");
+  const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
+  if (voidFractureRest?.maximumApertureDisplacement !== 0
+    || voidFractureLoaded?.maximumApertureDisplacement <= 0.1
+    || voidFractureLoaded.materialFaceCount < 10
+    || voidFractureLoaded.failedFraction <= 0) {
+    throw new Error(`Fracture apertures must deform and separate: rest=${JSON.stringify(voidFractureRest)} loaded=${JSON.stringify(voidFractureLoaded)}`);
+  }
+  console.log("voidfracture", JSON.stringify({ rest: voidFractureRest, loaded: voidFractureLoaded }));
+
+  const fracture = await visit("fracture", 0.9);
+  if (!fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
+    || fracture.renderFraction <= 0 || fracture.renderFraction >= 1) {
+    throw new Error(`Internal fracture snap telemetry failed: ${JSON.stringify(fracture)}`);
+  }
+  console.log("fracture", JSON.stringify(fracture));
+
+  for (const clock of ["12:34", "20:58"]) {
+    const granular = await visit("granular", 1, clock);
+    if (granular?.remainingCount !== 0) {
+      throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
+    }
+    console.log(`granular-${clock}`, JSON.stringify(granular));
+  }
+
+  const granularFlow = await visit("granularflow", 0.6);
+  if (granularFlow?.particleCount !== 1080) {
+    throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
+  }
+  console.log("granularflow", JSON.stringify(granularFlow));
+  await browser.close();
+  console.log("Tempus Agit targeted physics checks passed");
+} finally {
+  server.kill("SIGTERM");
+}
