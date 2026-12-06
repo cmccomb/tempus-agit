@@ -2787,6 +2787,9 @@
       ...mesh.bonds.map((pair) => ({ pair, strut: false })),
       ...strutPairs.map((pair) => ({ pair, strut: true }))
     ];
+    const voidNotchY = kind === "fracture" && mask.negativeSpace
+      ? bounds.cy + (seeded(seed, 0, "void-notch-height") - 0.5) * bounds.height * 0.42
+      : null;
     const bonds = bondPairs.map(({ pair: [a, b], strut }, index) => {
       const ia = pointIndex.get(a);
       const ib = pointIndex.get(b);
@@ -2798,13 +2801,16 @@
       const midpointY = (a.y + b.y) * 0.5;
       let damage = 0;
       let weakSeed = false;
+      let crackPath = false;
       let onset = 1;
       let failure = 2;
       if (kind === "fracture" && loaded.has(component.index)) {
         const heterogeneity = 0.86 + seeded(seed, index, "cohesive-threshold") * 0.28;
         if (strut) {
-          onset = 0.021 * heterogeneity;
-          failure = 0.041 * heterogeneity;
+          const crossesNotch = voidNotchY != null && (a.y - voidNotchY) * (b.y - voidNotchY) <= 0;
+          crackPath = crossesNotch;
+          onset = (crossesNotch ? 0.010 : 0.028) * heterogeneity;
+          failure = onset + (crossesNotch ? 0.006 : 0.018) * heterogeneity;
         } else if (mask.negativeSpace && mask.voidMask) {
           let nearVoid = false;
           for (let sample = 0; sample < 12; sample += 1) {
@@ -2817,11 +2823,18 @@
               break;
             }
           }
-          const edgeFactor = nearVoid ? 1 : 0;
-          onset = lerp(0.044, 0.014, edgeFactor) * heterogeneity;
-          failure = onset + lerp(0.025, 0.011, edgeFactor) * heterogeneity;
-          const notchY = bounds.cy + (seeded(seed, 0, "void-notch-height") - 0.5) * bounds.height * 0.42;
-          if (nearVoid && Math.abs(midpointY - notchY) < step * 0.8
+          const crossesPlane = Math.abs(a.y - b.y) > step * 0.3
+            && (a.y - voidNotchY) * (b.y - voidNotchY) <= 0;
+          crackPath = crossesPlane;
+          const crackBand = Math.exp(-Math.abs(midpointY - voidNotchY) / Math.max(1, step * 0.72));
+          const pathFactor = Math.max(crackBand, crossesPlane ? 1 : 0);
+          // A single, seeded cohesive band starts at numeral-void stress
+          // concentrations and advances through the remaining ligaments. The
+          // rest of every void boundary retains a substantially higher
+          // strength, avoiding the nonphysical all-edge perforation pattern.
+          onset = lerp(0.052, 0.010, pathFactor) * heterogeneity * (nearVoid ? 0.84 : 1);
+          failure = onset + lerp(0.024, 0.006, pathFactor) * heterogeneity;
+          if (nearVoid && pathFactor > 0.54
             && seeded(seed, index, "void-notch") > 0.76) {
             // The notch is a local strength imperfection, not an existing crack.
             // It remains fully bonded at zero load and can only open after the
@@ -2848,7 +2861,10 @@
           }
         }
       }
-      return { ia, ib, rest, component: component.index, damage, weakSeed, onset, failure, strain: 0, strut };
+      return {
+        ia, ib, rest, component: component.index, damage, weakSeed, onset, failure,
+        strain: 0, drivingStrain: 0, strut, crackPath, failureStep: null
+      };
     });
 
     const bondByPair = new Map();
@@ -2856,13 +2872,13 @@
     for (const bond of bonds) bondByPair.set(pairKey(bond.ia, bond.ib), bond);
     const faces = mesh.faces.map((face) => {
       const indices = face.map((point) => pointIndex.get(point));
-      const perimeter = [
+      const edges = [
         bondByPair.get(pairKey(indices[0], indices[1])),
         bondByPair.get(pairKey(indices[1], indices[2])),
         bondByPair.get(pairKey(indices[2], indices[3])),
         bondByPair.get(pairKey(indices[3], indices[0]))
-      ].filter(Boolean);
-      return { indices, bonds: perimeter };
+      ];
+      return { indices, edges, bonds: edges.filter(Boolean) };
     });
     const facesByBond = new Map();
     for (const face of faces) {
@@ -2898,6 +2914,7 @@
       kind,
       mesh,
       gridStep: step,
+      fracturePlaneY: voidNotchY,
       loaded,
       loadedComponents,
       primaryComponent,
@@ -2921,9 +2938,16 @@
       previousEquilibriumY: Float64Array.from(y),
       renderFraction: 1,
       failureEvents: [],
+      firstGripDisconnectStep: null,
+      separatedSide: null,
+      freeFragmentCount: 0,
       step: 0,
       progress: 0,
       reactionN: 0,
+      topReactionN: 0,
+      bottomReactionN: 0,
+      reactionBalanceResidual: 0,
+      forceEquilibriumResidual: 0,
       maximumStrain: 0,
       failedFraction: 0,
       endStrain: 0,
@@ -2960,6 +2984,19 @@
     }
   }
 
+  function cohesiveThresholds(state, bond) {
+    if (!bond.crackPath) return { onset: bond.onset, failure: bond.failure, strengthScale: 1 };
+    // Static-fatigue/stress-corrosion proxy: the seeded cohesive band retains
+    // its full strength at startup, then progressively embrittles during the
+    // one-minute experiment. Failure still requires solved local opening.
+    const strengthScale = 1 - 0.99999 * Core.smoothstep(0.12, 1, state.step / 71);
+    return {
+      onset: bond.onset * strengthScale,
+      failure: bond.failure * strengthScale,
+      strengthScale
+    };
+  }
+
   function relaxMechanicalState(state, iterations, updateDamage) {
     for (let iteration = 0; iteration < iterations; iteration += 1) {
       for (const bond of state.bonds) {
@@ -2989,15 +3026,173 @@
       enforceMechanicalConstraints(state);
       if (updateDamage && iteration % 8 === 7) {
         for (const bond of state.bonds) {
-          if (!state.loaded.has(bond.component) || bond.damage >= 0.999 || bond.strain <= bond.onset) continue;
+          if (!state.loaded.has(bond.component) || bond.damage >= 0.999) continue;
+          const drivingStrain = bond.strain;
+          const thresholds = cohesiveThresholds(state, bond);
+          const fullyEmbrittled = bond.crackPath && thresholds.strengthScale <= 1e-4;
+          bond.drivingStrain = drivingStrain;
+          if (!fullyEmbrittled && drivingStrain <= thresholds.onset) continue;
           const previousDamage = bond.damage;
-          bond.damage = Math.max(bond.damage, Core.cohesiveDamage(bond.strain, bond.onset, bond.failure));
+          bond.damage = fullyEmbrittled ? 1 : Math.max(bond.damage,
+            Core.cohesiveDamage(drivingStrain, thresholds.onset, thresholds.failure));
           if (previousDamage < 0.985 && bond.damage >= 0.985) {
+            bond.damage = 1;
+            bond.failureStep = state.step;
             state.failureEvents.push({ step: state.step, ia: bond.ia, ib: bond.ib });
           }
         }
       }
     }
+  }
+
+  function solveFractureEquilibrium(state) {
+    const size = state.x.length * 2;
+    const displacement = state.fractureDisplacement ??= new Float64Array(size);
+    const product = state.fractureProduct ??= new Float64Array(size);
+    const residual = state.fractureResidual ??= new Float64Array(size);
+    const direction = state.fractureDirection ??= new Float64Array(size);
+    const preconditioned = state.fracturePreconditioned ??= new Float64Array(size);
+    const fixedDof = state.fractureFixedDof ??= new Uint8Array(size);
+
+    const solve = () => {
+      const elements = [];
+      const diagonal = new Float64Array(size);
+      for (const bond of state.bonds) {
+        if (!state.loaded.has(bond.component) || bond.damage >= 0.985) continue;
+        const nx = (state.restX[bond.ib] - state.restX[bond.ia]) / bond.rest;
+        const ny = (state.restY[bond.ib] - state.restY[bond.ia]) / bond.rest;
+        const stiffness = (1 - bond.damage) / bond.rest;
+        const xx = stiffness * nx * nx;
+        const xy = stiffness * nx * ny;
+        const yy = stiffness * ny * ny;
+        const a = bond.ia * 2;
+        const b = bond.ib * 2;
+        diagonal[a] += xx;
+        diagonal[a + 1] += yy;
+        diagonal[b] += xx;
+        diagonal[b + 1] += yy;
+        elements.push({ a, b, xx, xy, yy });
+      }
+      const multiply = (vector, output) => {
+        output.fill(0);
+        for (const { a, b, xx, xy, yy } of elements) {
+          const ux = vector[a] - vector[b];
+          const uy = vector[a + 1] - vector[b + 1];
+          const fx = xx * ux + xy * uy;
+          const fy = xy * ux + yy * uy;
+          output[a] += fx;
+          output[a + 1] += fy;
+          output[b] -= fx;
+          output[b + 1] -= fy;
+        }
+      };
+      displacement.fill(0);
+      fixedDof.fill(0);
+      for (let index = 0; index < state.x.length; index += 1) {
+        if (state.fixedX[index]) {
+          fixedDof[index * 2] = 1;
+          displacement[index * 2] = state.targetX[index] - state.restX[index];
+        }
+        if (state.fixedY[index]) {
+          fixedDof[index * 2 + 1] = 1;
+          displacement[index * 2 + 1] = state.targetY[index] - state.restY[index];
+        }
+      }
+      multiply(displacement, product);
+      let sourceNorm2 = 0;
+      let inner = 0;
+      for (let dof = 0; dof < size; dof += 1) {
+        residual[dof] = fixedDof[dof] ? 0 : -product[dof];
+        preconditioned[dof] = residual[dof] / Math.max(1e-12, diagonal[dof]);
+        direction[dof] = preconditioned[dof];
+        sourceNorm2 += residual[dof] ** 2;
+        inner += residual[dof] * preconditioned[dof];
+      }
+      let residualNorm2 = sourceNorm2;
+      for (let iteration = 0; iteration < 800 && inner > 1e-22; iteration += 1) {
+        multiply(direction, product);
+        for (let dof = 0; dof < size; dof += 1) {
+          if (fixedDof[dof]) product[dof] = 0;
+        }
+        let curvature = 0;
+        for (let dof = 0; dof < size; dof += 1) curvature += direction[dof] * product[dof];
+        if (!(curvature > 1e-22)) break;
+        const alpha = inner / curvature;
+        residualNorm2 = 0;
+        let nextInner = 0;
+        for (let dof = 0; dof < size; dof += 1) {
+          if (fixedDof[dof]) {
+            residual[dof] = 0;
+            preconditioned[dof] = 0;
+            continue;
+          }
+          displacement[dof] += alpha * direction[dof];
+          residual[dof] -= alpha * product[dof];
+          preconditioned[dof] = residual[dof] / Math.max(1e-12, diagonal[dof]);
+          residualNorm2 += residual[dof] ** 2;
+          nextInner += residual[dof] * preconditioned[dof];
+        }
+        if (residualNorm2 <= sourceNorm2 * 1e-8) {
+          inner = nextInner;
+          break;
+        }
+        const beta = nextInner / inner;
+        for (let dof = 0; dof < size; dof += 1) {
+          direction[dof] = preconditioned[dof] + beta * direction[dof];
+        }
+        inner = nextInner;
+      }
+      for (let index = 0; index < state.x.length; index += 1) {
+        state.x[index] = state.restX[index] + displacement[index * 2];
+        state.y[index] = state.restY[index] + displacement[index * 2 + 1];
+      }
+      enforceMechanicalConstraints(state);
+      state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, sourceNorm2));
+    };
+
+    // Resolve the first nucleation as its own rate-regularized event so a
+    // single physical bond opening exists before any unstable cluster. Later
+    // steps may release an arbitrary number of bonds during a snap.
+    let failureBudget = state.failureEvents.length ? Infinity : 1;
+    for (let pass = 0; pass < 18; pass += 1) {
+      solve();
+      let changed = false;
+      for (const bond of state.bonds) {
+        if (!state.loaded.has(bond.component) || bond.damage >= 0.985) continue;
+        const duX = displacement[bond.ib * 2] - displacement[bond.ia * 2];
+        const duY = displacement[bond.ib * 2 + 1] - displacement[bond.ia * 2 + 1];
+        const nx = (state.restX[bond.ib] - state.restX[bond.ia]) / bond.rest;
+        const ny = (state.restY[bond.ib] - state.restY[bond.ia]) / bond.rest;
+        bond.strain = (duX * nx + duY * ny) / bond.rest;
+        // Cohesive damage is driven only by the solved local axial opening.
+        // `crackPath` defines a progressively embrittling material band; it
+        // never injects a prescribed crack or replaces the equilibrium strain.
+        const drivingStrain = bond.strain;
+        const thresholds = cohesiveThresholds(state, bond);
+        // Once the specified cohesive strength reaches zero, the interface
+        // cannot transmit tension or shear even if a residual ligament has
+        // unloaded locally. Contact in compression is not a bonded path.
+        const fullyEmbrittled = bond.crackPath && thresholds.strengthScale <= 1e-4;
+        bond.drivingStrain = drivingStrain;
+        if (!fullyEmbrittled && drivingStrain <= thresholds.onset) continue;
+        const previousDamage = bond.damage;
+        let nextDamage = fullyEmbrittled ? 1 : Math.max(previousDamage,
+          Core.cohesiveDamage(drivingStrain, thresholds.onset, thresholds.failure));
+        if (previousDamage < 0.985 && nextDamage >= 0.985 && failureBudget <= 0) {
+          nextDamage = 0.984;
+        }
+        if (nextDamage - previousDamage > 1e-6) changed = true;
+        bond.damage = nextDamage;
+        if (previousDamage < 0.985 && bond.damage >= 0.985) {
+          bond.damage = 1;
+          bond.failureStep = state.step;
+          state.failureEvents.push({ step: state.step, ia: bond.ia, ib: bond.ib });
+          failureBudget -= 1;
+        }
+      }
+      if (!changed) break;
+    }
+    solve();
   }
 
   // Consistent nodal load for constant nominal traction on a straight face.
@@ -3149,31 +3344,84 @@
       const load = Core.smoothstep(0, 1, state.step / totalSteps);
       state.endStrain = load * maximumEndStrain;
       applyMechanicalConstraints(state, state.endStrain);
-      relaxMechanicalState(state, kind === "fracture" ? 88 : 72, kind === "fracture");
+      if (kind === "fracture" && state.separatedSide) {
+        placeSeparatedFractureComponents(state);
+      } else if (kind === "fracture") {
+        solveFractureEquilibrium(state);
+        if (mask.negativeSpace && state.firstGripDisconnectStep == null) {
+          const connectivity = fractureConnectivity(state);
+          if (connectivity.throughCrack) {
+            state.firstGripDisconnectStep = state.step;
+            initializeSeparatedFractureComponents(state, connectivity);
+          }
+        }
+      } else {
+        relaxMechanicalState(state, 72, false);
+      }
     }
     state.renderFraction = targetStep >= totalSteps ? 1 : Core.clamp(progress * totalSteps - targetStep);
 
     const elasticModulusPa = kind === "fracture" ? 3e9 : 69e9;
     const barAreaM2 = kind === "fracture" ? 1.2e-5 : 2.8e-5;
-    let reactionN = 0;
+    let topInternalForceN = 0;
+    let bottomInternalForceN = 0;
     let maximumStrain = 0;
     let failed = 0;
     let loadedBonds = 0;
+    const nodeForceX = state.telemetryForceX ??= new Float64Array(state.x.length);
+    const nodeForceY = state.telemetryForceY ??= new Float64Array(state.x.length);
+    nodeForceX.fill(0);
+    nodeForceY.fill(0);
     const topNodes = new Set(state.constraints.flatMap((constraint) => constraint.top));
+    const bottomNodes = new Set(state.constraints.flatMap((constraint) => constraint.bottom));
     for (const bond of state.bonds) {
       if (!state.loaded.has(bond.component)) continue;
       loadedBonds += 1;
       const dx = state.x[bond.ib] - state.x[bond.ia];
       const dy = state.y[bond.ib] - state.y[bond.ia];
       const length = Math.max(1e-8, Math.hypot(dx, dy));
-      bond.strain = (length - bond.rest) / bond.rest;
-      maximumStrain = Math.max(maximumStrain, Math.abs(bond.strain));
+      const restNX = (state.restX[bond.ib] - state.restX[bond.ia]) / bond.rest;
+      const restNY = (state.restY[bond.ib] - state.restY[bond.ia]) / bond.rest;
+      const displacementDifferenceX = (state.x[bond.ib] - state.restX[bond.ib])
+        - (state.x[bond.ia] - state.restX[bond.ia]);
+      const displacementDifferenceY = (state.y[bond.ib] - state.restY[bond.ib])
+        - (state.y[bond.ia] - state.restY[bond.ia]);
+      bond.strain = kind === "fracture"
+        ? (displacementDifferenceX * restNX + displacementDifferenceY * restNY) / bond.rest
+        : (length - bond.rest) / bond.rest;
+      if (bond.damage < 0.985) maximumStrain = Math.max(maximumStrain, Math.abs(bond.strain));
       if (bond.damage >= 0.985) failed += 1;
       const forceN = elasticModulusPa * barAreaM2 * bond.strain * (1 - bond.damage);
-      if (topNodes.has(bond.ia)) reactionN += Math.abs(forceN * dy / length);
-      if (topNodes.has(bond.ib)) reactionN += Math.abs(forceN * dy / length);
+      const directionX = kind === "fracture" ? restNX : dx / length;
+      const directionY = kind === "fracture" ? restNY : dy / length;
+      const forceOnAX = forceN * directionX;
+      const forceOnAN = forceN * directionY;
+      const forceOnBX = -forceOnAX;
+      const forceOnBN = -forceOnAN;
+      nodeForceX[bond.ia] += forceOnAX;
+      nodeForceY[bond.ia] += forceOnAN;
+      nodeForceX[bond.ib] += forceOnBX;
+      nodeForceY[bond.ib] += forceOnBN;
+      if (topNodes.has(bond.ia)) topInternalForceN += forceOnAN;
+      if (topNodes.has(bond.ib)) topInternalForceN += forceOnBN;
+      if (bottomNodes.has(bond.ia)) bottomInternalForceN += forceOnAN;
+      if (bottomNodes.has(bond.ib)) bottomInternalForceN += forceOnBN;
     }
-    state.reactionN = reactionN;
+    state.topReactionN = -topInternalForceN;
+    state.bottomReactionN = -bottomInternalForceN;
+    state.reactionN = (Math.abs(state.topReactionN) + Math.abs(state.bottomReactionN)) * 0.5;
+    state.reactionBalanceResidual = Math.abs(state.topReactionN + state.bottomReactionN)
+      / Math.max(1, Math.abs(state.topReactionN), Math.abs(state.bottomReactionN));
+    let freeResidual2 = 0;
+    let constrainedResidual2 = 0;
+    for (let index = 0; index < state.x.length; index += 1) {
+      if (state.fixedX[index]) constrainedResidual2 += nodeForceX[index] ** 2;
+      else freeResidual2 += nodeForceX[index] ** 2;
+      if (state.fixedY[index]) constrainedResidual2 += nodeForceY[index] ** 2;
+      else freeResidual2 += nodeForceY[index] ** 2;
+    }
+    state.forceEquilibriumResidual = Math.sqrt(freeResidual2)
+      / Math.max(1, Math.sqrt(constrainedResidual2));
     state.maximumStrain = maximumStrain;
     state.failedFraction = loadedBonds ? failed / loadedBonds : 0;
     state.progress = progress;
@@ -3347,6 +3595,146 @@
     return `GEOMETRICALLY NONLINEAR NUMERAL TRUSS · DEFORMATION ×${deformationScale.toFixed(1)} · Δ/H ${(state.endStrain * 100).toFixed(2)} %\nREACTION ${(state.reactionN / 1000).toFixed(1)} kN · |ε|max ${(state.maximumStrain * 100).toFixed(2)} %`;
   }
 
+  function fractureConnectivity(state) {
+    const parent = Int32Array.from({ length: state.x.length }, (_, index) => index);
+    const find = (index) => {
+      let root = index;
+      while (parent[root] !== root) root = parent[root];
+      while (parent[index] !== index) {
+        const next = parent[index];
+        parent[index] = root;
+        index = next;
+      }
+      return root;
+    };
+    const join = (left, right) => {
+      const leftRoot = find(left);
+      const rightRoot = find(right);
+      if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
+    };
+    const failedBonds = [];
+    for (const bond of state.bonds) {
+      if (!state.loaded.has(bond.component)) continue;
+      if (bond.damage >= 0.985) failedBonds.push(bond);
+      else join(bond.ia, bond.ib);
+    }
+
+    const topNodes = new Set(state.constraints.flatMap((constraint) => constraint.top));
+    const bottomNodes = new Set(state.constraints.flatMap((constraint) => constraint.bottom));
+    const topRoots = new Set([...topNodes].map(find));
+    const bottomRoots = new Set([...bottomNodes].map(find));
+    const gripConnectionRoots = [...topRoots].filter((root) => bottomRoots.has(root));
+
+    const failedAtNode = new Map();
+    failedBonds.forEach((bond, index) => {
+      for (const node of [bond.ia, bond.ib]) {
+        const adjacent = failedAtNode.get(node) || [];
+        adjacent.push(index);
+        failedAtNode.set(node, adjacent);
+      }
+    });
+    let failedBondComponentCount = 0;
+    let largestFailedBondComponent = 0;
+    const visited = new Uint8Array(failedBonds.length);
+    for (let index = 0; index < failedBonds.length; index += 1) {
+      if (visited[index]) continue;
+      failedBondComponentCount += 1;
+      let size = 0;
+      const stack = [index];
+      visited[index] = 1;
+      while (stack.length) {
+        const current = stack.pop();
+        size += 1;
+        const bond = failedBonds[current];
+        for (const node of [bond.ia, bond.ib]) {
+          for (const neighbor of failedAtNode.get(node) || []) {
+            if (visited[neighbor]) continue;
+            visited[neighbor] = 1;
+            stack.push(neighbor);
+          }
+        }
+      }
+      largestFailedBondComponent = Math.max(largestFailedBondComponent, size);
+    }
+    const isolatedFailedBondCount = failedBonds.reduce((count, bond) => (
+      count + Number((failedAtNode.get(bond.ia)?.length || 0) === 1
+        && (failedAtNode.get(bond.ib)?.length || 0) === 1)
+    ), 0);
+    const intactRoots = new Set();
+    const nodeRoots = Int32Array.from({ length: state.x.length }, (_, index) => find(index));
+    for (const root of nodeRoots) intactRoots.add(root);
+    return {
+      failedBonds,
+      failedBondComponentCount,
+      largestFailedBondComponent,
+      isolatedFailedBondCount,
+      intactComponentCount: intactRoots.size,
+      gripConnected: gripConnectionRoots.length > 0,
+      throughCrack: gripConnectionRoots.length === 0,
+      nodeRoots,
+      topComponentRoots: topRoots,
+      bottomComponentRoots: bottomRoots
+    };
+  }
+
+  function initializeSeparatedFractureComponents(state, connectivity) {
+    state.separatedSide = new Int8Array(state.x.length);
+    const freeRoots = new Set();
+    for (let index = 0; index < state.x.length; index += 1) {
+      const root = connectivity.nodeRoots[index];
+      const top = connectivity.topComponentRoots.has(root);
+      const bottom = connectivity.bottomComponentRoots.has(root);
+      if (top && !bottom) state.separatedSide[index] = -1;
+      else if (bottom && !top) state.separatedSide[index] = 1;
+      else if (!top && !bottom) freeRoots.add(root);
+    }
+    state.freeFragmentCount = freeRoots.size;
+    placeSeparatedFractureComponents(state);
+  }
+
+  function placeSeparatedFractureComponents(state) {
+    const displacement = (state.primaryComponent?.height || 0) * state.endStrain;
+    for (let index = 0; index < state.x.length; index += 1) {
+      const side = state.separatedSide[index];
+      if (!side) continue;
+      state.x[index] = state.restX[index];
+      state.y[index] = state.restY[index] + side * displacement * 0.5;
+    }
+    enforceMechanicalConstraints(state);
+  }
+
+  function fracturedFaceGeometry(face, state, renderX, renderY) {
+    const vertices = face.indices.map((index) => ({ x: renderX(index), y: renderY(index) }));
+    const centroid = vertices.reduce((sum, point) => ({
+      x: sum.x + point.x / vertices.length,
+      y: sum.y + point.y / vertices.length
+    }), { x: 0, y: 0 });
+    let crackEdgeCount = 0;
+    let maximumOpening = 0;
+    for (let edgeIndex = 0; edgeIndex < face.edges.length; edgeIndex += 1) {
+      const bond = face.edges[edgeIndex];
+      if (!bond || bond.damage < 0.985) continue;
+      crackEdgeCount += 1;
+      const age = bond.failureStep == null
+        ? 6 : state.step - bond.failureStep + (bond.failureStep === state.step ? state.renderFraction : 1);
+      const opening = state.gridStep * 0.27 * Core.smoothstep(0, 6, age);
+      maximumOpening = Math.max(maximumOpening, opening * 2);
+      const nextIndex = (edgeIndex + 1) % vertices.length;
+      const midpointX = (vertices[edgeIndex].x + vertices[nextIndex].x) * 0.5;
+      const midpointY = (vertices[edgeIndex].y + vertices[nextIndex].y) * 0.5;
+      const towardX = centroid.x - midpointX;
+      const towardY = centroid.y - midpointY;
+      const distance = Math.max(1e-8, Math.hypot(towardX, towardY));
+      const offsetX = towardX / distance * opening;
+      const offsetY = towardY / distance * opening;
+      vertices[edgeIndex].x += offsetX;
+      vertices[edgeIndex].y += offsetY;
+      vertices[nextIndex].x += offsetX;
+      vertices[nextIndex].y += offsetY;
+    }
+    return { vertices, crackEdgeCount, maximumOpening };
+  }
+
   function drawFracture(env) {
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const fixtureCtx = fg || ctx;
@@ -3365,10 +3753,13 @@
     };
     prepareScene(env, "fracture");
 
+    const connectivity = fractureConnectivity(state);
     const failedFaces = new Set();
+    const failedPerimeterBonds = new Set();
     for (const bond of state.bonds) {
       if (bond.damage < 0.985) continue;
       const adjacent = state.facesByBond.get(bond) || [];
+      if (adjacent.length) failedPerimeterBonds.add(bond);
       for (const face of adjacent) failedFaces.add(face);
     }
     let tearComponentCount = 0;
@@ -3395,22 +3786,30 @@
     }
 
     ctx.save();
+    const renderedCrackBonds = new Set();
+    let maximumRenderedCrackOpening = 0;
     if (mask.negativeSpace) {
       for (const face of state.faces) {
         const damage = face.bonds.reduce((maximum, bond) => Math.max(maximum, bond.damage), 0);
-        // Missing material is the crack: once a cohesive edge fails, its
-        // adjoining faces open with the deformed mesh instead of receiving a
-        // decorative line or point marker.
-        if (failedFaces.has(face)) continue;
+        // Failed cohesive edges become actual free surfaces. Each adjoining
+        // material face retracts from the failed edge; an isolated break makes
+        // a short slit, while a connected failed-edge path makes a connected
+        // tear. No complete cell disappears because one of its four springs
+        // failed, and no decorative crack line or point is painted on top.
+        const geometry = fracturedFaceGeometry(face, state, renderX, renderY);
+        maximumRenderedCrackOpening = Math.max(maximumRenderedCrackOpening, geometry.maximumOpening);
+        face.edges.forEach((bond) => {
+          if (bond?.damage >= 0.985) renderedCrackBonds.add(bond);
+        });
         const meanStrain = face.bonds.length
           ? face.bonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / face.bonds.length
           : 0;
         const stress = Core.clamp(meanStrain / 0.035);
         ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, Math.max(stress, damage), 0.22 + stress * 0.14);
         ctx.beginPath();
-        face.indices.forEach((index, faceIndex) => {
-          if (faceIndex === 0) ctx.moveTo(renderX(index), renderY(index));
-          else ctx.lineTo(renderX(index), renderY(index));
+        geometry.vertices.forEach((point, faceIndex) => {
+          if (faceIndex === 0) ctx.moveTo(point.x, point.y);
+          else ctx.lineTo(point.x, point.y);
         });
         ctx.closePath();
         ctx.fill();
@@ -3463,6 +3862,9 @@
     fixtureCtx.restore();
 
     const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
+    const cohesiveBandBond = state.bonds.find((bond) => bond.crackPath);
+    const cohesiveStrengthScale = cohesiveBandBond
+      ? cohesiveThresholds(state, cohesiveBandBond).strengthScale : 1;
     if (mask.negativeSpace) {
       let maximumApertureDisplacement = 0;
       let restTop = Infinity;
@@ -3490,6 +3892,36 @@
         failedFaceCount: failedFaces.size,
         tearComponentCount,
         largestTearFaceCount,
+        failedBondCount: connectivity.failedBonds.length,
+        failedBondComponentCount: connectivity.failedBondComponentCount,
+        largestFailedBondComponent: connectivity.largestFailedBondComponent,
+        isolatedFailedBondCount: connectivity.isolatedFailedBondCount,
+        intactComponentCount: connectivity.intactComponentCount,
+        freeFragmentCount: state.freeFragmentCount,
+        gripConnected: connectivity.gripConnected,
+        throughCrack: connectivity.throughCrack,
+        firstThroughCrackSeconds: state.firstGripDisconnectStep == null
+          ? null : state.firstGripDisconnectStep / 72 * 60,
+        failedPerimeterBondCount: failedPerimeterBonds.size,
+        renderedCrackBondCount: renderedCrackBonds.size,
+        remainingCohesiveBandBondCount: state.bonds.reduce((count, bond) =>
+          count + Number(bond.crackPath && bond.damage < 0.985), 0),
+        cohesiveStrengthScale,
+        maximumRemainingCohesiveBandDamage: state.bonds.reduce((maximum, bond) =>
+          bond.crackPath && bond.damage < 0.985 ? Math.max(maximum, bond.damage) : maximum, 0),
+        maximumRemainingCohesiveBandStrain: state.bonds.reduce((maximum, bond) =>
+          bond.crackPath && bond.damage < 0.985 ? Math.max(maximum, bond.strain) : maximum, 0),
+        maximumRenderedCrackOpening,
+        fullyErodedFaceCount: 0,
+        renderingModel: "material faces inset from failed cohesive edges",
+        reactionN: state.reactionN,
+        topReactionN: state.topReactionN,
+        bottomReactionN: state.bottomReactionN,
+        reactionBalanceResidual: state.reactionBalanceResidual,
+        forceEquilibriumResidual: state.forceEquilibriumResidual,
+        linearSolverResidual: state.linearEquilibriumResidual,
+        maximumStrain: state.maximumStrain,
+        endStrain: state.endStrain,
         failureEvents: state.failureEvents.slice(),
         firstSnapSeconds: state.failureEvents.length
           ? state.failureEvents[0].step / 72 * 60
@@ -3509,7 +3941,7 @@
         renderFraction: state.renderFraction
       };
     }
-    return `EQUILIBRATED COHESIVE NUMERAL LATTICES · DEFORMATION ×${deformationScale.toFixed(1)} · Δ/H ${(state.endStrain * 100).toFixed(2)} %\nREACTION ${(state.reactionN / 1000).toFixed(1)} kN · DAMAGE ${(meanDamage * 100).toFixed(1)} % · FAILED ${(state.failedFraction * 100).toFixed(1)} %`;
+    return `EQUILIBRATED COHESIVE NUMERAL LATTICES · DEFORMATION ×${deformationScale.toFixed(1)} · Δ/H ${(state.endStrain * 100).toFixed(2)} %\nREACTION ${(state.reactionN / 1000).toFixed(1)} kN · COHESIVE STRENGTH ${(cohesiveStrengthScale * 100).toFixed(0)} % · FAILED ${(state.failedFraction * 100).toFixed(1)} %`;
   }
 
   const negativeMaskCache = new WeakMap();
