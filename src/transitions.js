@@ -22,10 +22,23 @@
     return { columns, rows, active, cellWidth, cellHeight, originX, originY };
   }
 
-  function latticeDomain(env, mesh) {
+  function latticeDomain(mesh) {
     const { state, renderX, renderY, step, negative } = mesh;
-    const origin = negative ? 0 : Math.floor(step / 2) - step / 2;
-    const grid = sampledGrid(mesh.mask, env.w, env.h, step, step, origin, origin);
+    // Use actual occupied lattice sites. A solver can dilate a specimen or
+    // cut stencil apertures before meshing, independently of the text mask.
+    const points = state.mesh.points;
+    const left = Math.min(...points.map(p => p.gx)), right = Math.max(...points.map(p => p.gx));
+    const top = Math.min(...points.map(p => p.gy)), bottom = Math.max(...points.map(p => p.gy));
+    const columns = points.length ? right - left + 1 : 0;
+    const rows = points.length ? bottom - top + 1 : 0;
+    const first = points[0];
+    const originX = first ? first.x - (first.gx - left + 0.5) * step : 0;
+    const originY = first ? first.y - (first.gy - top + 0.5) * step : 0;
+    const active = new Uint8Array(columns * rows);
+    // For the rectangular perforated plate, the empty sites inside its
+    // perimeter are the numeral apertures, including their material islands.
+    if (negative) active.fill(1);
+    const grid = { columns, rows, active, cellWidth: step, cellHeight: step, originX, originY };
     const joints = new Map();
     const failedNeighbors = new Map();
     for (const { ia, ib, damage } of state.bonds) {
@@ -34,7 +47,9 @@
       failedNeighbors.get(ia).add(ib);
     }
     const nodes = state.mesh.points.map((point, i) => {
-      joints.set(point.gy * grid.columns + point.gx, i);
+      const cell = (point.gy - top) * columns + point.gx - left;
+      joints.set(cell, i);
+      active[cell] = negative ? 0 : 1;
       const x = state.restX[i];
       const y = state.restY[i];
       return { x, y, dx: renderX(i) - x, dy: renderY(i) - y };
@@ -42,8 +57,8 @@
     // Pull the sampled skin onto the perimeter joints. In a perforated plate
     // those joints belong to the material *outside* each numeral-shaped void.
     grid.vertex = (gx, gy, adjacent) => {
-      const x = origin + gx * step;
-      const y = origin + gy * step;
+      const x = originX + gx * step;
+      const y = originY + gy * step;
       const indices = adjacent.filter(cell => joints.has(cell)).map(cell => joints.get(cell));
       const broken = indices.some(i => indices.some(j => failedNeighbors.get(i)?.has(j)));
       const touching = indices.map(i => nodes[i]);
@@ -124,7 +139,7 @@
     const { mask, w, h, geometry } = env;
     let grid, lattice;
     if (geometry.mesh) {
-      lattice = latticeDomain(env, geometry.mesh);
+      lattice = latticeDomain(geometry.mesh);
       grid = lattice.grid;
     } else if (geometry.grid) {
       const { columns, rows } = geometry.grid;

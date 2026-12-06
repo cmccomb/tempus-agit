@@ -2278,7 +2278,7 @@
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
     const renderY = (index) => state.restY[index] + (state.y[index] - state.restY[index]) * deformationScale;
     if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, mask: mask.voidMask || mask, negative: Boolean(mask.negativeSpace)
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
     };
     prepareScene(env, "structural");
 
@@ -2364,7 +2364,7 @@
       lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - state.restY[index]
     ) * deformationScale;
     if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, mask: mask.voidMask || mask, negative: Boolean(mask.negativeSpace)
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
     };
     prepareScene(env, "fracture");
 
