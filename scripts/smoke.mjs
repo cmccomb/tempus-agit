@@ -144,6 +144,41 @@ try {
   const rotationControl = await page.locator("#rotation-minutes").getAttribute("min");
   if (rotationControl !== "1") throw new Error("Rotation minutes must remain positive");
 
+  for (const viewport of [{ width: 960, height: 360 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(
+      `http://127.0.0.1:${port}/?mode=structural&p=0.55&view=technical&ui=0&start=${shapeClock}`,
+      { waitUntil: "networkidle" }
+    );
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const layout = await page.evaluate(() => {
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const stage = rect("#stage");
+      const identity = rect(".identity");
+      const telemetry = rect("#telemetry");
+      const technical = rect("#technical-readout");
+      return {
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        stage,
+        identity,
+        telemetry,
+        technical,
+        technicalVisible: getComputedStyle(document.querySelector("#technical-readout")).display !== "none"
+      };
+    });
+    const insideViewport = rect => rect.top >= -0.5 && rect.left >= -0.5
+      && rect.right <= layout.viewportWidth + 0.5 && rect.bottom <= layout.viewportHeight + 0.5;
+    if (Math.abs(layout.stage.height - layout.viewportHeight) > 0.5
+      || Math.abs(layout.stage.width - layout.viewportWidth) > 0.5
+      || !insideViewport(layout.telemetry)
+      || !insideViewport(layout.identity)
+      || (layout.technicalVisible && !insideViewport(layout.technical))) {
+      throw new Error(`Responsive chrome escaped ${viewport.width}x${viewport.height}: ${JSON.stringify(layout)}`);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
   await page.evaluate(() => {
     localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
