@@ -27,14 +27,14 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
 }
 
 const examples = [
-  findChange("fracture", "thermal", 1, Core.MODES, (_, before) => before.endsWith("8")),
-  findChange("wave", "granular", 1, Core.MODES, after => after.endsWith("8")),
+  findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
+  findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
 ];
 
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
-const target = path.join(output, "tempus-agit-minute-transitions-v070.mp4");
+const target = path.join(output, "tempus-agit-mode-transitions.mp4");
 const movie = [];
 try {
   for (const { boundary, from, to, rotationMinutes, enabledModes } of examples) {
@@ -57,18 +57,18 @@ try {
     url.search = new URLSearchParams({
       format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
     });
-    // Configure the actual settings controls and reload on the recorded
-    // clock. The two-minute rollover uses the same persisted policy as users.
-    if (rotationMinutes !== 1 || enabledModes !== Core.MODES) {
-      await page.goto(pathToFileURL(path.join(repo, "index.html")).href + "?mode=thermal&p=0");
-      await page.evaluate(() => window.__tempusOpenSettings());
-      await page.locator("#rotation-minutes").fill(String(rotationMinutes));
-      await page.locator("#rotation-minutes").blur();
-      for (const option of await page.locator('input[name="enabled-mode"]').all()) {
-        await option.setChecked(enabledModes.includes(await option.getAttribute("value")));
-      }
+    // Apply the same persisted settings and selection policy as normal playback.
+    await page.goto(pathToFileURL(path.join(repo, "index.html")).href + "?mode=thermal&p=0");
+    await page.evaluate(() => window.__tempusOpenSettings());
+    await page.selectOption("#color-scheme", "nocturne");
+    await page.locator("#rotation-minutes").fill(String(rotationMinutes));
+    await page.locator("#rotation-minutes").blur();
+    for (const option of await page.locator('input[name="enabled-mode"]').all()) {
+      await option.setChecked(enabledModes.includes(await option.getAttribute("value")));
     }
     await page.goto(url.href);
+    await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
+      && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
     // playback and mode selection run freely for the entire recorded segment.

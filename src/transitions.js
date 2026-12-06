@@ -171,7 +171,7 @@
       }));
     }
     const loops = boundaries.map(points => describe(points, mask.slotAt)).filter(loop => loop.slot != null);
-    return { loops, lattice };
+    return { loops, lattice, edgeWidth: geometry.edgeWidth || Math.max(1, Math.min(1.7, h / 710)) };
   }
 
   function rgb(hex) {
@@ -363,9 +363,9 @@
     const tones = [...sourceColors.values()];
     const latticeTone = tones.length
       ? [0, 1, 2].map(i => tones.reduce((sum, tone) => sum + tone[i], 0) / tones.length)
-      : rgb(colors.cyanDim);
+      : blendColor(rgb(colors.ink), rgb(colors.cyanDim), 0.32);
     recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
-    ctx.lineWidth = Math.max(1, Math.min(1.7, h / 710));
+    ctx.lineWidth = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
     ctx.lineJoin = "round";
     ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
     for (const [slot, curves] of state.byDigit) {
