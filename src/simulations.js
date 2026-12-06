@@ -2251,16 +2251,16 @@
           outletExtension: channelForEndpoint(pair.bottomCell, returnRow, index, false)
         };
       });
-      const branchLeft = Math.min(
-        ...pipes.map((pipe) => pipe.inletCell % columns - 2),
-        ...pipes.map((pipe) => pipe.outletCell % columns - 2)
-      );
-      const branchRight = Math.max(
-        ...pipes.map((pipe) => pipe.inletCell % columns + 2),
-        ...pipes.map((pipe) => pipe.outletCell % columns + 2)
-      );
-      markRectangle(branchLeft, branchRight, supplyRow - 2, supplyRow + 2);
-      markRectangle(branchLeft, branchRight, returnRow - 2, returnRow + 2);
+      const headerBounds = extension => ({
+        left: Math.min(trunkCenter - trunkHalfWidth, ...pipes.map(pipe => pipe[extension].left)),
+        right: Math.max(trunkCenter + trunkHalfWidth, ...pipes.map(pipe => pipe[extension].right))
+      });
+      // Each header turns at its own outer branch walls. A shared width
+      // would carry a blind stub wherever the opposite header reaches farther.
+      const supplyHeader = headerBounds("inletExtension");
+      const returnHeader = headerBounds("outletExtension");
+      markRectangle(supplyHeader.left, supplyHeader.right, supplyRow - 2, supplyRow + 2);
+      markRectangle(returnHeader.left, returnHeader.right, returnRow - 2, returnRow + 2);
       markRectangle(trunkCenter - trunkHalfWidth, trunkCenter + trunkHalfWidth, 0, supplyRow + 2);
       markRectangle(trunkCenter - trunkHalfWidth, trunkCenter + trunkHalfWidth, returnRow - 2, rows - 1);
       for (let x = trunkCenter - trunkHalfWidth; x <= trunkCenter + trunkHalfWidth; x += 1) {
@@ -2268,6 +2268,15 @@
         outlet[(rows - 1) * columns + x] = 1;
       }
       const wall = roundedManifold(grid.active, columns, rows, w / columns, h / rows, [supplyRow, returnRow]);
+      const headerProtrusionCells = [[supplyRow, supplyHeader], [returnRow, returnHeader]].map(([row, bounds]) => {
+        let count = 0;
+        for (let y = row - 2; y <= row + 2; y++) {
+          for (let x = 0; x < columns; x++) {
+            if ((x < bounds.left || x > bounds.right) && grid.active[y * columns + x]) count++;
+          }
+        }
+        return count;
+      });
       const fluidComponents = connectedGridComponents(grid.active, columns, rows);
       const edgeConnectedPipeCount = fluidComponents.filter((cells) => {
         let touchesTop = false;
@@ -2301,8 +2310,9 @@
           returnRow,
           trunkLeft: trunkCenter - trunkHalfWidth,
           trunkRight: trunkCenter + trunkHalfWidth,
-          branchLeft,
-          branchRight,
+          supplyHeader,
+          returnHeader,
+          headerProtrusionCells,
           wall
         },
         networkComponentCount: fluidComponents.length,
@@ -2618,6 +2628,8 @@
       lowerPortResidual: branchOutletMassFluxSum - returnSection.massFlux,
       overallPortResidual: supplySection.massFlux - returnSection.massFlux,
       globalMassConservationVerified: false,
+      manifoldHeaderExtents: [state.manifold.supplyHeader, state.manifold.returnHeader],
+      manifoldHeaderProtrusionCells: state.manifold.headerProtrusionCells,
       manifoldCornerCount: wall.arcs.length,
       manifoldRoundedCellCount: wall.changedCells,
       boundaryScheme: "halfway-bounce-back",
