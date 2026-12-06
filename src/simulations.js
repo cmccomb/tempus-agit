@@ -2790,6 +2790,81 @@
 
   let granularSolverCache = null;
   const simulationTelemetry = Object.create(null);
+  const maskContourCache = new WeakMap();
+
+  function smoothMaskContour(mask, w, h, spacing = 2.25) {
+    let cache = maskContourCache.get(mask);
+    if (!cache) {
+      cache = new Map();
+      maskContourCache.set(mask, cache);
+    }
+    const key = `${w}:${h}:${spacing}`;
+    if (cache.has(key)) return cache.get(key);
+    const columns = Math.ceil(w / spacing) + 1;
+    const rows = Math.ceil(h / spacing) + 1;
+    const samples = new Uint8Array(columns * rows);
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        samples[y * columns + x] = mask.contains(
+          Math.min(w - 0.5, x * spacing),
+          Math.min(h - 0.5, y * spacing)
+        ) ? 1 : 0;
+      }
+    }
+    const segments = [];
+    const add = (a, b) => segments.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+    for (let y = 0; y < rows - 1; y += 1) {
+      for (let x = 0; x < columns - 1; x += 1) {
+        const x0 = x * spacing;
+        const x1 = Math.min(w, (x + 1) * spacing);
+        const y0 = y * spacing;
+        const y1 = Math.min(h, (y + 1) * spacing);
+        const topLeft = samples[y * columns + x];
+        const topRight = samples[y * columns + x + 1];
+        const bottomRight = samples[(y + 1) * columns + x + 1];
+        const bottomLeft = samples[(y + 1) * columns + x];
+        const state = topLeft | (topRight << 1) | (bottomRight << 2) | (bottomLeft << 3);
+        if (state === 0 || state === 15) continue;
+        const top = { x: (x0 + x1) * 0.5, y: y0 };
+        const right = { x: x1, y: (y0 + y1) * 0.5 };
+        const bottom = { x: (x0 + x1) * 0.5, y: y1 };
+        const left = { x: x0, y: (y0 + y1) * 0.5 };
+        if (state === 1 || state === 14) add(left, top);
+        else if (state === 2 || state === 13) add(top, right);
+        else if (state === 3 || state === 12) add(left, right);
+        else if (state === 4 || state === 11) add(right, bottom);
+        else if (state === 6 || state === 9) add(top, bottom);
+        else if (state === 7 || state === 8) add(left, bottom);
+        else if (state === 5) {
+          add(left, top);
+          add(right, bottom);
+        } else if (state === 10) {
+          add(top, right);
+          add(bottom, left);
+        }
+      }
+    }
+    cache.set(key, segments);
+    return segments;
+  }
+
+  function drawSmoothMaskContour(ctx, segments, strokeStyle, skipSegment = () => false) {
+    ctx.save();
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = 0.9;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (const segment of segments) {
+      const midpointX = (segment.x1 + segment.x2) * 0.5;
+      const midpointY = (segment.y1 + segment.y2) * 0.5;
+      if (skipSegment(midpointX, midpointY)) continue;
+      ctx.moveTo(segment.x1, segment.y1);
+      ctx.lineTo(segment.x2, segment.y2);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   function circleInsideMask(mask, x, y, radius) {
     if (!mask.contains(x, y)) return false;
@@ -3124,30 +3199,10 @@
     prepareScene(env, "granular");
 
     ctx.save();
-    const wallColumns = 192;
-    const wallRows = Math.max(96, Math.round(wallColumns * h / w));
-    const wallGrid = buildMaskGrid(mask, w, h, wallColumns, wallRows);
-    const wallCellWidth = w / wallColumns;
-    const wallCellHeight = h / wallRows;
     const everyOutlet = Array.from(state.outlets.values()).flat();
-    ctx.strokeStyle = rgba(COLORS.sandDark, 0.34);
-    ctx.lineWidth = wallLineWidth;
-    const drawWallSegment = (x1, y1, x2, y2) => {
-      const midpointX = (x1 + x2) * 0.5;
-      const midpointY = (y1 + y2) * 0.5;
-      if (everyOutlet.some((outlet) => outletIsOpen(outlet, midpointX, midpointY, 0))) return;
-      line(ctx, x1, y1, x2, y2);
-    };
-    for (let y = 1; y < wallRows - 1; y += 1) {
-      for (let x = 1; x < wallColumns - 1; x += 1) {
-        const cell = y * wallColumns + x;
-        if (!wallGrid.active[cell]) continue;
-        if (!wallGrid.active[cell - wallColumns]) drawWallSegment(x * wallCellWidth, y * wallCellHeight, (x + 1) * wallCellWidth, y * wallCellHeight);
-        if (!wallGrid.active[cell + wallColumns]) drawWallSegment(x * wallCellWidth, (y + 1) * wallCellHeight, (x + 1) * wallCellWidth, (y + 1) * wallCellHeight);
-        if (!wallGrid.active[cell - 1]) drawWallSegment(x * wallCellWidth, y * wallCellHeight, x * wallCellWidth, (y + 1) * wallCellHeight);
-        if (!wallGrid.active[cell + 1]) drawWallSegment((x + 1) * wallCellWidth, y * wallCellHeight, (x + 1) * wallCellWidth, (y + 1) * wallCellHeight);
-      }
-    }
+    const contourSegments = smoothMaskContour(mask, w, h);
+    const skipsOutlet = (x, y) => Boolean(matchingOutlet(everyOutlet, x, y, 0));
+    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.sandDark, 0.4), skipsOutlet);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.32);
     ctx.lineWidth = 0.9;
     for (const outlets of state.outlets.values()) {
@@ -3171,6 +3226,7 @@
       ctx.arc(contact.x, contact.y, 0.8 + contact.intensity * 1.25, 0, TAU);
       ctx.fill();
     }
+    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, 0.2), skipsOutlet);
     ctx.restore();
 
     const discharge = state.particles.length ? state.escapedCount / state.particles.length : 0;
@@ -3224,6 +3280,10 @@
       dischargedPercent: discharge * 100,
       remainingCount: state.particles.length - state.escapedCount,
       outletCount: everyOutlet.length,
+      contourSegmentCount: contourSegments.length,
+      wallGeometry: "smooth-mask-contour",
+      outlineRenderOrder: "after-particles",
+      persistentOutlineAlpha: 0.2,
       remainingByComponent,
       remainingDiagnostics
     };
@@ -3370,6 +3430,7 @@
     const state = granularFlowState(mask, seed, w, h, progress);
     if (env.geometry) env.geometry.wall = state.mask;
     ctx.save();
+    const contourSegments = smoothMaskContour(mask, w, h);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.34);
     line(ctx, 18, state.groundY + 2, w - 18, state.groundY + 2);
     for (const particle of state.particles) {
@@ -3383,11 +3444,16 @@
       ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
       ctx.fill();
     }
+    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, 0.4));
     ctx.restore();
     simulationTelemetry.granularflow = {
       particleCount: state.particles.length,
       activeCount: state.activeCount,
-      depositedCount: state.depositedCount
+      depositedCount: state.depositedCount,
+      contourSegmentCount: contourSegments.length,
+      wallGeometry: "smooth-mask-contour",
+      outlineRenderOrder: "after-particles",
+      persistentOutlineAlpha: 0.4
     };
     return `EXTERNAL 2D HARD-DISK DEM · NUMERAL COLLISION OBSTACLES\n${state.activeCount}/${state.particles.length} RELEASED · e 0.18 · μ 0.44 · DEPOSITED ${state.depositedCount}`;
   }

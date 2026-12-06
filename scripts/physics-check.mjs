@@ -148,14 +148,23 @@ try {
 
   for (const clock of ["12:34", "20:58", "01:11", "08:08", "23:59"]) {
     const granular = await visit("granular", 1, clock);
-    if (granular?.remainingCount !== 0 || granular.outletCount !== 4) {
+    if (granular?.remainingCount !== 0
+      || granular.outletCount !== 4
+      || granular.wallGeometry !== "smooth-mask-contour"
+      || granular.outlineRenderOrder !== "after-particles"
+      || granular.persistentOutlineAlpha < 0.18
+      || granular.contourSegmentCount < 500) {
       throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
     }
     console.log(`granular-${clock}`, JSON.stringify(granular));
   }
 
   const granularFlow = await visit("granularflow", 0.6);
-  if (granularFlow?.particleCount !== 1080) {
+  if (granularFlow?.particleCount !== 1080
+    || granularFlow.wallGeometry !== "smooth-mask-contour"
+    || granularFlow.outlineRenderOrder !== "after-particles"
+    || granularFlow.persistentOutlineAlpha < 0.35
+    || granularFlow.contourSegmentCount < 500) {
     throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
   }
   console.log("granularflow", JSON.stringify(granularFlow));
