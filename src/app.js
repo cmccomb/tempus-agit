@@ -532,7 +532,7 @@
     }
     const soft = mode.startsWith("soft") ? Simulations.getTelemetry(mode) : null;
     if (soft && (mode === "softvoidcompression" || mode === "softstructural")) {
-      label = "COMPRESSION";
+      label = soft.boundaryControl ? "FACE LOAD" : "COMPRESSION";
       measuredPercent = soft.load * 100;
     }
     if (soft && mode.endsWith("fracture")) {

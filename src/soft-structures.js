@@ -7,6 +7,7 @@
   const poisson = 0.44;
   const fractureSteps = 48;
   const compressionStrain = 0.042;
+  const plateTraction = 0.012;
   const tensionStrain = 0.055;
   const shearMotionScale = 22;
   const scenes = new WeakMap();
@@ -233,7 +234,7 @@
     let norm = 0;
     for (let i = 0; i < u.length; i++) {
       inverse[i] = dofs[i] ? 0 : 1 / inverse[i];
-      residual[i] = dofs[i] ? 0 : -product[i];
+      residual[i] = dofs[i] ? 0 : state.force[i] * load - product[i];
       direction[i] = residual[i] * inverse[i];
       norm += direction[i] * residual[i];
     }
@@ -261,6 +262,30 @@
     state.residualNorm = Math.sqrt(norm);
   }
 
+  function faceNodes(nodes, ids) {
+    const sorted = [...ids].sort((a, b) => nodes[a].x - nodes[b].x);
+    return sorted.map((id, i) => {
+      const left = sorted[Math.max(0, i - 1)];
+      const right = sorted[Math.min(sorted.length - 1, i + 1)];
+      return { id, width: (nodes[right].x - nodes[left].x) * 0.5 };
+    });
+  }
+
+  function applyFaceTraction(nodes, top, bottom, dofs, force) {
+    const topFace = faceNodes(nodes, top), bottomFace = faceNodes(nodes, bottom);
+    const topLength = topFace.reduce((sum, node) => sum + node.width, 0);
+    const bottomLength = bottomFace.reduce((sum, node) => sum + node.width, 0);
+    // E is normalized to the grid's reference axial stiffness per pitch.
+    // The dimensionless line load is therefore the lattice's 0.012 as well.
+    const resultant = plateTraction * Math.min(topLength, bottomLength);
+    if (!resultant) return null;
+    for (const { id, width } of topFace) force[2 * id + 1] = resultant * width / topLength;
+    for (const { id, width } of bottomFace) force[2 * id + 1] = -resultant * width / bottomLength;
+    const left = bottomFace[0].id, right = bottomFace.at(-1).id;
+    dofs[2 * left] = dofs[2 * left + 1] = dofs[2 * right + 1] = 1;
+    return { pins: [left, right], topFace, bottomFace, topLength, bottomLength, resultant };
+  }
+
   function create(mask, spacing, fracture = false, seed = 0) {
     const { bounds, negativeSpace } = mask;
     const random = Core.random01(Core.hashString(`${seed}:0:void-notch-height`));
@@ -274,8 +299,9 @@
     const split = fracture ? splitInterface(mesh, topo, spacing, seed, loaded) : { links: [], seamEdges: [], copies: new Map() };
     const elements = triangles.map(ids => element(nodes, ids));
     const size = nodes.length * 2;
-    const dofs = new Uint8Array(size), prescribed = new Float64Array(size);
+    const dofs = new Uint8Array(size), prescribed = new Float64Array(size), force = new Float64Array(size);
     const fixtures = [];
+    let faceLoad = null;
     for (const region of topo.regions) {
       const height = region.bottom - region.top;
       const { ids } = region;
@@ -286,14 +312,17 @@
       const band = spacing * (negativeSpace ? 0.16 : 0.8);
       const top = ids.filter(i => nodes[i].y <= region.top + band);
       const bottom = ids.filter(i => nodes[i].y >= region.bottom - band);
-      for (const i of top) {
-        dofs[2 * i] = Number(fracture);
-        dofs[2 * i + 1] = 1;
-        prescribed[2 * i + 1] = height * (fracture ? -tensionStrain / 2 : compressionStrain);
-      }
-      for (const i of bottom) {
-        dofs[2 * i] = dofs[2 * i + 1] = 1;
-        prescribed[2 * i + 1] = fracture ? height * tensionStrain / 2 : 0;
+      if (negativeSpace && !fracture) faceLoad = applyFaceTraction(nodes, top, bottom, dofs, force);
+      if (!faceLoad) {
+        for (const i of top) {
+          dofs[2 * i] = Number(fracture);
+          dofs[2 * i + 1] = 1;
+          prescribed[2 * i + 1] = height * (fracture ? -tensionStrain / 2 : compressionStrain);
+        }
+        for (const i of bottom) {
+          dofs[2 * i] = dofs[2 * i + 1] = 1;
+          prescribed[2 * i + 1] = fracture ? height * tensionStrain / 2 : 0;
+        }
       }
       fixtures.push({ top, bottom, region });
     }
@@ -303,7 +332,7 @@
       return down && fracture ? [split.copies.get(from)?.lower ?? from, split.copies.get(to)?.lower ?? to] : [from, to];
     });
     const state = { ...mesh, ...split, fixtures, spacing, boundary, elements, fracture,
-      regions: topo.regions, dofs, prescribed, stiffness: matrix(elements, size),
+      regions: topo.regions, dofs, prescribed, force, faceLoad, stiffness: matrix(elements, size),
       u: new Float64Array(size), residual: new Float64Array(size), direction: new Float64Array(size),
       inverse: new Float64Array(size), product: new Float64Array(size),
       levels: [], residualNorm: 0, failures: [], previousLoad: 0 };
@@ -490,9 +519,9 @@
         const left = Math.min(...nodes.map(id => x[id])) - 9, right = Math.max(...nodes.map(id => x[id])) + 9;
         const height = upper ? Math.min(...nodes.map(id => y[id])) : Math.max(...nodes.map(id => y[id]));
         const rail = height + (upper ? -3.8 : 3.8);
-        fixturePlate(ctx, left, right, rail, colors);
+        if (!state.faceLoad) fixturePlate(ctx, left, right, rail, colors);
         ctx.beginPath();
-        if (upper || state.fracture) {
+        if (upper || state.fracture || state.faceLoad) {
           const length = 13 + 18 * load, count = Math.max(1, Math.round((right - left) / 46));
           const sign = (upper ? 1 : -1) * (state.fracture ? -1 : 1);
           const outside = upper ? -1 : 1;
@@ -501,9 +530,11 @@
           const tip = Math.max(near, near + outside * length);
           for (let k = 0; k < count; k++) {
             const px = left + (k + 0.5) * (right - left) / count;
-            const arrow = sign > 0 ? tip : tail;
-            ctx.moveTo(px, tail);
-            ctx.lineTo(px, tip);
+            const nearest = state.faceLoad ? nodes.reduce((a, b) => Math.abs(px - x[a]) < Math.abs(px - x[b]) ? a : b) : null;
+            const offset = nearest === null ? 0 : y[nearest] - height;
+            const arrow = (sign > 0 ? tip : tail) + offset;
+            ctx.moveTo(px, tail + offset);
+            ctx.lineTo(px, tip + offset);
             ctx.moveTo(px - 4, arrow - 5 * sign);
             ctx.lineTo(px, arrow);
             ctx.lineTo(px + 4, arrow - 5 * sign);
@@ -525,6 +556,24 @@
         ctx.stroke();
       }
     }
+    ctx.restore();
+  }
+
+  function drawStabilizers(ctx, state, pose, colors) {
+    if (!state.faceLoad) return;
+    ctx.save();
+    ctx.strokeStyle = colors.cyan;
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (const id of state.faceLoad.pins) {
+      const x = pose.x[id], y = pose.y[id] + 1;
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 6, y + 8);
+      ctx.lineTo(x + 6, y + 8);
+      ctx.closePath();
+    }
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -568,12 +617,20 @@
     const scale = state.fracture ? 2 : 2.4;
     for (const { top, bottom } of state.fixtures) {
       for (const i of [...top, ...bottom]) {
+        if (!state.dofs[2 * i + 1]) continue;
         const expected = state.nodes[i].y + state.prescribed[2 * i + 1] * response.load * scale;
         supportError = Math.max(supportError, Math.abs(pose.y[i] - expected));
       }
     }
     return { levels, materialArea: area, axialStrain: axial / area, transverseStrain: transverse / area,
       minAreaRatio, outerBulge, apertureMotion, supportError };
+  }
+
+  function referenceGridStep({ w, h, mask }) {
+    const viewportStep = Math.max(12, Math.round(Math.min(w, h) / 56));
+    const fontSize = (mask.voidMask ?? mask).fontSize;
+    const fontStep = fontSize ? Math.max(3, Math.round(fontSize / 23)) : viewportStep;
+    return Math.min(viewportStep, fontStep);
   }
 
   function drawStatic(env, colors, fracture) {
@@ -620,15 +677,29 @@
     }
     paintSurface(ctx, state, pose, levels, opened, colors);
     drawFixtures(fg || ctx, state, pose, response.load, colors);
-    const delta = response.load * (fracture ? tensionStrain : compressionStrain);
+    drawStabilizers(fg || ctx, state, pose, colors);
+    const face = state.faceLoad;
+    let delta = response.load * (fracture ? tensionStrain : compressionStrain);
+    let forces = {};
+    if (face) {
+      const gridStep = referenceGridStep(env);
+      const forceScale = 69e9 * 2.8e-5 / gridStep;
+      const topResultantN = face.resultant * response.load * forceScale;
+      const average = (side, length) => side.reduce((sum, { id, width }) => sum + width * state.u[id * 2 + 1], 0) / length;
+      const { top, bottom } = state.fixtures[0].region;
+      delta = response.load * (average(face.topFace, face.topLength) - average(face.bottomFace, face.bottomLength)) / (bottom - top);
+      forces = { boundaryControl: "uniform-nominal-face-traction",
+        topResultantN, bottomResultantN: -topResultantN, nominalTractionNPerPx: topResultantN / face.topLength,
+        equilibriumResidual: state.residualNorm, shortening: delta };
+    }
     const failures = state.failures.filter(event => event.step <= response.step);
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
     return {
-      values: { ...measurements, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
+      values: { ...measurements, ...forces, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
         ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}`
-        : `ELASTIC PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nMEAN AXIAL STRAIN ${(100 * measurements.axialStrain).toFixed(2)} % · MEAN TRANSVERSE STRAIN ${(100 * measurements.transverseStrain).toFixed(2)} %`
+        : `ELASTIC PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\n${face ? `UNIFORM FACE LOAD ±${(forces.topResultantN / 1000).toFixed(1)} kN · ` : ""}MEAN AXIAL STRAIN ${(100 * measurements.axialStrain).toFixed(2)} % · MEAN TRANSVERSE STRAIN ${(100 * measurements.transverseStrain).toFixed(2)} %`
     };
   }
 

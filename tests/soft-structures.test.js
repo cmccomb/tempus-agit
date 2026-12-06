@@ -16,7 +16,7 @@ function plateWithHole() {
   };
 }
 
-test("perforated continuum shortens, bulges, keeps a real hole and obeys its platen and support", () => {
+test("perforated continuum shortens, bulges, keeps a real hole under balanced traction", () => {
   const mask = plateWithHole();
   const state = create(mask, 3);
   const response = sample(state, 1);
@@ -27,9 +27,14 @@ test("perforated continuum shortens, bulges, keeps a real hole and obeys its pla
     const center = axis => ids.reduce((sum, i) => sum + state.nodes[i][axis], 0) / 3;
     return ((center("x") - 66) / 19) ** 2 + ((center("y") - 42) / 12) ** 2 < 1;
   }));
-  assert.ok(result.axialStrain < -0.025);
-  assert.ok(result.transverseStrain > 0.01);
-  assert.ok(result.outerBulge > 2 && result.apertureMotion > 2);
+  const { topFace, bottomFace, resultant } = state.faceLoad;
+  const sum = face => face.reduce((total, { id }) => total + state.force[2 * id + 1], 0);
+  assert.ok(Math.abs(sum(topFace) - resultant) < 1e-12);
+  assert.ok(Math.abs(sum(bottomFace) + resultant) < 1e-12);
+  assert.equal(state.dofs.reduce((total, value) => total + value, 0), 3);
+  assert.ok(result.axialStrain < -0.01);
+  assert.ok(result.transverseStrain > 0.004);
+  assert.ok(result.outerBulge > 0.8 && result.apertureMotion > 1);
   assert.ok(result.minAreaRatio > 0.7);
   assert.ok(result.supportError < 1e-8);
 });
