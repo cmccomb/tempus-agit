@@ -5,12 +5,13 @@
   const caches = new WeakMap();
   const ambient = 2.2;
   const filmEnergy = 0.85;
+  const relaxationNoise = 0.25;
   const ring = [0, 4, 1, 5, 2, 6, 3, 7];
   const diagonal = 1 / Math.SQRT2;
   const sweepsPerSecond = 12;
   const stepsPerMinute = 60 * sweepsPerSecond;
-  const timeWeights = [1, 2, 3, 4, 3, 2, 1];
-  const cellsPerBubble = 72;
+  const timeWeights = [1, 2, 3, 4, 5, 4, 3, 2, 1];
+  const cellsPerBubble = 56;
   const resolution = 46;
 
   // Each connected chamber gets its own bubbles. A seeded flood follows its walls.
@@ -216,7 +217,7 @@
       }
       const gasCost = vanishes ? 0 : -gas[a] * Math.log1p(-1 / area[a]) - gas[b] * Math.log1p(1 / area[b]);
       const energy = filmEnergy * change + gasCost;
-      if (energy > 0 && random() > Math.exp(-energy / 0.34)) continue;
+      if (energy > 0 && random() > Math.exp(-energy / relaxationNoise)) continue;
       labels[i] = b;
       area[a]--;
       area[b]++;
@@ -341,7 +342,7 @@
       }
     }
     const nodes = [...vertices.values(), ...extraJunctions];
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       for (const v of nodes) {
         if (v.links.length !== 2) continue;
         v.nextX = 0.5 * v.x + 0.25 * (v.links[0].x + v.links[1].x);
