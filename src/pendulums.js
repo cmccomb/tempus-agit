@@ -1,6 +1,6 @@
 (function (root) {
   "use strict";
-  const { glyphGeometry, plate, spring, line } = root.CoupledMotion;
+  const { glyphGeometry, plate, spring } = root.CoupledMotion;
   const dt = 1 / 120;
   const gravity = 9.81;
   const caches = new WeakMap();
@@ -77,11 +77,61 @@
     return chain;
   }
 
+  function firstContact(contains, origin, target) {
+    const dx = target.x - origin.x, dy = target.y - origin.y;
+    const steps = Math.max(1, Math.ceil(2 * Math.hypot(dx, dy)));
+    const hasMaterial = t => contains(origin.x + t * dx, origin.y + t * dy);
+    for (let i = 1; i <= steps; i++) {
+      let inside = i / steps;
+      if (!hasMaterial(inside)) continue;
+      let outside = (i - 1) / steps;
+      for (let refinement = 0; refinement < 7; refinement++) {
+        const middle = (inside + outside) / 2;
+        if (hasMaterial(middle)) inside = middle;
+        else outside = middle;
+      }
+      return { x: origin.x + outside * dx, y: origin.y + outside * dy };
+    }
+    return null;
+  }
+
+  function suspensionAnchor(mask, glyph, origin) {
+    const stride = Math.max(1, mask.pitch / 100);
+    const top = Math.max(mask.bounds.top - 2, origin.y);
+    let best = null, bestScore = Infinity;
+    // Test the top-facing outline of the actual glyph. Where the centerline
+    // looks into a notch, prefer a nearby shoulder over running down the gap.
+    const columns = [origin.x];
+    for (let x = glyph.minX; x <= glyph.maxX; x += stride) columns.push(x);
+    for (const x of columns) {
+      let y = top;
+      while (y <= glyph.bottom && !mask.contains(x, y)) y++;
+      if (y > glyph.bottom) continue;
+      const hit = firstContact(mask.contains, origin, { x, y });
+      if (!hit) continue;
+      const score = hit.y + 0.60 * Math.abs(hit.x - origin.x);
+      if (score < bestScore) {
+        bestScore = score;
+        best = hit;
+      }
+    }
+    return best;
+  }
+
   function draw({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
     const geo = glyphGeometry(mask);
-    if (!caches.has(mask)) caches.set(mask, newChain(geo.glyphs, geo.pitch));
-    const chain = caches.get(mask);
-    const t = 60 * progress, unit = geo.pitch;
+    const unit = geo.pitch;
+    if (!caches.has(mask)) {
+      const chain = newChain(geo.glyphs, unit);
+      const mounts = chain.bodies.map(body => {
+        const springJoint = joint(body, 0);
+        const origin = { x: springJoint.x * unit, y: springJoint.y * unit };
+        return { origin, anchor: suspensionAnchor(mask, body.g, origin) };
+      });
+      caches.set(mask, { chain, mounts });
+    }
+    const { chain, mounts } = caches.get(mask);
+    const t = 60 * progress;
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
     advance(chain, t);
     const points = chain.bodies.map((p, i) => joint(p, chain.theta[i]));
@@ -105,17 +155,23 @@
       ctx.translate(x, y);
       ctx.rotate(-chain.theta[i]);
       ctx.translate(-x, -y);
+      const { origin, anchor } = mounts[i];
       ctx.strokeStyle = colors.cyan;
-      line(ctx, x, y, body.g.x, body.g.y);
+      ctx.lineWidth = Math.max(0.95, unit * 0.0065);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(origin.x, origin.y);
+      if (anchor) ctx.lineTo(anchor.x, anchor.y);
+      ctx.stroke();
       ctx.globalAlpha = 1;
       plate(ctx, geo, body.g, colors, opacity * 0.65);
       ctx.restore();
       ctx.fillStyle = colors.paper;
       ctx.beginPath();
-      ctx.arc(x, y, Math.max(2, unit * 0.027), 0, 2 * Math.PI);
+      ctx.arc(x, y, Math.max(1.7, unit * 0.014), 0, 2 * Math.PI);
       ctx.fill();
-      ctx.strokeStyle = colors.cyanDim;
-      line(ctx, x - unit * 0.11, y - unit * 0.035, x + unit * 0.11, y - unit * 0.035);
     });
     ctx.restore();
     const angles = [...chain.theta];
@@ -136,6 +192,6 @@
         .join(" / ")}`
     };
   }
-  root.NumeralPendulums = { newChain, advance, joint, energy, draw };
+  root.NumeralPendulums = { newChain, advance, joint, energy, suspensionAnchor, draw };
   if (typeof module === "object" && module.exports) module.exports = root.NumeralPendulums;
 })(globalThis);
