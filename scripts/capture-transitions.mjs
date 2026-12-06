@@ -27,7 +27,13 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
 }
 
 const representations = process.argv.includes("--representations");
-const examples = representations ? [
+const progressive = process.argv.includes("--progressive");
+const examples = progressive ? [
+  { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
+    representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
+  { ...findChange("reaction", "thermal", 3, ["reaction", "thermal"], after => after === "13:00"),
+    representation: "cells", file: "tempus-agit-progressive-voxels.mp4" }
+] : representations ? [
   { ...findChange("structural", "fracture", 5, ["structural", "fracture"], after => after === "13:00"),
     representation: "lattice", file: "tempus-agit-lattice-transition.mp4" },
   { ...findChange("optics", "pendulums", 5, ["optics", "pendulums"], after => after === "13:00"),

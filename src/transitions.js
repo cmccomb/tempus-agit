@@ -200,44 +200,6 @@
     ];
   }
 
-  // Peel cells from exposed faces inward. A difference enclosed by the
-  // shared material needs one seed so that a new counter can open.
-  function peel(from, keep, columns) {
-    const depth = new Uint16Array(from.length);
-    const fronts = [];
-    const changed = [];
-    const step = (index, layer) => {
-      depth[index] = layer;
-      fronts.push(index);
-    };
-    for (let i = 0; i < from.length; i++) {
-      if (!from[i] || keep[i]) continue;
-      changed.push(i);
-      if (neighbors(i, columns, from.length).some(next => !from[next])) step(i, 1);
-    }
-    let visited = 0;
-    function advance() {
-      while (visited < fronts.length) {
-        const i = fronts[visited++];
-        for (const next of neighbors(i, columns, from.length)) {
-          if (from[next] && !keep[next] && !depth[next]) step(next, depth[i] + 1);
-        }
-      }
-    }
-    advance();
-    for (const i of changed) {
-      if (depth[i]) continue;
-      step(i, 1);
-      advance();
-    }
-    // Keep each layer ordered, with a stable spatial variation within it.
-    const order = index => Math.imul(index ^ (index >>> 7), 2654435761) >>> 0;
-    changed.sort((a, b) => depth[a] - depth[b] || order(a) - order(b));
-    const trigger = new Float32Array(from.length);
-    for (let i = 0; i < changed.length; i++) trigger[changed[i]] = (i + 1) / (changed.length + 1);
-    return trigger;
-  }
-
   function cellMorph(source, target) {
     const a = source.cells, b = target.cells;
     if (!a || !b) return null;
@@ -247,6 +209,7 @@
     const { columns, rows, cellWidth, cellHeight } = grid;
     const from = new Uint8Array(columns * rows);
     const to = new Uint8Array(from.length);
+    let firstChangedRow = rows, lastChangedRow = -1;
     const digits = Array.from({ length: 4 }, () => []);
     const sampleIndex = (native, x, y) => Math.min(native.rows - 1, Math.floor(y / native.cellHeight)) * native.columns
       + Math.min(native.columns - 1, Math.floor(x / native.cellWidth));
@@ -259,27 +222,30 @@
         const i = sampleIndex(a, x, y);
         from[at] = a.active[i];
         to[at] = b.active[sampleIndex(b, x, y)];
+        if (from[at] !== to[at]) {
+          firstChangedRow = Math.min(firstChangedRow, row);
+          lastChangedRow = row;
+        }
         if (from[at] || to[at]) digits[slot].push({
-          at, x: column * cellWidth, y: row * cellHeight, shift: a.shifts?.[i] ?? 0,
+          at, row, x: column * cellWidth, y: row * cellHeight, shift: a.shifts?.[i] ?? 0,
           neighbors: neighbors(at, columns, from.length)
         });
       }
     }
-    const removeAt = peel(from, to, columns);
-    // Reversing the incoming erosion order lets new material grow from its
-    // surviving neighbors. Each changing cell switches occupancy once.
-    const addFromEnd = peel(to, from, columns);
-    return { cellWidth, cellHeight, from, to, removeAt, addFromEnd, digits, active: new Uint8Array(from.length) };
+    return {
+      cellWidth, cellHeight, from, to, firstChangedRow, lastChangedRow, digits,
+      active: new Uint8Array(from.length)
+    };
   }
 
-  function paintCells(ctx, state, morph, recover, ink) {
-    const cells = state.cellMorph;
-    const { active, digits, from, to, removeAt, addFromEnd, cellWidth, cellHeight } = cells;
+  function paintCells(ctx, state, morph, recover, front, ink) {
+    const { active, digits, from, to, firstChangedRow, lastChangedRow, cellWidth, cellHeight } = state.cellMorph;
     const seam = Math.min(1, Math.min(cellWidth, cellHeight) * 0.15);
-    for (const digit of digits) for (const { at } of digit) {
-      active[at] = from[at] && to[at]
-        || (from[at] && morph < removeAt[at])
-        || (to[at] && morph >= 1 - addFromEnd[at]);
+    // Keep a whole row on one side of the front. Material common to both
+    // silhouettes is present even as the front crosses its row.
+    const rowAt = firstChangedRow - 0.5 + front * (lastChangedRow - firstChangedRow + 1);
+    for (const digit of digits) for (const { at, row } of digit) {
+      active[at] = row <= rowAt ? to[at] : from[at];
     }
     for (let slot = 0; slot < digits.length; slot++) {
       const a = state.sourceColors.get(slot) || state.targetColors.get(slot);
@@ -471,7 +437,10 @@
           members.get(key)[end] = bond;
         }
       }
-      state.meshMorph = { nodes, members: [...members.values()] };
+      const rows = [...nodes.values()].map(pair => (pair.from || pair.to).y);
+      const top = Math.min(...rows), bottom = Math.max(...rows);
+      const rowHeight = Math.max(source.lattice.grid.cellHeight, target.lattice.grid.cellHeight);
+      state.meshMorph = { nodes, members: [...members.values()], top, bottom, rowHeight };
       return "lattice";
     }
     state.cellMorph = cellMorph(source, target);
@@ -483,16 +452,19 @@
     return state.particlePairs ? "particles" : "contours";
   }
 
-  function paintMesh(ctx, state, morph, recover, colors) {
-    const { nodes, members } = state.meshMorph;
+  function paintMesh(ctx, state, morph, recover, front, colors) {
+    const { nodes, members, top, bottom, rowHeight } = state.meshMorph;
+    const frontY = mix(top - rowHeight, bottom + rowHeight, front);
+    const rowProgress = y => Core.smoothstep(y - rowHeight * 0.8, y + rowHeight * 0.8, frontY);
     const positions = new Map();
     for (const [key, pair] of nodes) {
       const a = pair.from || pair.to, b = pair.to || pair.from;
-      const visibility = pair.from && pair.to ? 1 : pair.from ? 1 - morph : morph;
+      const progress = rowProgress(a.y);
+      const visibility = pair.from && pair.to ? 1 : pair.from ? 1 - progress : progress;
       positions.set(key, {
-        x: mix(a.x + a.dx * (1 - recover), b.x + b.dx, morph),
-        y: mix(a.y + a.dy * (1 - recover), b.y + b.dy, morph),
-        slot: a.slot, visibility
+        x: mix(a.x + a.dx * (1 - recover), b.x + b.dx, progress),
+        y: mix(a.y + a.dy * (1 - recover), b.y + b.dy, progress),
+        restY: a.y, slot: a.slot, shared: Boolean(pair.from && pair.to), visibility
       });
     }
     ctx.lineWidth = 0.92;
@@ -509,11 +481,16 @@
         if ((p.slot ?? q.slot) !== slot) continue;
         const from = bond.from ? (bond.from.failed ? recover : 1) : 0;
         const to = bond.to && !bond.to.failed ? 1 : 0;
-        const span = mix(from, to, morph);
+        const progress = rowProgress((p.restY + q.restY) / 2);
+        const span = mix(from, to, progress);
         if (span <= 0) continue;
-        const trim = (1 - span) / 2;
-        ctx.moveTo(mix(p.x, q.x, trim), mix(p.y, q.y, trim));
-        ctx.lineTo(mix(q.x, p.x, trim), mix(q.y, p.y, trim));
+        // New members extend from the assembled side of the front and old
+        // members retract toward the side that remains. Prefer a shared joint.
+        const aFirst = p.restY < q.restY || (p.restY === q.restY && p.x <= q.x);
+        const keepA = p.shared !== q.shared ? p.shared : (to > from ? aFirst : !aFirst);
+        const anchor = keepA ? p : q, tip = keepA ? q : p;
+        ctx.moveTo(anchor.x, anchor.y);
+        ctx.lineTo(mix(anchor.x, tip.x, span), mix(anchor.y, tip.y, span));
       }
       ctx.stroke();
       ctx.beginPath();
@@ -600,7 +577,10 @@
     const local = state.digits;
     const depart = local ? 1 : Core.smoothstep(0, 1150, elapsed);
     const recover = local ? Core.smoothstep(0, 360, elapsed) : Core.smoothstep(900, 2750, elapsed);
-    const morph = local ? Core.smoothstep(120, digitMorphMs, elapsed) : Core.smoothstep(2800, revealMs, elapsed);
+    const morphStart = local ? 120 : 2800;
+    const morphEnd = local ? digitMorphMs : revealMs;
+    const morph = Core.smoothstep(morphStart, morphEnd, elapsed);
+    const front = Core.clamp((elapsed - morphStart) / (morphEnd - morphStart));
     ctx.save();
     if (local) {
       ctx.beginPath();
@@ -612,8 +592,8 @@
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
-    if (state.cellMorph) paintCells(ctx, state, morph, recover, rgb(colors.ink));
-    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, colors);
+    if (state.cellMorph) paintCells(ctx, state, morph, recover, front, rgb(colors.ink));
+    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, front, colors);
     else {
       if (state.representation !== "particles") paintContours(ctx, state, elapsed, colors, morph, recover);
       if (state.particlePairs) paintParticles(ctx, state, morph, colors);
