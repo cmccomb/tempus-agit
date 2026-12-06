@@ -140,6 +140,29 @@ try {
     throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
   }
   console.log("granularflow", JSON.stringify(granularFlow));
+  const foamStart = new Date(2026, 0, 1, 8, 8, 0).getTime();
+  const foamUrl = new URL(`http://127.0.0.1:${port}/`);
+  foamUrl.search = new URLSearchParams({ mode: "foam", start: new Date(foamStart).toISOString(), ui: "0" });
+  await page.goto(foamUrl.href, { waitUntil: "networkidle" });
+  async function foamFrame(seconds) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+    return page.locator("#simulation").evaluate(canvas => canvas.toDataURL());
+  }
+
+  // Both frames are inside the same solver step, during the old snapshot hold.
+  let movingPairs = 0;
+  for (const second of [10, 19, 38]) {
+    const earlier = await foamFrame(second + 0.064);
+    const later = await foamFrame(second + 0.080);
+    if (earlier !== later) movingPairs++;
+  }
+  const first = await foamFrame(19.064);
+  await foamFrame(4.011);
+  if (movingPairs < 2 || first !== await foamFrame(19.064)) {
+    throw new Error("Foam films must move within a solver step and replay consistently after seeking");
+  }
+  console.log("foam: substep film motion and reproducible seek");
+
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {
