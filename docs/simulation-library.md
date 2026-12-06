@@ -12,8 +12,14 @@
 
 The application derives its settings controls, eligible modes, and labels from the catalog. The browser smoke and review tools also use the catalog. `src/core.js` retains the CommonJS clock and scheduling helpers. The renderers use browser canvas and app-owned state. The repository entry points are the browser and macOS clock.
 
+## Reproducible previews
+
+Review and capture use the catalog order unless an explicit comma-separated mode list is supplied. A mixed list retains supported IDs in the requested order. An explicit list with no supported IDs fails before starting the browser. Saved app settings continue to use the app's playable fallback.
+
+Default previews use 12:34 on January 1, 2026 in America/New_York. Set the browser context time zone as well as the start timestamp. Solver seeds include the local minute and its UTC offset. Warm up inside the minute, wait for playback readiness, and pin each recorded frame with the app's capture hook. Capture transitions use the same time zone for both the browser and the Node clock formatter when choosing a rollover.
+
 ## Follow-up priorities
 
 1. **Runtime asset staging.** Treat the browser entry resources as the native build's staging contract. The native shell script currently copies known root files and top-level JavaScript independently of the page, so another runtime directory can work in browser previews and be missing in the app.
-2. **Preview setup.** Share mode selection, static HTTP startup, and readiness checks across capture and review commands. Preserve their existing output contracts.
+2. **Preview setup.** Share the static HTTP startup and readiness checks across the capture and review commands. Preserve their existing output contracts.
 3. **Frame and transition inputs.** Document and test how simulations report native geometry. Use those contracts to isolate shared grid and lattice operations and then assess which solvers can be consumed independently of a running clock.

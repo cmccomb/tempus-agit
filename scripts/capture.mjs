@@ -1,4 +1,4 @@
-import Core from "../src/core.js";
+import { openPreview, previewModes, previewStart, previewTimezone, renderPreviewFrame } from "./preview-config.mjs";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
@@ -13,15 +13,7 @@ const port = Number(process.env.TEMPUS_PORT || process.env.CHRONO_PORT || 4173);
 const fps = 8;
 const viewport = { width: 1280, height: 720 };
 
-const allModes = Core.MODES;
-const requestedModes = (process.env.TEMPUS_MODES || "")
-  .split(",")
-  .map((mode) => mode.trim())
-  .filter(Boolean);
-const modes = requestedModes.length
-  ? requestedModes.filter((mode) => allModes.includes(mode))
-  : allModes;
-if (!modes.length) throw new Error("TEMPUS_MODES did not contain a supported simulation mode");
+const modes = previewModes("TEMPUS_MODES");
 const specs = modes.map((mode) => ({
   name: `tempus-agit-${mode}-full-minute`,
   query: `mode=${mode}&format=hhmm&view=technical`,
@@ -37,18 +29,17 @@ const server = spawn("python3", ["-m", "http.server", String(port), "--directory
 try {
   await waitForServer(`http://127.0.0.1:${port}/`);
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ["--hide-scrollbars", "--disable-gpu-vsync"] });
-  const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 1, timezoneId: previewTimezone });
 
   for (const spec of specs) {
     const frames = path.join(work, spec.name);
     await mkdir(frames, { recursive: true });
-    const startMs = new Date(2026, 0, 1, 12, 34, 0, 0).getTime();
-    const start = encodeURIComponent(new Date(startMs).toISOString());
-    await page.goto(`http://127.0.0.1:${port}/?${spec.query}&ui=0&start=${start}`, { waitUntil: "networkidle" });
+    const startMs = Date.parse(previewStart);
+    await openPreview(page, `http://127.0.0.1:${port}/?${spec.query}&ui=0`);
     const frameCount = spec.seconds * fps;
     for (let index = 0; index < frameCount; index += 1) {
       const frameNowMs = startMs + index / frameCount * spec.virtualMs;
-      await page.evaluate((value) => window.__chronoCaptureFrame(value), frameNowMs);
+      await renderPreviewFrame(page, frameNowMs);
       await page.screenshot({
         path: path.join(frames, `frame-${String(index).padStart(4, "0")}.jpg`),
         type: "jpeg",
