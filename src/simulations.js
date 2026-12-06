@@ -2861,7 +2861,10 @@
           ), ledge.points[0]);
           componentOutlets.push({
             x: outletPoint.x,
-            surfaceY: outletPoint.y,
+            // Cut a finite-height throat through the ledge around the sampled
+            // boundary point. The mask lattice point lies inside the wall, so
+            // using it as the top plane leaves a thin collision lip.
+            topY: outletPoint.y - packingStep * 1.25,
             bottomY: outletPoint.y + packingStep * 0.55,
             halfWidth: grainRadius * 4.15,
             component
@@ -2912,10 +2915,10 @@
 
   function outletIsOpen(outlet, x, y, radius) {
     return Math.abs(x - outlet.x) <= outlet.halfWidth - radius * 0.15
-      // The opening begins at the fixed ledge surface. A grain may enter when
-      // its lower edge reaches that plane; tying the plane to the individual
-      // (polydisperse) radius can leave smaller grains resting just above it.
-      && y + radius >= outlet.surfaceY;
+      // The grain enters once its lower edge reaches the fixed throat plane.
+      // Keeping that plane independent of the polydisperse radius prevents a
+      // smaller grain from seeing a different piece of wall geometry.
+      && y + radius >= outlet.topY;
   }
 
   function matchingOutlet(outlets, x, y, radius) {
