@@ -2866,7 +2866,9 @@
             // using it as the top plane leaves a thin collision lip.
             topY: outletPoint.y - packingStep * 1.25,
             bottomY: outletPoint.y + packingStep * 0.55,
-            halfWidth: grainRadius * 4.15,
+            // Five nominal grain radii on either side give the whole disk,
+            // not only its center, clearance past rasterized ledge lips.
+            halfWidth: grainRadius * 5.2,
             component
           });
         }
