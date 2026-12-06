@@ -218,6 +218,53 @@
     return { x: fieldX, y: fieldY, magnitude: Math.hypot(fieldX, fieldY) };
   }
 
+  function solveElectrostaticField({ columns, rows, solid, potential, dx, dy }) {
+    const inverseDxSquared = 1 / (dx * dx);
+    const inverseDySquared = 1 / (dy * dy);
+    const weightSum = 2 * (inverseDxSquared + inverseDySquared);
+    const horizontalWeight = inverseDxSquared / weightSum;
+    const verticalWeight = inverseDySquared / weightSum;
+    const relaxation = 1.72;
+    let solverIterations = 0;
+
+    // The supplied perimeter and conductor potentials are fixed.
+    for (let iteration = 0; iteration < 900; iteration += 1) {
+      let maximumDelta = 0;
+      for (let y = 1; y < rows - 1; y += 1) {
+        for (let x = 1; x < columns - 1; x += 1) {
+          const cell = y * columns + x;
+          if (solid[cell]) continue;
+          const target = horizontalWeight * (potential[cell - 1] + potential[cell + 1])
+            + verticalWeight * (potential[cell - columns] + potential[cell + columns]);
+          const updated = potential[cell] + relaxation * (target - potential[cell]);
+          maximumDelta = Math.max(maximumDelta, Math.abs(updated - potential[cell]));
+          potential[cell] = updated;
+        }
+      }
+      solverIterations = iteration + 1;
+      if (iteration > 180 && maximumDelta < 1e-6) break;
+    }
+
+    const fieldX = new Float32Array(potential.length);
+    const fieldY = new Float32Array(potential.length);
+    let maximumFieldGradient = 0;
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        const cell = y * columns + x;
+        if (solid[cell]) continue;
+        // Use a one-sided difference on the perimeter and centered differences inside.
+        const left = x > 0 ? cell - 1 : cell;
+        const right = x < columns - 1 ? cell + 1 : cell;
+        const above = y > 0 ? cell - columns : cell;
+        const below = y < rows - 1 ? cell + columns : cell;
+        fieldX[cell] = (potential[left] - potential[right]) / ((right - left) * dx);
+        fieldY[cell] = (potential[above] - potential[below]) / ((below - above) / columns * dy);
+        maximumFieldGradient = Math.max(maximumFieldGradient, Math.hypot(fieldX[cell], fieldY[cell]));
+      }
+    }
+    return { fieldX, fieldY, maximumFieldGradient, solverIterations };
+  }
+
   function sanitizeSettings(input) {
     const value = input || {};
     const legacyCadence = ["fixed", ...CADENCES].includes(value.selectionCadence)
@@ -265,6 +312,7 @@
     cohesiveDamage,
     rcStepResponse,
     electricField,
+    solveElectrostaticField,
     sanitizeSettings
   };
 });
