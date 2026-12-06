@@ -253,16 +253,50 @@ try {
   console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn, risingMixed, fallingMixed }));
 
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
-  const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
+  const voidFractureIsolated = await visit("voidfracture", 0.205, "12:08");
+  const voidFractureLoaded = await visit("voidfracture", 0.999, "12:08");
   if (voidFractureRest?.maximumApertureDisplacement !== 0
     || voidFractureRest.failedFraction !== 0
+    || voidFractureRest.failedBondCount !== 0
     || voidFractureRest.failedFaceCount !== 0
     || voidFractureRest.failureEvents.length !== 0
     || voidFractureRest.firstSnapSeconds !== null
+    || voidFractureRest.firstThroughCrackSeconds !== null
+    || !voidFractureRest.gripConnected
+    || voidFractureRest.throughCrack
+    || voidFractureRest.renderedCrackBondCount !== 0
+    || voidFractureRest.fullyErodedFaceCount !== 0
+    || voidFractureRest.topReactionN !== 0
+    || voidFractureRest.bottomReactionN !== 0
+    || voidFractureRest.forceEquilibriumResidual !== 0
+    || voidFractureRest.cohesiveStrengthScale !== 1
     || voidFractureRest.seededWeakBondCount <= 0
+    || voidFractureIsolated.failedBondCount !== 1
+    || voidFractureIsolated.failedPerimeterBondCount !== 1
+    || voidFractureIsolated.renderedCrackBondCount !== 1
+    || voidFractureIsolated.isolatedFailedBondCount !== 1
+    || !voidFractureIsolated.gripConnected
+    || voidFractureIsolated.throughCrack
+    || voidFractureIsolated.maximumRenderedCrackOpening <= 0.1
+    || voidFractureIsolated.fullyErodedFaceCount !== 0
+    || voidFractureIsolated.reactionBalanceResidual >= 0.02
+    || voidFractureIsolated.forceEquilibriumResidual >= 0.05
+    || voidFractureIsolated.linearSolverResidual >= 1e-3
     || voidFractureLoaded?.maximumApertureDisplacement <= 0.1
     || voidFractureLoaded.materialFaceCount < 10
     || voidFractureLoaded.failedFraction <= 0
+    || voidFractureLoaded.failedPerimeterBondCount <= 0
+    || voidFractureLoaded.renderedCrackBondCount !== voidFractureLoaded.failedPerimeterBondCount
+    || voidFractureLoaded.gripConnected
+    || !voidFractureLoaded.throughCrack
+    || voidFractureLoaded.firstThroughCrackSeconds == null
+    || voidFractureLoaded.firstThroughCrackSeconds <= voidFractureLoaded.firstSnapSeconds
+    || voidFractureLoaded.maximumRenderedCrackOpening <= 1
+    || voidFractureLoaded.fullyErodedFaceCount !== 0
+    || Math.abs(voidFractureLoaded.topReactionN) >= 1
+    || Math.abs(voidFractureLoaded.bottomReactionN) >= 1
+    || voidFractureLoaded.forceEquilibriumResidual >= 1e-6
+    || voidFractureLoaded.cohesiveStrengthScale >= 0.01
     || voidFractureLoaded.failedFaceCount <= 0
     || voidFractureLoaded.largestTearFaceCount < 2
     || voidFractureLoaded.failureEvents.length <= 0
@@ -270,7 +304,11 @@ try {
     || voidFractureLoaded.firstSnapSeconds <= 0) {
     throw new Error(`Fracture apertures must deform and separate: rest=${JSON.stringify(voidFractureRest)} loaded=${JSON.stringify(voidFractureLoaded)}`);
   }
-  console.log("voidfracture", JSON.stringify({ rest: voidFractureRest, loaded: voidFractureLoaded }));
+  console.log("voidfracture", JSON.stringify({
+    rest: voidFractureRest,
+    isolated: voidFractureIsolated,
+    loaded: voidFractureLoaded
+  }));
 
   const fractureRest = await visit("fracture", 0);
   const fracture = await visit("fracture", 0.9);
