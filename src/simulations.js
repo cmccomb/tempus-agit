@@ -1117,7 +1117,6 @@
       const solid = new Uint8Array(columns * rows);
       const u = new Float32Array(columns * rows);
       const v = new Float32Array(columns * rows);
-      const sources = Array.from({ length: 4 }, () => new Uint8Array(columns * rows));
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
           const index = y * columns + x;
@@ -1127,24 +1126,106 @@
           const noise = (seeded(seed, index, "external-fhn-background") - 0.5) * 0.009;
           u[index] = -1.2 + noise;
           v[index] = -0.625 + noise * 0.4;
-          if (y < 4 && x > columns * 0.12 && x < columns * 0.42) sources[0][index] = 1;
-          if (x < 4 && y > rows * 0.2 && y < rows * 0.55) sources[1][index] = 1;
-          if (y > rows - 5 && x > columns * 0.52 && x < columns * 0.86) sources[2][index] = 1;
-          if (x > columns - 5 && y > rows * 0.42 && y < rows * 0.82) sources[3][index] = 1;
         }
       }
-      reactionFieldCache = { key, columns, rows, active, solid, u, v, sources, totalSteps: 1200, step: 0, progress: 0 };
+      const solidComponents = connectedGridComponents(solid, columns, rows);
+      const punctuation = new Uint8Array(solid.length);
+      for (const cells of solidComponents) {
+        const ys = cells.map((cell) => Math.floor(cell / columns));
+        const height = Math.max(...ys) - Math.min(...ys) + 1;
+        if (height >= rows * 0.08) continue;
+        for (const cell of cells) punctuation[cell] = 1;
+      }
+      const numeralSolid = new Uint8Array(solid.length);
+      for (let cell = 0; cell < solid.length; cell += 1) {
+        if (punctuation[cell]) {
+          solid[cell] = 0;
+          active[cell] = 1;
+          const noise = (seeded(seed, cell, "external-fhn-background") - 0.5) * 0.009;
+          u[cell] = -1.2 + noise;
+          v[cell] = -0.625 + noise * 0.4;
+        }
+        numeralSolid[cell] = solid[cell] ? 1 : 0;
+      }
+      const exteriorComponents = connectedGridComponents(active, columns, rows)
+        .filter((cells) => cells.some((cell) => {
+          const x = cell % columns;
+          const y = Math.floor(cell / columns);
+          return x === 0 || y === 0 || x === columns - 1 || y === rows - 1;
+        }))
+        .sort((a, b) => b.length - a.length);
+      const exterior = new Uint8Array(active.length);
+      for (const cell of exteriorComponents[0] || []) exterior[cell] = 1;
+
+      const distanceToNumeral = new Int16Array(active.length);
+      distanceToNumeral.fill(-1);
+      const distanceQueue = [];
+      for (let cell = 0; cell < numeralSolid.length; cell += 1) {
+        if (!numeralSolid[cell]) continue;
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+          if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+          const neighbor = ny * columns + nx;
+          if (!exterior[neighbor] || distanceToNumeral[neighbor] >= 0) continue;
+          distanceToNumeral[neighbor] = 1;
+          distanceQueue.push(neighbor);
+        }
+      }
+      for (let cursor = 0; cursor < distanceQueue.length; cursor += 1) {
+        const cell = distanceQueue[cursor];
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+          if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+          const neighbor = ny * columns + nx;
+          if (!exterior[neighbor] || distanceToNumeral[neighbor] >= 0) continue;
+          distanceToNumeral[neighbor] = distanceToNumeral[cell] + 1;
+          distanceQueue.push(neighbor);
+        }
+      }
+
+      let seedCell = -1;
+      let seedScore = Infinity;
+      for (let cell = 0; cell < exterior.length; cell += 1) {
+        if (!exterior[cell] || distanceToNumeral[cell] < 3 || distanceToNumeral[cell] > 7) continue;
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        const centerDistance = Math.hypot(x - columns * 0.5, y - rows * 0.5);
+        const score = centerDistance + Math.abs(distanceToNumeral[cell] - 5) * 3;
+        if (score < seedScore) {
+          seedScore = score;
+          seedCell = cell;
+        }
+      }
+      const source = new Uint8Array(active.length);
+      if (seedCell >= 0) {
+        const seedX = seedCell % columns;
+        const seedY = Math.floor(seedCell / columns);
+        for (let y = seedY - 2; y <= seedY + 2; y += 1) {
+          for (let x = seedX - 2; x <= seedX + 2; x += 1) {
+            if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
+            const cell = y * columns + x;
+            if (exterior[cell] && Math.hypot(x - seedX, y - seedY) <= 2.2) source[cell] = 1;
+          }
+        }
+      }
+      const interactionCells = [];
+      for (let cell = 0; cell < exterior.length; cell += 1) {
+        if (exterior[cell] && distanceToNumeral[cell] === 1) interactionCells.push(cell);
+      }
+      reactionFieldCache = {
+        key, columns, rows, active, solid, punctuation, u, v, source, exterior, numeralSolid,
+        seedCell, seedDistanceCells: seedCell >= 0 ? distanceToNumeral[seedCell] : -1,
+        interactionCells, firstInteractionStep: null,
+        totalSteps: 1200, step: 0, progress: 0
+      };
     }
     const targetStep = Math.floor(Core.clamp(progress) * reactionFieldCache.totalSteps);
-    const pulseCenters = [45, 340, 650, 960];
     while (reactionFieldCache.step < targetStep) {
       const nextU = new Float32Array(reactionFieldCache.u.length);
       const nextV = new Float32Array(reactionFieldCache.v.length);
       const nextStep = reactionFieldCache.step + 1;
-      let pulseIndex = -1;
-      for (let pulse = 0; pulse < pulseCenters.length; pulse += 1) {
-        if (Math.abs(nextStep - pulseCenters[pulse]) <= 12) pulseIndex = pulse;
-      }
       for (let y = 0; y < reactionFieldCache.rows; y += 1) {
         for (let x = 0; x < reactionFieldCache.columns; x += 1) {
           const index = y * reactionFieldCache.columns + x;
@@ -1156,7 +1237,7 @@
             + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y - 1, u)
             + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y + 1, u)
             - 4 * u;
-          const externalCurrent = pulseIndex >= 0 && reactionFieldCache.sources[pulseIndex][index] ? 2.2 : 0;
+          const externalCurrent = nextStep <= 28 && reactionFieldCache.source[index] ? 2.2 : 0;
           const du = 0.55 * laplacian + u - u * u * u / 3 - v + externalCurrent;
           const dv = 0.08 * (u + 0.7 - 0.8 * v);
           nextU[index] = Core.clamp(u + 0.12 * du, -2.1, 2.1);
@@ -1165,6 +1246,10 @@
       }
       reactionFieldCache.u = nextU;
       reactionFieldCache.v = nextV;
+      if (reactionFieldCache.firstInteractionStep == null
+        && reactionFieldCache.interactionCells.some((cell) => nextU[cell] > -0.35)) {
+        reactionFieldCache.firstInteractionStep = nextStep;
+      }
       reactionFieldCache.step += 1;
     }
     reactionFieldCache.progress = progress;
@@ -1180,6 +1265,7 @@
     const cellHeight = h / state.rows;
     let excitationSum = 0;
     let activeCells = 0;
+    let excitedCells = 0;
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -1189,6 +1275,7 @@
         const recovery = Core.clamp((state.v[index] + 0.75) / 1.55);
         excitationSum += excitation;
         activeCells += 1;
+        if (state.u[index] > -0.35) excitedCells += 1;
         if (excitation < 0.04 && recovery < 0.12) continue;
         ctx.fillStyle = excitation > 0.48
           ? mixColor(COLORS.violet, COLORS.orange, Core.smoothstep(0.48, 0.9, excitation), 0.12 + excitation * 0.38)
@@ -1214,7 +1301,25 @@
       () => rgba(COLORS.cyan, 0.38)
     );
     ctx.restore();
-    return `FITZHUGH–NAGUMO EXCITABLE FIELD · NO-FLUX NUMERAL OBSTACLES\n4 BOUNDARY STIMULI · a 0.70 · b 0.80 · ε 0.08 · t ${(progress * 60).toFixed(1)} s · ⟨EXCITATION⟩ ${(excitationSum / Math.max(1, activeCells)).toFixed(3)}`;
+    const seedX = state.seedCell >= 0 ? state.seedCell % state.columns : -1;
+    const seedY = state.seedCell >= 0 ? Math.floor(state.seedCell / state.columns) : -1;
+    simulationTelemetry.reactionfield = {
+      seedCell: state.seedCell,
+      seedXNormalized: seedX >= 0 ? (seedX + 0.5) / state.columns : null,
+      seedYNormalized: seedY >= 0 ? (seedY + 0.5) / state.rows : null,
+      seedDistanceCells: state.seedDistanceCells,
+      seedInConnectedExterior: state.seedCell >= 0 && Boolean(state.exterior[state.seedCell]),
+      localizedSeedCellCount: state.source.reduce((sum, value) => sum + value, 0),
+      firstInteractionSeconds: state.firstInteractionStep == null
+        ? null : state.firstInteractionStep / state.totalSteps * 60,
+      excitedCellCount: excitedCells,
+      exteriorCellCount: state.exterior.reduce((sum, value) => sum + value, 0),
+      numeralObstacleCellCount: state.numeralSolid.reduce((sum, value) => sum + value, 0),
+      boundaryStimulusCount: 0,
+      separatorObstacleCellCount: 0,
+      filledFontOverlay: false
+    };
+    return `FITZHUGH–NAGUMO EXCITABLE FIELD · LOCALIZED EXTERIOR SEED · NO-FLUX NUMERAL OBSTACLES\nSEED ${state.seedDistanceCells} CELLS FROM NUMERAL · a 0.70 · b 0.80 · ε 0.08 · t ${(progress * 60).toFixed(1)} s · ⟨EXCITATION⟩ ${(excitationSum / Math.max(1, activeCells)).toFixed(3)}`;
   }
 
   const LBM_EX = [0, 1, 0, -1, 0, 1, -1, -1, 1];
