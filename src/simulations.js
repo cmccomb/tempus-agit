@@ -2818,61 +2818,23 @@
     for (const component of components) {
       const byGrid = new Map(component.points.map((point) => [`${point.gx}:${point.gy}`, point]));
       const downwardBoundary = component.points.filter((point) => !byGrid.has(`${point.gx}:${point.gy + 1}`));
-      const boundarySet = new Set(downwardBoundary);
-      const visited = new Set();
-      const ledges = [];
-      for (const start of downwardBoundary) {
-        if (visited.has(start)) continue;
-        const ledge = [];
-        const queue = [start];
-        visited.add(start);
-        for (let cursor = 0; cursor < queue.length; cursor += 1) {
-          const point = queue[cursor];
-          ledge.push(point);
-          for (const [dx, dy] of [[-1, -1], [-1, 0], [0, -1], [0, 1], [1, 0], [1, 1]]) {
-            const neighbor = byGrid.get(`${point.gx + dx}:${point.gy + dy}`);
-            if (!neighbor || !boundarySet.has(neighbor) || visited.has(neighbor)) continue;
-            visited.add(neighbor);
-            queue.push(neighbor);
-          }
-        }
-        ledges.push(ledge);
-      }
-      const viableLedges = ledges
-        .map((ledge) => ({
-          points: ledge,
-          left: Math.min(...ledge.map((point) => point.x)),
-          right: Math.max(...ledge.map((point) => point.x)),
-          bottom: Math.max(...ledge.map((point) => point.y))
-        }))
-        .sort((a, b) => (b.points.length + b.bottom / h) - (a.points.length + a.bottom / h));
-      const selectedLedges = viableLedges;
-      if (!selectedLedges.length) {
-        selectedLedges.push({ points: component.points, left: component.left, right: component.right, bottom: component.bottom });
-      }
-      const componentOutlets = [];
-      for (const ledge of selectedLedges) {
-        const ledgeWidth = Math.max(0, ledge.right - ledge.left);
-        const openingCount = Math.max(1, Math.min(6, Math.ceil(ledgeWidth / (grainRadius * 8))));
-        for (let opening = 0; opening < openingCount; opening += 1) {
-          const targetX = ledge.left + (opening + 0.5) / openingCount * ledgeWidth;
-          const outletPoint = ledge.points.reduce((best, point) => (
-            Math.abs(point.x - targetX) < Math.abs(best.x - targetX) ? point : best
-          ), ledge.points[0]);
-          componentOutlets.push({
-            x: outletPoint.x,
-            // Cut a finite-height throat through the ledge around the sampled
-            // boundary point. The mask lattice point lies inside the wall, so
-            // using it as the top plane leaves a thin collision lip.
-            topY: outletPoint.y - packingStep * 1.25,
-            bottomY: outletPoint.y + packingStep * 0.55,
-            // Five nominal grain radii on either side give the whole disk,
-            // not only its center, clearance past rasterized ledge lips.
-            halfWidth: grainRadius * 5.2,
-            component
-          });
-        }
-      }
+      // Every downward-facing contour in a connected numeral is one compound
+      // physical outlet. This models a numeral-shaped stencil whose lower
+      // edges are open, while retaining the counters and sidewalls as true
+      // collision boundaries. It also avoids dozens of decorative nozzles.
+      const componentOutlets = [{
+        x: (component.left + component.right) * 0.5,
+        topY: component.top,
+        bottomY: component.bottom,
+        halfWidth: component.width * 0.5 + grainRadius * 1.2,
+        points: downwardBoundary,
+        // The collision mask is smooth but the DEM support points are a
+        // coarse lattice. Bridge at most two lattice cells so a curved open
+        // contour cannot acquire a spurious one-particle raster shelf.
+        horizontalTolerance: packingStep * 2.2,
+        throatInset: packingStep * 0.65,
+        component
+      }];
       outlets.set(component.index, componentOutlets);
     }
 
@@ -2911,17 +2873,36 @@
       baseAcceleration: 0,
       wallContacts: [],
       dt: 1 / 30,
-      gravity: 10.8,
+      gravity: 0.145,
       groundY: Math.min(h - 88, bounds.bottom + Math.min(h * 0.17, bounds.height * 0.52))
     };
   }
 
+  function outletSurfaceY(outlet, x, y, radius) {
+    if (!outlet.points?.length) return outlet.topY + (outlet.throatInset || 0);
+    let nearest = null;
+    let nearestScore = Infinity;
+    const minimumSurfaceY = y - radius * 0.35;
+    for (let index = 0; index < outlet.points.length; index += 1) {
+      const point = outlet.points[index];
+      const horizontalDistance = Math.abs(point.x - x);
+      if (horizontalDistance > outlet.horizontalTolerance || point.y < minimumSurfaceY) continue;
+      const score = point.y - minimumSurfaceY + horizontalDistance * 0.35;
+      if (score >= nearestScore) continue;
+      nearest = point;
+      nearestScore = score;
+    }
+    return nearest?.y ?? null;
+  }
+
   function outletIsOpen(outlet, x, y, radius) {
+    const surfaceY = outletSurfaceY(outlet, x, y, radius);
+    if (surfaceY == null) return false;
     return Math.abs(x - outlet.x) <= outlet.halfWidth - radius * 0.15
       // The grain enters once its lower edge reaches the fixed throat plane.
       // Keeping that plane independent of the polydisperse radius prevents a
       // smaller grain from seeing a different piece of wall geometry.
-      && y + radius >= outlet.topY;
+      && y + radius >= surfaceY - (outlet.throatInset || 0);
   }
 
   function matchingOutlet(outlets, x, y, radius) {
@@ -2936,7 +2917,7 @@
     if (!outlets.length || particle.escaped) return;
     const activeOutlet = matchingOutlet(outlets, particle.x, particle.y, particle.radius);
     if (activeOutlet) {
-      if (particle.y > activeOutlet.bottomY - particle.radius * 0.2) particle.escaped = true;
+      particle.escaped = true;
       return;
     }
 
@@ -3084,42 +3065,13 @@
   function stepGranularSolver(state) {
     state.maximumSpeed = 0;
     const time = state.step * state.dt;
-    const vibrationRamp = Core.smoothstep(40, 50, time);
-    // A bounded horizontal base excitation mobilizes Coulomb-stable arches
-    // near the end of the interval. In the container frame this appears as a
-    // uniform inertial body acceleration on grains that have not discharged.
-    state.baseAcceleration = vibrationRamp * 5.8 * Math.sin(TAU * 0.9 * time);
+    const vibrationRamp = Core.smoothstep(0, 8, time);
+    // A gentle, disclosed base oscillation mobilizes shallow ledge deposits.
+    // In the container frame it is a uniform inertial body acceleration.
+    state.baseAcceleration = vibrationRamp * state.gravity * 0.28 * Math.sin(TAU * 0.42 * time);
     if (state.captureContacts) state.wallContacts = [];
     for (const particle of state.particles) {
       if (!particle.escaped) {
-        const outlets = state.outlets.get(particle.component) || [];
-        let nearestOutlet = null;
-        let nearestScore = Infinity;
-        for (const outlet of outlets) {
-          if (outlet.bottomY < particle.y - particle.radius * 1.2) continue;
-          const score = Math.abs(outlet.x - particle.x) + Math.max(0, outlet.bottomY - particle.y) * 0.16;
-          if (score >= nearestScore) continue;
-          nearestScore = score;
-          nearestOutlet = outlet;
-        }
-        if (!nearestOutlet) {
-          for (const outlet of outlets) {
-            if (!nearestOutlet || outlet.bottomY > nearestOutlet.bottomY) nearestOutlet = outlet;
-          }
-        }
-        if (nearestOutlet) {
-          const supported = Math.abs(particle.vy) < 1.25
-            && !state.mask.contains(particle.x, particle.y + particle.radius * 1.45);
-          const lateDrainAssist = Core.smoothstep(42, 56, state.step * state.dt);
-          const maximumAcceleration = supported
-            ? 2.4 + lateDrainAssist * 4
-            : 1.2 + lateDrainAssist * 2.4;
-          particle.vx += Core.clamp(
-            (nearestOutlet.x - particle.x) * 0.028,
-            -maximumAcceleration,
-            maximumAcceleration
-          ) * state.dt;
-        }
         particle.vx -= state.baseAcceleration * state.dt;
       }
       particle.oldX = particle.x;
@@ -3199,10 +3151,6 @@
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.32);
     ctx.lineWidth = 0.9;
     for (const outlets of state.outlets.values()) {
-      for (const outlet of outlets) {
-        line(ctx, outlet.x - outlet.halfWidth - 9, outlet.bottomY, outlet.x - outlet.halfWidth, outlet.bottomY);
-        line(ctx, outlet.x + outlet.halfWidth, outlet.bottomY, outlet.x + outlet.halfWidth + 9, outlet.bottomY);
-      }
       const outlet = outlets[0];
       if (outlet) line(ctx, outlet.x - outlet.component.width * 0.22, state.groundY + 2, outlet.x + outlet.component.width * 0.22, state.groundY + 2);
     }
@@ -3279,7 +3227,7 @@
       remainingByComponent,
       remainingDiagnostics
     };
-    return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${state.particles.length} REPRESENTATIVE GRAINS · ${everyOutlet.length} LEDGE OUTLETS · BASE ${Math.abs(state.baseAcceleration / state.gravity).toFixed(2)} g · DISCHARGED ${(discharge * 100).toFixed(1)} %`;
+    return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${state.particles.length} REPRESENTATIVE GRAINS · ${everyOutlet.length} OPEN LOWER CONTOURS · BASE ${Math.abs(state.baseAcceleration / state.gravity).toFixed(2)} g · DISCHARGED ${(discharge * 100).toFixed(1)} %`;
   }
 
   let granularFlowCache = null;

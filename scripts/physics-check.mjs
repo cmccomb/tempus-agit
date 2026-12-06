@@ -127,9 +127,28 @@ try {
   }
   console.log("fracture", JSON.stringify(fracture));
 
-  for (const clock of ["12:34", "20:58"]) {
+  const granularPacing = [];
+  for (const progress of [0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98]) {
+    const sample = await visit("granular", progress, "12:34");
+    granularPacing.push({ progress, dischargedPercent: sample.dischargedPercent, remainingCount: sample.remainingCount });
+  }
+  for (let index = 1; index < granularPacing.length; index += 1) {
+    if (granularPacing[index].remainingCount > granularPacing[index - 1].remainingCount) {
+      throw new Error(`Granular discharge must be monotonic: ${JSON.stringify(granularPacing)}`);
+    }
+  }
+  if (granularPacing[0].remainingCount < 300
+    || granularPacing[1].dischargedPercent > 70
+    || granularPacing[3].dischargedPercent < 75
+    || granularPacing[4].remainingCount < 1
+    || granularPacing.at(-1).remainingCount > 20) {
+    throw new Error(`Granular flow must remain gradual and active late in the minute: ${JSON.stringify(granularPacing)}`);
+  }
+  console.log("granular-pacing-12:34", JSON.stringify(granularPacing));
+
+  for (const clock of ["12:34", "20:58", "01:11", "08:08", "23:59"]) {
     const granular = await visit("granular", 1, clock);
-    if (granular?.remainingCount !== 0) {
+    if (granular?.remainingCount !== 0 || granular.outletCount !== 4) {
       throw new Error(`Persistent granular stragglers at ${clock}: ${JSON.stringify(granular)}`);
     }
     console.log(`granular-${clock}`, JSON.stringify(granular));
