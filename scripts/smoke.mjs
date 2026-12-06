@@ -137,6 +137,12 @@ try {
   const rotationControl = await page.locator("#rotation-minutes").getAttribute("min");
   if (rotationControl !== "1") throw new Error("Rotation minutes must remain positive");
 
+  // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
+  await page.evaluate(() => {
+    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
+      enabledModes: ["structural", "electrostatics"]
+    }));
+  });
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
   const boundary = new Date(2026, 0, 1, 12, 1).getTime();
   const outgoing = await page.locator("#mode-name").textContent();
