@@ -9,11 +9,12 @@
 - Added base-excited shake-table dynamics as a damped shear-wave continuum with prescribed numeral-base motion.
 - Added negative-space compression and cohesive fracture of plates containing numeral-shaped voids.
 - Replaced black minute resets with a 1.45-second direct field handoff between outgoing and incoming experiments.
-- Replaced the minute-long electrostatic fade with an RC step response and added a weak band-limited external electric field.
+- Rebuilt electrostatics as a successive-over-relaxation solution of the Dirichlet Laplace field around grounded numeral conductors, driven from 0 to 120 V without decorative ripple.
 - Added a shared bilinear, midpoint-integrated field-line tracer; CFD streamlines are smoother and no longer carry decorative moving particles.
 - Added Fourier heat-flux paths selected automatically for internal and external thermal fields.
-- Added a weak band-limited pulsatile inlet to internal numeral-pipe flow so the solved field remains active across the minute.
+- Added a start-from-rest inlet ramp to internal numeral-pipe flow so the solved field develops across the minute.
 - Connected all four numeral pipes to screen-edge inlets and outlets while keeping the colon as dry punctuation.
+- Drew acoustic-scattering and structural boundaries directly from solver cells and joints, including distributed load/support fixtures and no decorative mechanics bounding box.
 - Added explicit, labeled deformation magnification to compression and fracture while preserving solved strains and reactions.
 - Expanded deterministic browser, frame, and video review across all 17 modes.
 - Added a stale-frame fallback for WKWebView hosts that suspend `requestAnimationFrame`, with native playback receipts for installed-build verification.

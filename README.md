@@ -52,7 +52,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
 | Gravity | — | collisionless velocity-Verlet trajectories in a fixed numeral gravity field |
-| Electrostatics | — | numeral electrodes with Coulomb superposition and a weak band-limited external field |
+| Electrostatics | — | grounded numeral conductors inside a solved Dirichlet Laplace field |
 
 ## Physics, not effects
 
@@ -66,7 +66,7 @@ Every visible state is produced by a reduced governing model:
 - damped finite-difference shear-wave dynamics under prescribed base motion;
 - irreversible cohesive bond damage;
 - hard-disk discrete-element dynamics with impulse contact, restitution, gravity, and Coulomb friction;
-- Coulomb field superposition with time-varying external forcing.
+- successive-over-relaxation solution of the electrostatic Laplace equation with time-varying Dirichlet voltage.
 
 These are honest real-time, reduced-order experiments. They are appropriate for visualization and qualitative comparison, not engineering certification or design analysis. The technical view names the active solver, reports its state, and states the primary assumptions.
 
@@ -74,7 +74,7 @@ These are honest real-time, reduced-order experiments. They are appropriate for 
 
 Experiments still reset on exact minute boundaries, but the screen no longer fades to black. A 1.45-second field handoff preserves the outgoing solved frame while staggered spatial bands reveal the incoming experiment beneath it. The same timing applies to every solver, including fixed-mode resets and changes between geometry categories.
 
-Electrostatics now uses a physical RC step response with a 0.18-second time constant. Once charged, a weak band-limited external electric field shifts the established field lines in the same spirit that inlet perturbations sustain structure in the CFD modes.
+Electrostatics solves a 160-column Dirichlet problem with the numeral conductors held at ground while the surrounding boundary ramps from 0 to 120 V. Field lines are traced from the solved potential gradient; no decorative ripple or moving charge proxy is added.
 
 Field diagnostics are selected by the governing state rather than added as generic decoration. Vector fields use sparse integral curves (CFD streamlines, electric field lines, and Fourier heat-flux paths); scalar wave and reaction fields remain contour-like; mechanics exposes axial load paths and cohesive failures. The shared tracer uses bilinear field sampling and midpoint integration, and never adds moving marker particles.
 

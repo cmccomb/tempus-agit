@@ -54,6 +54,14 @@ try {
   }
   console.log("reaction", JSON.stringify(reaction));
 
+  const waveScattering = await visit("wavescattering", 0.5, "12:08");
+  if (waveScattering?.solidCellCount <= 0
+    || waveScattering.boundaryEdgeCount <= 0
+    || waveScattering.filledFontOverlay !== false) {
+    throw new Error(`Wave scattering must outline its physical obstacle without a filled font overlay: ${JSON.stringify(waveScattering)}`);
+  }
+  console.log("wavescattering", JSON.stringify(waveScattering));
+
   const seismic = await visit("seismic", 0.5);
   const seismicOppositePhase = await visit("seismic", 0.508);
   if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
@@ -75,6 +83,32 @@ try {
     throw new Error(`Negative-space compression islands must be strut-connected and loaded: ${JSON.stringify(voidCompression)}`);
   }
   console.log("voidcompression", JSON.stringify(voidCompression));
+
+  const structural = await visit("structural", 0.8);
+  if (structural?.loadedSpanCount < 4
+    || structural.loadJointCount <= structural.loadedSpanCount
+    || structural.supportJointCount <= structural.loadedSpanCount
+    || structural.decorativeBoundingBox !== false) {
+    throw new Error(`Structural loads and supports must remain distributed across solver joints: ${JSON.stringify(structural)}`);
+  }
+  console.log("structural", JSON.stringify(structural));
+
+  const electrostaticZero = await visit("electrostatics", 0);
+  const electrostaticMid = await visit("electrostatics", 0.35);
+  const electrostaticLate = await visit("electrostatics", 0.9);
+  if (electrostaticZero?.driveScale !== 0
+    || electrostaticZero.maximumFieldVPerM !== 0
+    || electrostaticZero.visibleFieldLineCount !== 0
+    || electrostaticMid.driveScale <= 0 || electrostaticMid.driveScale >= 1
+    || electrostaticLate.driveScale !== 1
+    || electrostaticMid.maximumFieldVPerM <= 0
+    || electrostaticLate.maximumFieldVPerM <= electrostaticMid.maximumFieldVPerM
+    || electrostaticLate.visibleFieldLineCount < 32
+    || electrostaticLate.rippleAmplitude !== 0
+    || electrostaticLate.fixedSpatialNormalization !== true) {
+    throw new Error(`Electrostatic boundary drive must ramp from zero without decorative motion: ${JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate })}`);
+  }
+  console.log("electrostatics", JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate }));
 
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
   const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
