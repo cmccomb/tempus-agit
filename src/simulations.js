@@ -993,7 +993,7 @@
   }
 
   function stepExternalWave(state, sourceAtCell) {
-    const next = new Float32Array(state.current.length);
+    const next = state.next;
     const nextStep = state.step + 1;
     for (let y = 1; y < state.rows - 1; y += 1) {
       for (let x = 1; x < state.columns - 1; x += 1) {
@@ -1010,6 +1010,7 @@
           - velocity * damping + sourceAtCell(state, index, x, y, nextStep);
       }
     }
+    state.next = state.previous;
     state.previous = state.current;
     state.current = next;
     state.step = nextStep;
@@ -1075,6 +1076,7 @@
         key, ...geometry,
         current: new Float32Array(columns * rows),
         previous: new Float32Array(columns * rows),
+        next: new Float32Array(columns * rows),
         totalSteps: 900, step: 0, progress: 0,
         topProbeFirstStep: null,
         lowerProbeFirstStep: null
@@ -1144,6 +1146,7 @@
         ...geometry,
         current: new Float32Array(columns * rows),
         previous: new Float32Array(columns * rows),
+        next: new Float32Array(columns * rows),
         totalSteps: 900,
         periodSteps: 36,
         step: 0,
@@ -1756,8 +1759,9 @@
   }
 
   function advanceLbm(state, options) {
-    const postCollision = new Float32Array(state.populations.length);
-    const next = new Float32Array(state.populations.length);
+    const { postCollision, nextPopulations: next } = state;
+    // Streaming accumulates populations, so the recycled destination must be zero.
+    next.fill(0);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const cell = y * state.columns + x;
@@ -1819,6 +1823,7 @@
       }
     }
     options.applyBoundaries?.(next);
+    state.nextPopulations = state.populations;
     state.populations = next;
   }
 
@@ -1895,6 +1900,8 @@
         streamlineClip: aerodynamicStreamlineClip(solid, columns, rows, w / columns, h / rows),
         streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
+        nextPopulations: new Float32Array(populations.length),
+        postCollision: new Float32Array(populations.length),
         velocityX: new Float32Array(cellCount),
         velocityY: new Float32Array(cellCount),
         density: new Float32Array(cellCount),
@@ -2258,6 +2265,8 @@
         key,
         ...grid,
         populations,
+        nextPopulations: new Float32Array(populations.length),
+        postCollision: new Float32Array(populations.length),
         inlet,
         outlet,
         punctuation: new Uint8Array(grid.active.length),
@@ -2339,11 +2348,14 @@
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
       [[0, stop(counterclockwise)], [0.5, stop(slow)], [1, stop(clockwise)]],
       "Speed also brightens the field");
-    const fieldCanvas = document.createElement("canvas");
-    fieldCanvas.width = state.columns;
-    fieldCanvas.height = state.rows;
-    const fieldContext = fieldCanvas.getContext("2d");
-    const image = fieldContext.createImageData(state.columns, state.rows);
+    if (!state.field) {
+      const canvas = document.createElement("canvas");
+      canvas.width = state.columns;
+      canvas.height = state.rows;
+      const context = canvas.getContext("2d");
+      state.field = { canvas, context, image: context.createImageData(state.columns, state.rows) };
+    }
+    const { canvas: fieldCanvas, context: fieldContext, image } = state.field;
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
