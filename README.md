@@ -59,7 +59,7 @@ The current source includes 24 full-minute experiments.
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Ray optics | total internal reflection through numeral waveguides | refraction through solid glass digits and air-filled counters |
-| Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
+| Coupled pendulums | Four rigid numeral plates exchange energy through three springs, including a spring across the hour–minute gap. Their ink areas and radii of gyration determine mass and inertia. | — |
 | Magnetism | — | a Poisson-solved stray field driven by an underlying zero-temperature random-field Ising model of the numeral magnetization |
 | Foam | A sealed 2-D lattice foam coarsens through gas exchange and film relaxation. Each stroke confines its own gas. | — |
 | Solidification | directional grain growth through the numeral material | chilled numeral walls solidifying an exterior melt |

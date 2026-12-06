@@ -5,108 +5,122 @@
   const gravity = 9.81;
   const caches = new WeakMap();
 
-  function newPair(a, b, pitch) {
-    // A physical pendulum has equivalent length d + Rg²/d. Match the two periods.
-    const unit = pitch;
-    const radius = [a, b].map((g) => g.radius2 / (unit * unit));
+  function newChain(glyphs, pitch) {
+    // Choose each suspension distance for the same small-angle natural period.
+    const radius = glyphs.map(g => g.radius2 / (pitch * pitch));
     const length = Math.max(1.32, 2 * Math.sqrt(Math.max(...radius)) + 0.04);
-    const bodies = [a, b].map((g, i) => {
+    const bodies = glyphs.map((g, i) => {
       const d = (length + Math.sqrt(length * length - 4 * radius[i])) / 2;
-      return { g, d, inertia: g.mass * (radius[i] + d * d), px: g.x / unit, py: g.y / unit - d };
+      return { g, d, inertia: g.mass * (radius[i] + d * d), px: g.x / pitch, py: g.y / pitch - d };
     });
-    const springY = Math.max(...bodies.map((p) => p.py)) + 0.25;
+    const springY = Math.max(...bodies.map(p => p.py)) + 0.25;
     for (const body of bodies) body.lever = springY - body.py;
-    const rest = bodies[1].px - bodies[0].px;
-    // Set a beat interval of about 16 s for two matched plates.
     const natural = Math.sqrt(gravity / length);
     const split = Math.PI / 16;
-    const k =
-      ((natural + split) ** 2 - natural ** 2) / bodies.reduce((sum, p) => sum + p.lever ** 2 / p.inertia, 0);
-    const gap = Math.max(0.05, (b.minX - a.maxX) / pitch);
+    const rests = bodies.slice(1).map((b, i) => b.px - bodies[i].px);
+    const referenceRest = Math.min(...rests);
+    const links = rests.map((rest, i) => {
+      const mobility = [bodies[i], bodies[i + 1]].reduce((sum, p) => sum + p.lever ** 2 / p.inertia, 0);
+      const k = ((natural + split) ** 2 - natural ** 2) / mobility * referenceRest / rest;
+      return { a: i, b: i + 1, rest, k };
+    });
+    const gap = Math.max(0.05, Math.min(...glyphs.slice(1).map((g, i) => (g.minX - glyphs[i].maxX) / pitch)));
     const swing = Math.min(0.135, gap / (Math.SQRT2 * (length + 0.6)));
-    return { bodies, rest, k, natural, swing, theta: [0, 0], v: [natural * swing, 0], step: 0 };
+    const initialVelocity = bodies.map((_, i) => i === 0 ? natural * swing : 0);
+    return { bodies, links, initialVelocity, theta: bodies.map(() => 0), v: [...initialVelocity], torque: bodies.map(() => 0), step: 0 };
   }
 
   function joint(body, angle) {
     return { x: body.px + body.lever * Math.sin(angle), y: body.py + body.lever * Math.cos(angle) };
   }
 
-  function advance(pair, time, dissipate = true) {
+  function energy(chain) {
+    let total = 0;
+    for (let i = 0; i < chain.bodies.length; i++) {
+      const p = chain.bodies[i];
+      total += 0.5 * p.inertia * chain.v[i] ** 2 + p.g.mass * gravity * p.d * (1 - Math.cos(chain.theta[i]));
+    }
+    for (const { a, b, k, rest } of chain.links) {
+      const left = joint(chain.bodies[a], chain.theta[a]), right = joint(chain.bodies[b], chain.theta[b]);
+      total += 0.5 * k * (Math.hypot(right.x - left.x, right.y - left.y) - rest) ** 2;
+    }
+    return total;
+  }
+
+  function advance(chain, time, dissipate = true) {
     const target = Math.round(time / dt);
-    if (target < pair.step) {
-      pair.step = 0;
-      pair.theta = [0, 0];
-      pair.v = [pair.natural * pair.swing, 0];
+    const { bodies, links, theta, v, torque } = chain;
+    if (target < chain.step) {
+      chain.step = 0;
+      theta.fill(0);
+      for (let i = 0; i < bodies.length; i++) v[i] = chain.initialVelocity[i];
     }
-    while (pair.step < target) {
-      const [a, b] = pair.bodies.map((p, i) => joint(p, pair.theta[i]));
-      const dx = b.x - a.x,
-        dy = b.y - a.y;
-      const distance = Math.hypot(dx, dy);
-      const force = (pair.k * (distance - pair.rest)) / distance;
-      const damping = dissipate ? 0.012 + Math.min(1, Math.max(0, (pair.step * dt - 47) / 4)) * 1.45 : 0;
-      for (let i = 0; i < 2; i++) {
-        const p = pair.bodies[i],
-          angle = pair.theta[i];
-        const springTorque = (i ? -1 : 1) * force * p.lever * (dx * Math.cos(angle) - dy * Math.sin(angle));
-        const torque = springTorque - p.g.mass * gravity * p.d * Math.sin(angle);
-        pair.v[i] += dt * (torque / p.inertia - damping * pair.v[i]);
-        pair.theta[i] += dt * pair.v[i];
+    while (chain.step < target) {
+      const points = bodies.map((p, i) => joint(p, theta[i]));
+      torque.fill(0);
+      for (const { a, b, k, rest } of links) {
+        const dx = points[b].x - points[a].x, dy = points[b].y - points[a].y;
+        const distance = Math.hypot(dx, dy);
+        const force = k * (distance - rest) / Math.max(1e-8, distance);
+        torque[a] += force * bodies[a].lever * (dx * Math.cos(theta[a]) - dy * Math.sin(theta[a]));
+        torque[b] -= force * bodies[b].lever * (dx * Math.cos(theta[b]) - dy * Math.sin(theta[b]));
       }
-      pair.step++;
+      const damping = dissipate ? 0.012 + Math.min(1, Math.max(0, (chain.step * dt - 47) / 4)) * 1.45 : 0;
+      for (let i = 0; i < bodies.length; i++) {
+        const p = bodies[i];
+        const acceleration = (torque[i] - p.g.mass * gravity * p.d * Math.sin(theta[i])) / p.inertia;
+        v[i] += dt * (acceleration - damping * v[i]);
+        theta[i] += dt * v[i];
+      }
+      chain.step++;
     }
-    return pair;
+    return chain;
   }
 
   function draw({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
     const geo = glyphGeometry(mask);
-    if (!caches.has(mask))
-      caches.set(mask, [
-        newPair(geo.glyphs[0], geo.glyphs[1], geo.pitch),
-        newPair(geo.glyphs[2], geo.glyphs[3], geo.pitch)
-      ]);
-    const pairs = caches.get(mask);
-    const t = 60 * progress,
-      unit = geo.pitch;
+    if (!caches.has(mask)) caches.set(mask, newChain(geo.glyphs, geo.pitch));
+    const chain = caches.get(mask);
+    const t = 60 * progress, unit = geo.pitch;
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
+    advance(chain, t);
+    const points = chain.bodies.map((p, i) => joint(p, chain.theta[i]));
     ctx.save();
     ctx.globalAlpha = opacity;
     ctx.lineWidth = Math.max(1.2, unit * 0.012);
-    for (const pair of pairs) {
-      advance(pair, t);
-      const points = pair.bodies.map((p, i) => joint(p, pair.theta[i]));
+    for (const { a, b } of chain.links) {
       ctx.save();
-      const dx = points[1].x - points[0].x,
-        dy = points[1].y - points[0].y;
-      ctx.translate(points[0].x * unit, points[0].y * unit);
+      const dx = points[b].x - points[a].x,
+        dy = points[b].y - points[a].y;
+      ctx.translate(points[a].x * unit, points[a].y * unit);
       ctx.rotate(Math.atan2(dy, dx));
       ctx.strokeStyle = colors.orange;
       spring(ctx, 0, Math.hypot(dx, dy) * unit, 0, unit * 0.024);
       ctx.restore();
-      pair.bodies.forEach((body, i) => {
-        const x = body.px * unit,
-          y = body.py * unit;
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(-pair.theta[i]);
-        ctx.translate(-x, -y);
-        ctx.strokeStyle = colors.cyan;
-        line(ctx, x, y, body.g.x, body.g.y);
-        ctx.globalAlpha = 1;
-        plate(ctx, geo, body.g, colors, opacity * 0.65);
-        ctx.restore();
-        ctx.fillStyle = colors.paper;
-        ctx.beginPath();
-        ctx.arc(x, y, Math.max(2, unit * 0.027), 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.strokeStyle = colors.cyanDim;
-        line(ctx, x - unit * 0.11, y - unit * 0.035, x + unit * 0.11, y - unit * 0.035);
-      });
     }
+    chain.bodies.forEach((body, i) => {
+      const x = body.px * unit,
+        y = body.py * unit;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(-chain.theta[i]);
+      ctx.translate(-x, -y);
+      ctx.strokeStyle = colors.cyan;
+      line(ctx, x, y, body.g.x, body.g.y);
+      ctx.globalAlpha = 1;
+      plate(ctx, geo, body.g, colors, opacity * 0.65);
+      ctx.restore();
+      ctx.fillStyle = colors.paper;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(2, unit * 0.027), 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = colors.cyanDim;
+      line(ctx, x - unit * 0.11, y - unit * 0.035, x + unit * 0.11, y - unit * 0.035);
+    });
     ctx.restore();
-    const angles = pairs.flatMap((pair) => pair.theta);
+    const angles = [...chain.theta];
     if (sceneGeometry) {
-      const bodies = pairs.flatMap((pair) => pair.bodies);
+      const { bodies } = chain;
       sceneGeometry.plateDisplacement = (i, x, y) => {
         const rx = x - bodies[i].px * unit,
           ry = y - bodies[i].py * unit;
@@ -116,13 +130,12 @@
       };
     }
     return {
-      values: { angles, angularVelocity: pairs.flatMap((pair) => pair.v) },
-      readout: `COUPLED PHYSICAL PENDULUMS · TWO SPRING-LINKED PAIRS\n${t >= 47 ? "DAMPED RETURN" : "ENERGY EXCHANGE"} · FIRST PAIR ${angles
-        .slice(0, 2)
-        .map((x) => ((x * 180) / Math.PI).toFixed(1) + "°")
+      values: { angles, angularVelocity: [...chain.v], links: chain.links.map(({ a, b }) => [a + 1, b + 1]) },
+      readout: `COUPLED PHYSICAL PENDULUMS · FOUR-PLATE CHAIN · THREE SPRINGS\n${t >= 47 ? "DAMPED RETURN" : "ENERGY EXCHANGE"} · ANGLES ${angles
+        .map(x => ((x * 180) / Math.PI).toFixed(1) + "°")
         .join(" / ")}`
     };
   }
-  root.NumeralPendulums = { newPair, advance, joint, draw };
+  root.NumeralPendulums = { newChain, advance, joint, energy, draw };
   if (typeof module === "object" && module.exports) module.exports = root.NumeralPendulums;
 })(globalThis);
