@@ -657,7 +657,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => mixColor(COLORS.cyan, COLORS.orange, state.sourceTemperature, 0.42)
+      () => mixColor(COLORS.cyan, COLORS.orange, state.sourceTemperature, 0.56)
     );
     ctx.restore();
     return `EXPLICIT HEAT EQUATION · NUMERAL-SHAPED DIRICHLET HEATERS\nα ${state.diffusivityM2S.toExponential(1)} m²/s · t ${(progress * 60).toFixed(1)} s · THEATER ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / state.temperature.length).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
@@ -1101,7 +1101,7 @@
     prepareScene(env, "wavescattering");
     const state = waveScatteringState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
-    const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers");
+    const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
     const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.wavescattering = {
       sourceKind: "top-edge-incident-ricker",
@@ -1627,7 +1627,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => rgba(COLORS.cyan, 0.38)
+      () => rgba(COLORS.cyan, 0.54)
     );
     ctx.restore();
     const seedX = state.seedCell >= 0 ? state.seedCell % state.columns : -1;
@@ -5276,7 +5276,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => rgba(COLORS.paper, 0.06 + drive * 0.34)
+      () => rgba(COLORS.paper, 0.29 + drive * 0.11)
     );
     ctx.restore();
 
