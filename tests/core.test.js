@@ -12,7 +12,8 @@ test("registers the numeral experiments and the existing physical modes once", (
   }
   for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
     "springchain", "optics", "pendulums", "magneticfield", "foam",
-    "solidification", "solidificationfield"]) {
+    "solidification", "solidificationfield", "softvoidcompression", "softstructural",
+    "softvoidfracture", "softfracture", "softseismic"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
 });

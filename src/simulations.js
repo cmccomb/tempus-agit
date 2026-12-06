@@ -3877,6 +3877,14 @@
     };
   }
 
+  function drawSoftStructure(mode, negativeSpace, fracture) {
+    return experimentDrawer((env, colors) => {
+      const mask = negativeSpace ? negativeSpaceMask(env.mask, env.w, env.h) : env.mask;
+      prepareScene(env, mode);
+      return globalThis.SoftStructures.drawStatic({ ...env, mask }, colors, fracture);
+    });
+  }
+
   const DRAWERS = Object.freeze({
     thermal: drawThermal,
     thermalfield: drawThermalField,
@@ -3898,6 +3906,15 @@
     voidfracture: drawVoidFracture,
     structural: drawStructural,
     fracture: drawFracture,
+    softvoidcompression: drawSoftStructure("softvoidcompression", true, false),
+    softstructural: drawSoftStructure("softstructural", false, false),
+    softvoidfracture: drawSoftStructure("softvoidfracture", true, true),
+    softfracture: drawSoftStructure("softfracture", false, true),
+    softseismic: experimentDrawer((env, colors) => {
+      prepareScene(env, "softseismic");
+      const state = seismicState(env.mask, env.seed, env.w, env.h, env.progress);
+      return globalThis.SoftStructures.drawShear(env, colors, state);
+    }),
     granular: drawGranular,
     granularflow: drawGranularFlow,
     electrostatics: drawElectrostatics
