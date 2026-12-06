@@ -123,7 +123,7 @@
   function drawCalibrationGrid(env, alpha = 0.05, spacing = 64) {
     const { ctx, w, h } = env;
     ctx.save();
-    ctx.strokeStyle = `rgba(222, 233, 236, ${alpha})`;
+    ctx.strokeStyle = rgba(COLORS.paper, alpha);
     ctx.lineWidth = 0.6;
     for (let x = spacing / 2; x < w; x += spacing) line(ctx, x, 0, x, h);
     for (let y = spacing / 2; y < h; y += spacing) line(ctx, 0, y, w, y);
@@ -2334,10 +2334,13 @@
     const reynolds = state.inletVelocity * hydraulicDiameter / kinematicViscosity;
     let maximumVorticity = 0;
     const swirlLimit = 0.026;
-    const slow = [84, 116, 125], clockwise = [217, 146, 91], counterclockwise = [155, 191, 202];
-    const stop = rgb => `rgb(${rgb.join(",")})`;
+    const channels = hex => [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16));
+    const slow = channels(COLORS.cyanDim);
+    const clockwise = channels(COLORS.orange);
+    const counterclockwise = channels(COLORS.cyan);
+    const speedHighlight = channels(COLORS.paper);
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
-      [[0, stop(counterclockwise)], [0.5, stop(slow)], [1, stop(clockwise)]],
+      [[0, COLORS.cyan], [0.5, COLORS.cyanDim], [1, COLORS.orange]],
       "Speed also brightens the field");
     const fieldCanvas = document.createElement("canvas");
     fieldCanvas.width = state.columns;
@@ -2366,9 +2369,9 @@
         const endpoint = vorticity >= 0 ? clockwise : counterclockwise;
         const color = slow.map((channel, i) => lerp(channel, endpoint[i], swirl));
         const offset = cell * 4;
-        image.data[offset] = Math.round(lerp(color[0], 231, speedLevel * 0.3));
-        image.data[offset + 1] = Math.round(lerp(color[1], 236, speedLevel * 0.3));
-        image.data[offset + 2] = Math.round(lerp(color[2], 238, speedLevel * 0.3));
+        image.data[offset] = Math.round(lerp(color[0], speedHighlight[0], speedLevel * 0.3));
+        image.data[offset + 1] = Math.round(lerp(color[1], speedHighlight[1], speedLevel * 0.3));
+        image.data[offset + 2] = Math.round(lerp(color[2], speedHighlight[2], speedLevel * 0.3));
         image.data[offset + 3] = Math.round(10 + speedLevel * 82 + swirl * 22);
       }
     }
