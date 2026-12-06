@@ -178,27 +178,39 @@ try {
   }
   console.log("drivenwave", JSON.stringify({ rest: drivenWaveRest, active: drivenWave, late: drivenWaveLate }));
 
+  for (const [width, height, clock] of [[1280, 720, "14:48"], [1280, 720, "08:08"], [640, 380, "11:11"]]) {
+    await page.setViewportSize({ width, height });
+    const first = await visit("thermal", 0.125, clock);
+    const between = await visit("thermal", 0.25, clock);
+    const second = await visit("thermal", 0.375, clock);
+    const expectingPeaks = [[first, 0], [second, 1]];
+    if (expectingPeaks.some(([state, warm]) => state?.siteRule !== "geodesic-double-sweep-tip-pairs"
+      || state.componentCount !== 4
+      || state.patchCellCounts.some(count => count < 32)
+      || state.periodSeconds !== 30
+      || state.boundaryTemperatures[warm] < 0.99
+      || state.boundaryTemperatures[1 - warm] > 0.081
+      || state.sites.some(site => site.geodesicDistance < 20 || site.separationToSpan < 0.55
+        || site.tipTemperatures[warm] < 0.99
+        || site.tipTemperatures[1 - warm] > 0.081
+        || site.inboardTemperatures[warm] <= 0.09
+        || site.tipTemperatures[warm] <= site.inboardTemperatures[warm]))
+      || between.boundaryTemperatures.some(t => t > 0.081)
+      || between.sites.some(site => site.inboardTemperatures[0] < 0.09)) {
+      throw new Error(`Each thermal pair must alternate, with a delayed inboard response at ${width} × ${height}, ${clock}: ${JSON.stringify({ first, between, second })}`);
+    }
+    console.log(`thermal-tips-${width}-${clock}`, JSON.stringify({ first, between, second }));
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   const distalSiteClocks = ["12:34", "01:23", "04:56", "07:08", "09:18"];
   for (const clock of distalSiteClocks) {
-    const thermal = await visit("thermal", 0.25, clock);
-    if (thermal?.siteRule !== "farthest-material-path-from-inboard-mid-stroke"
-      || thermal.componentCount !== 4
-      || thermal.sourceCellCount < 32
-      || thermal.sinkCellCount < 32
-      || thermal.periodSeconds !== 30
-      || thermal.sourceTemperature < 0.99
-      || thermal.sites.some((site) => site.distalOnTopRow
-        || site.geodesicDistance < 20
-        || site.probeTemperatures.length !== 5
-        || site.probeTemperatures[0] <= site.probeTemperatures[1])) {
-      throw new Error(`Thermal sources must be localized at intrinsic distal sites for ${clock}: ${JSON.stringify(thermal)}`);
-    }
     const wave = await visit("wave", 0.12, clock);
     if (wave?.sourceKind !== "distal-point-interior-ricker"
       || wave.sourceDomain !== "numeral-interior-only"
       || wave.exteriorActiveCellCount !== 0
       || wave.exteriorEnergy !== 0
-      || wave.siteRule !== thermal.siteRule
+      || wave.siteRule !== "farthest-material-path-from-inboard-mid-stroke"
       || wave.componentCount !== 4
       || wave.sourceCellCount < 60
       || wave.energy <= 1
@@ -209,12 +221,7 @@ try {
         || site.meanEnergy <= 1e-5)) {
       throw new Error(`Wave pulses must launch from each intrinsic distal site for ${clock}: ${JSON.stringify(wave)}`);
     }
-    console.log(`distal-sites-${clock}`, JSON.stringify({ thermal, wave }));
-  }
-  const thermalCooling = await visit("thermal", 0.5, "12:34");
-  if (thermalCooling.sourceTemperature > 0.081
-    || thermalCooling.sites.some((site) => site.probeTemperatures[1] <= thermalCooling.sourceTemperature + 0.01)) {
-    throw new Error(`Thermal diffusion must lag the cooling source along each connected stroke: ${JSON.stringify(thermalCooling)}`);
+    console.log(`distal-sites-${clock}`, JSON.stringify(wave));
   }
   const quietWave = await visit("wave", 0, "12:34");
   if (quietWave.energy !== 0 || quietWave.maximumDisplacement !== 0

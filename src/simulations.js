@@ -389,6 +389,50 @@
     return { x: fluxX / weightSum, y: fluxY / weightSum };
   }
 
+  function thermalTipPairs(grid) {
+    const { active, columns, rows } = grid;
+    const { componentForCell, components, sites } = intrinsicDistalSites(active, columns, rows);
+    const reservoirs = new Uint8Array(active.length);
+    const pairs = sites.map((site) => {
+      const { componentIndex } = site;
+      const cells = components[componentIndex];
+      const { minimumX, maximumX, minimumY, maximumY } = site.bounds;
+      const span = Math.max(maximumX - minimumX, maximumY - minimumY);
+      const screenDistance = (a, b) => (a % columns - b % columns) ** 2
+        + (Math.floor(a / columns) - Math.floor(b / columns)) ** 2;
+      const distanceFrom = cell => intrinsicDistances(componentForCell, componentIndex, cell, columns, rows);
+      const farthest = (start, { distance }) => {
+        let best = start;
+        for (const cell of cells) {
+          // Opposite sides of the same narrow stencil opening can be far
+          // along the stroke yet appear to be one heated region.
+          if (screenDistance(start, cell) < (0.55 * span) ** 2) continue;
+          if (distance[cell] > distance[best]
+              || (distance[cell] === distance[best] && screenDistance(start, cell) > screenDistance(start, best))) best = cell;
+        }
+        return best;
+      };
+      // Double sweep through material. On a loop use separated rim regions
+      // instead of relying on terminal nodes.
+      const first = farthest(site.distal, distanceFrom(site.distal));
+      const fromFirst = distanceFrom(first);
+      const second = farthest(first, fromFirst);
+      const path = [second];
+      while (path.at(-1) !== first) path.push(fromFirst.previous[path.at(-1)]);
+      path.reverse();
+      const radius = Math.min(3, Math.floor((path.length - 2) / 2));
+      for (const [index, tip] of [first, second].entries()) {
+        for (const cell of intrinsicNeighborhood(componentForCell, componentIndex, tip, columns, rows, radius)) {
+          reservoirs[cell] = index + 1;
+        }
+      }
+      const offset = Math.min(radius + 3, Math.floor((path.length - 1) / 2));
+      return { first, second, distance: path.length - 1, separation: Math.sqrt(screenDistance(first, second)) / span,
+        nearFirst: path[offset], nearSecond: path[path.length - 1 - offset] };
+    });
+    return { reservoirs, pairs };
+  }
+
   let thermalCache = null;
 
   function thermalState(mask, w, h, seed, progress) {
@@ -398,29 +442,9 @@
       const rows = Math.max(72, Math.round(columns * h / w));
       const grid = buildMaskGrid(mask, w, h, columns, rows);
       const temperature = new Float32Array(grid.active.length);
-      const sourceBoundary = new Uint8Array(grid.active.length);
-      const sinkBoundary = new Uint8Array(grid.active.length);
-      const intrinsicSites = intrinsicDistalSites(grid.active, grid.columns, grid.rows);
+      const { reservoirs, pairs } = thermalTipPairs(grid);
       for (let index = 0; index < grid.active.length; index += 1) {
         if (grid.active[index]) temperature[index] = 0.08;
-      }
-      for (const site of intrinsicSites.sites) {
-        for (const cell of intrinsicNeighborhood(
-          intrinsicSites.componentForCell,
-          site.componentIndex,
-          site.distal,
-          grid.columns,
-          grid.rows,
-          3
-        )) sourceBoundary[cell] = 1;
-        for (const cell of intrinsicNeighborhood(
-          intrinsicSites.componentForCell,
-          site.componentIndex,
-          site.proximal,
-          grid.columns,
-          grid.rows,
-          3
-        )) sinkBoundary[cell] = 1;
       }
       const diffusivityM2S = 1.1e-5;
       const dxM = 0.24 / grid.columns;
@@ -430,15 +454,14 @@
         key,
         ...grid,
         temperature,
-        sourceBoundary,
-        sinkBoundary,
-        intrinsicSites,
+        reservoirs,
+        pairs,
         diffusivityM2S,
         dtS,
         totalSteps,
         step: 0,
         progress: 0,
-        sourceTemperature: 0.08
+        boundaryTemperatures: [0.08, 0.08]
       };
     }
 
@@ -446,17 +469,17 @@
     while (thermalCache.step < targetStep) {
       const next = new Float32Array(thermalCache.temperature.length);
       const phase = (thermalCache.step + 1) / thermalCache.totalSteps;
-      const sourceTemperature = 0.08 + 0.92 * Math.pow(Math.sin(TAU * phase), 2);
+      const drive = Math.sin(2 * TAU * phase);
+      // Opposite half-waves, squared for smoothly matched slopes when a
+      // reservoir returns to baseline. Each warm pulse repeats at 30 s.
+      const boundaryTemperatures = [0.08 + 0.92 * Math.max(0, drive) ** 2, 0.08 + 0.92 * Math.max(0, -drive) ** 2];
       for (let y = 0; y < thermalCache.rows; y += 1) {
         for (let x = 0; x < thermalCache.columns; x += 1) {
           const index = y * thermalCache.columns + x;
           if (!thermalCache.active[index]) continue;
-          if (thermalCache.sourceBoundary[index]) {
-            next[index] = sourceTemperature;
-            continue;
-          }
-          if (thermalCache.sinkBoundary[index]) {
-            next[index] = 0.08;
+          const reservoir = thermalCache.reservoirs[index];
+          if (reservoir) {
+            next[index] = boundaryTemperatures[reservoir - 1];
             continue;
           }
           const center = thermalCache.temperature[index];
@@ -469,7 +492,7 @@
         }
       }
       thermalCache.temperature = next;
-      thermalCache.sourceTemperature = sourceTemperature;
+      thermalCache.boundaryTemperatures = boundaryTemperatures;
       thermalCache.step += 1;
     }
     thermalCache.progress = progress;
@@ -523,27 +546,22 @@
       }
     }
     ctx.restore();
-    const siteTelemetry = state.intrinsicSites.sites.map((site) => ({
-      componentIndex: site.componentIndex,
-      cellCount: site.cellCount,
-      proximal: { x: site.proximal % state.columns, y: Math.floor(site.proximal / state.columns) },
-      distal: { x: site.distal % state.columns, y: Math.floor(site.distal / state.columns) },
-      bounds: site.bounds,
-      geodesicDistance: site.geodesicDistance,
-      distanceToHeightRatio: site.geodesicDistance / Math.max(1, site.bounds.maximumY - site.bounds.minimumY),
-      distalOnTopRow: Math.floor(site.distal / state.columns) <= site.bounds.minimumY + 1,
-      probeTemperatures: site.probeCells.map((cell) => state.temperature[cell])
-    }));
+    const coordinates = (cell) => ({ x: cell % state.columns, y: Math.floor(cell / state.columns) });
     simulationTelemetry.thermal = {
-      siteRule: "farthest-material-path-from-inboard-mid-stroke",
-      componentCount: siteTelemetry.length,
-      sourceCellCount: state.sourceBoundary.reduce((sum, value) => sum + value, 0),
-      sinkCellCount: state.sinkBoundary.reduce((sum, value) => sum + value, 0),
-      sourceTemperature: state.sourceTemperature,
+      siteRule: "geodesic-double-sweep-tip-pairs",
+      componentCount: state.pairs.length,
+      patchCellCounts: [1, 2].map(id => state.reservoirs.reduce((sum, value) => sum + Number(value === id), 0)),
+      boundaryTemperatures: state.boundaryTemperatures,
       periodSeconds: 30,
-      sites: siteTelemetry
+      sites: state.pairs.map(({ first, second, distance, separation, nearFirst, nearSecond }) => ({
+        tips: [coordinates(first), coordinates(second)],
+        geodesicDistance: distance,
+        separationToSpan: separation,
+        tipTemperatures: [state.temperature[first], state.temperature[second]],
+        inboardTemperatures: [state.temperature[nearFirst], state.temperature[nearSecond]]
+      }))
     };
-    return `TRANSIENT HEAT EQUATION · LOCAL GEODESIC SOURCE/SINK PAIRS\nt ${(state.step * state.dtS).toFixed(1)} s · TSOURCE ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
+    return `TRANSIENT HEAT EQUATION · ALTERNATING NUMERAL TIPS\nt ${(state.step * state.dtS).toFixed(1)} s · TIP T ${state.boundaryTemperatures.map(t => t.toFixed(2)).join(" / ")} · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
 
   let thermalFieldCache = null;
