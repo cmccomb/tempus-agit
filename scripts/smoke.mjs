@@ -79,10 +79,26 @@ try {
     const shape = await page.evaluate(() => new Promise(resolve => {
       const draw = window.ChronoSimulations.draw;
       window.ChronoSimulations.draw = (activeMode, env) => {
+        const poses = new Map();
+        const strokeText = env.ctx.strokeText;
+        if (activeMode === "pendulums" || activeMode === "springchain") {
+          env.ctx.strokeText = function (text, x, y, ...rest) {
+            if (/^[0-9]$/.test(text)) poses.set(env.mask.slotAt(x), this.getTransform());
+            return strokeText.call(this, text, x, y, ...rest);
+          };
+        }
         const readout = draw(activeMode, env);
+        env.ctx.strokeText = strokeText;
         window.ChronoSimulations.draw = draw;
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
+          platesAligned: !env.geometry.plateDisplacement || (poses.size === 4 && loops.every(loop => {
+            const p = loop.points[0];
+            const pose = poses.get(loop.slot);
+            if (!pose) return false;
+            const drawn = pose.transformPoint(new DOMPoint(p.x, p.y));
+            return Math.hypot(drawn.x / env.dpr - p.x - p.dx, drawn.y / env.dpr - p.y - p.dy) < 0.001;
+          })),
           slots: new Set(loops.map(loop => loop.slot)).size,
           counters: loops.filter(loop => loop.slot === env.mask.slotAt(env.mask.bounds.right) && loop.hole).length,
           separatorSlot: env.mask.slotAt(env.w * 0.5),
@@ -94,7 +110,7 @@ try {
         return readout;
       };
     }));
-    if (shape.slots !== 4 || shape.counters !== 2 || shape.separatorSlot !== null
+    if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 2 || shape.separatorSlot !== null
       || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }
