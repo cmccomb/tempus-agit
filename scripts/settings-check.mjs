@@ -31,6 +31,10 @@ try {
     throw new Error("Settings did not open through the native bridge entry point");
   }
 
+  const options = await page.locator('input[name="enabled-mode"]').evaluateAll(inputs => inputs.map(input => input.value));
+  if (options.length !== 28 || options.join(",") !== Catalog.MODES.join(",")) {
+    throw new Error(`Expected 28 selectable modes in catalog order: ${options.join(",")}`);
+  }
   await page.selectOption("#color-scheme", "oxide");
   await page.locator("#rotation-minutes").fill("2");
   await page.locator("#rotation-minutes").blur();
@@ -137,6 +141,13 @@ try {
       saved: { enabledModes: ["waveguide", "orbital", "optics", "magneticfield", "magnetism", "thermal"], rotationMinutes: 3 },
       enabled: ["thermal", "optics", "magneticfield"],
       rotation: "3"
+    },
+    {
+      key: "tempus-agit:v0.8:settings",
+      urlMode: "magnetism",
+      saved: { enabledModes: ["softvoidcompression", "magnetism", "optics", "waveguide", "orbital"], rotationMinutes: 4 },
+      enabled: ["optics", "softvoidcompression"],
+      rotation: "4"
     }
   ];
   for (const { key, urlMode, saved, enabled, rotation } of removedModeSettings) {

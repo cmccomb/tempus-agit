@@ -87,7 +87,17 @@ try {
       window.ChronoSimulations.draw = (activeMode, env) => {
         const poses = new Map();
         const strokeText = env.ctx.strokeText;
-        if (activeMode === "pendulums" || activeMode === "springchain") {
+        const rigidPlates = activeMode === "pendulums" || activeMode === "springchain";
+        const foreground = env.fg;
+        const closePath = foreground.closePath;
+        let closedFixtures = 0;
+        if (activeMode.startsWith("soft")) {
+          foreground.closePath = function () {
+            closedFixtures += 1;
+            return closePath.call(this);
+          };
+        }
+        if (rigidPlates) {
           env.ctx.strokeText = function (text, x, y, ...rest) {
             if (/^[0-9]$/.test(text)) poses.set(env.mask.slotAt(x), this.getTransform());
             return strokeText.call(this, text, x, y, ...rest);
@@ -95,16 +105,18 @@ try {
         }
         const readout = draw(activeMode, env);
         env.ctx.strokeText = strokeText;
+        foreground.closePath = closePath;
         window.ChronoSimulations.draw = draw;
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
-          platesAligned: !poses.size || (poses.size === 4 && loops.every(loop => {
+          platesAligned: !rigidPlates || (poses.size === 4 && loops.every(loop => {
             const p = loop.points[0];
             const pose = poses.get(loop.slot);
             if (!pose) return false;
             const drawn = pose.transformPoint(new DOMPoint(p.x, p.y));
             return Math.hypot(drawn.x / env.dpr - p.x - p.dx, drawn.y / env.dpr - p.y - p.dy) < 0.001;
           })),
+          closedFixtures,
           slots: new Set(loops.map(loop => loop.slot)).size,
           counters: loops.filter(loop => loop.slot === 3 && loop.hole).length,
           font: env.mask.font,
@@ -122,6 +134,7 @@ try {
         return readout;
       };
     }));
+    if (mode.startsWith("soft") && shape.closedFixtures) throw new Error(`Unexpected closed fixture path in ${mode}`);
     if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 0 || shape.separatorSlot !== null
       || !shape.font.includes("Tempus Round") || !shape.fontLoaded || shape.gapWidth >= shape.digitWidth
       || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {

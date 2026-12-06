@@ -10,6 +10,7 @@
   const plateTraction = 0.012;
   const tensionStrain = 0.055;
   const shearMotionScale = 22;
+  const planeStressLimit = 0.08;
   const scenes = new WeakMap();
 
   function sampleMesh(mask, spacing, seamY) {
@@ -285,7 +286,7 @@
     for (const { id, width } of bottomFace) force[2 * id + 1] = -resultant * width / bottomLength;
     const left = bottomFace[0].id, right = bottomFace.at(-1).id;
     dofs[2 * left] = dofs[2 * left + 1] = dofs[2 * right + 1] = 1;
-    return { pins: [left, right], topFace, bottomFace, topLength, bottomLength, resultant };
+    return { topFace, bottomFace, topLength, bottomLength, resultant };
   }
 
   function create(mask, spacing, fracture = false, seed = 0) {
@@ -479,7 +480,127 @@
     return loops;
   }
 
-  function paintSurface(ctx, state, pose, field, opened, colors) {
+  function stressPalette(state, colors) {
+    const key = [colors.ink, colors.cyanDim, colors.blue, colors.sand, colors.paper].join();
+    if (state.palette?.key === key) return state.palette;
+    const rgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
+    const ink = rgb(colors.ink), low = rgb(colors.cyanDim);
+    const stops = [
+      { at: 0, rgb: low.map((value, i) => value * 0.72 + ink[i] * 0.28) },
+      { at: 0.23, rgb: rgb(colors.blue) },
+      { at: 0.57, rgb: rgb(colors.sand) },
+      { at: 1, rgb: rgb(colors.paper) }
+    ];
+    const table = new Uint8ClampedArray(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const value = i / 255;
+      const upper = stops.findIndex(stop => value <= stop.at && stop.at > 0);
+      const a = stops[upper - 1], b = stops[upper], t = (value - a.at) / (b.at - a.at);
+      for (let c = 0; c < 3; c++) table[3 * i + c] = a.rgb[c] + (b.rgb[c] - a.rgb[c]) * t;
+    }
+    state.palette = { key, stops, table };
+    return state.palette;
+  }
+
+  function recoverNodalStress(state, stress) {
+    // Area-weight adjacent element values for continuous color. The two
+    // sides of a cohesive interface have separate nodes throughout the solve.
+    if (!state.stressProjection) {
+      const totals = new Float64Array(state.nodes.length);
+      const weights = Float64Array.from(state.triangles, ids => {
+        const area = element(state.nodes, ids).area;
+        for (const id of ids) totals[id] += area;
+        return area;
+      });
+      state.stressProjection = { totals, weights, nodal: new Float64Array(state.nodes.length) };
+    }
+    const { totals, weights, nodal } = state.stressProjection;
+    nodal.fill(0);
+    for (let i = 0; i < state.triangles.length; i++) {
+      const contribution = weights[i] * stress[i];
+      for (const node of state.triangles[i]) nodal[node] += contribution;
+    }
+    for (let i = 0; i < nodal.length; i++) if (totals[i]) nodal[i] /= totals[i];
+    return nodal;
+  }
+
+  function stressTexture(state, pose, stress, limit, table, w, h) {
+    const ratio = Math.min(1, 640 / w, 360 / h);
+    if (!state.texture) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(w * ratio);
+      canvas.height = Math.ceil(h * ratio);
+      const renderer = canvas.getContext("2d");
+      state.texture = { canvas, renderer, pixels: renderer.createImageData(canvas.width, canvas.height) };
+    }
+    const { canvas, renderer, pixels } = state.texture;
+    const { width, height, data } = pixels;
+    const { x, y } = pose;
+    const nodal = recoverNodalStress(state, stress);
+    data.fill(0);
+    for (let i = 0; i < state.triangles.length; i++) {
+      const [a, b, c] = state.triangles[i];
+      const ax = x[a] * ratio - 0.5, ay = y[a] * ratio - 0.5;
+      const bx = x[b] * ratio - 0.5, by = y[b] * ratio - 0.5;
+      const cx = x[c] * ratio - 0.5, cy = y[c] * ratio - 0.5;
+      const left = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
+      const right = Math.min(width - 1, Math.floor(Math.max(ax, bx, cx)));
+      const top = Math.max(0, Math.ceil(Math.min(ay, by, cy)));
+      const bottom = Math.min(height - 1, Math.floor(Math.max(ay, by, cy)));
+      const determinant = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      const orient = Math.sign(determinant);
+      if (!orient) continue;
+      const da = (ay - by) * orient, db = (by - cy) * orient, dc = (cy - ay) * orient;
+      const shade = 255 / (Math.abs(determinant) * limit);
+      const sa = nodal[a] * shade, sb = nodal[b] * shade, sc = nodal[c] * shade;
+      for (let row = top; row <= bottom; row++) {
+        let ea = orient * (bx - ax) * (row - ay) + da * (left - ax);
+        let eb = orient * (cx - bx) * (row - by) + db * (left - bx);
+        let ec = orient * (ax - cx) * (row - cy) + dc * (left - cx);
+        let index = 4 * (row * width + left);
+        for (let col = left; col <= right; col++, index += 4) {
+          if (Math.min(ea, eb, ec) >= -1e-5) {
+            const color = 3 * Math.round(Core.clamp(eb * sa + ec * sb + ea * sc, 0, 255));
+            data[index] = table[color];
+            data[index + 1] = table[color + 1];
+            data[index + 2] = table[color + 2];
+            data[index + 3] = 255;
+          }
+          ea += da;
+          eb += db;
+          ec += dc;
+        }
+      }
+    }
+    renderer.putImageData(pixels, 0, 0);
+    return canvas;
+  }
+
+  function drawStressLegend(ctx, palette, label, limit, colors, w, h) {
+    const width = Math.min(132, w * 0.28), right = w * 0.95;
+    const left = right - width, y = h * 0.79;
+    const gradient = ctx.createLinearGradient(left, 0, right, 0);
+    for (const stop of palette.stops) gradient.addColorStop(stop.at, `rgb(${stop.rgb.join(",")})`);
+    ctx.save();
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = colors.paper;
+    ctx.globalAlpha = 0.81;
+    ctx.textAlign = "right";
+    ctx.fillText(label, right, y - 5);
+    ctx.fillStyle = gradient;
+    ctx.globalAlpha = 1;
+    ctx.fillRect(left, y, width, 5);
+    ctx.fillStyle = colors.paper;
+    ctx.globalAlpha = 0.81;
+    ctx.textAlign = "left";
+    ctx.fillText("0", left, y + 16);
+    ctx.textAlign = "right";
+    ctx.fillText(`≥ ${limit.toFixed(limit >= 0.02 ? 2 : 3)}`, right, y + 16);
+    ctx.restore();
+  }
+
+  function paintSurface(ctx, state, pose, stress, limit, opened, colors, w, h) {
     const { x, y } = pose;
     const surface = new Path2D(), split = new Path2D();
     const topology = opened.map(Number).join("");
@@ -500,25 +621,16 @@
       split.moveTo(x[a.lower], y[a.lower]);
       split.lineTo(x[b.lower], y[b.lower]);
     }
-    const top = Math.min(...state.regions.map(region => region.top));
-    const bottom = Math.max(...state.regions.map(region => region.bottom));
-    if (!(top < bottom)) return;
-    const fill = ctx.createLinearGradient(0, top, 0, bottom);
-    fill.addColorStop(0, colors.cyan);
-    fill.addColorStop(0.42, colors.cyanDim);
-    fill.addColorStop(1, colors.blue);
-    const color = ctx.createLinearGradient(0, top, 0, bottom);
-    for (let i = 0; i < field.length; i++) {
-      const alpha = Math.round(Core.clamp(Math.abs(field[i]), 0, 0.8) * 150).toString(16).padStart(2, "0");
-      color.addColorStop((i + 0.5) / field.length, (field[i] < 0 ? colors.blue : colors.orange) + alpha);
-    }
+    const palette = stressPalette(state, colors);
+    const texture = stressTexture(state, pose, stress, limit, palette.table, w, h);
     ctx.save();
-    ctx.globalAlpha = 0.59;
-    ctx.fillStyle = fill;
-    ctx.fill(surface, "evenodd");
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = color;
-    ctx.fill(surface, "evenodd");
+    ctx.save();
+    ctx.clip(surface, "evenodd");
+    ctx.fillStyle = `rgb(${palette.stops[0].rgb.join(",")})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(texture, 0, 0, w, h);
+    ctx.restore();
     ctx.globalAlpha = 0.68;
     ctx.strokeStyle = colors.paper;
     ctx.lineWidth = 1.1;
@@ -529,6 +641,7 @@
     ctx.strokeStyle = colors.sand;
     ctx.stroke(split);
     ctx.restore();
+    return palette;
   }
 
   function fixturePlate(ctx, left, right, y, colors) {
@@ -572,17 +685,6 @@
           }
           ctx.strokeStyle = colors.orange;
           ctx.globalAlpha = 0.55 + load * 0.32;
-        } else {
-          for (let px = left + 13; px < right; px += 21) {
-            ctx.moveTo(px, rail + 2.5);
-            ctx.lineTo(px - 6, rail + 10);
-            ctx.lineTo(px + 6, rail + 10);
-            ctx.closePath();
-          }
-          ctx.moveTo(left, rail + 10);
-          ctx.lineTo(right, rail + 10);
-          ctx.strokeStyle = colors.cyan;
-          ctx.globalAlpha = 0.64;
         }
         ctx.stroke();
       }
@@ -590,36 +692,28 @@
     ctx.restore();
   }
 
-  function drawStabilizers(ctx, state, pose, colors) {
-    if (!state.faceLoad) return;
-    ctx.save();
-    ctx.strokeStyle = colors.cyan;
-    ctx.globalAlpha = 0.7;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    for (const id of state.faceLoad.pins) {
-      const x = pose.x[id], y = pose.y[id] + 1;
-      ctx.moveTo(x, y);
-      ctx.lineTo(x - 6, y + 8);
-      ctx.lineTo(x + 6, y + 8);
-      ctx.closePath();
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
   function measure(state, response, pose, apertureMask) {
     let area = 0, axial = 0, transverse = 0, minAreaRatio = Infinity, outerBulge = 0;
     let apertureMotion = 0, supportError = 0;
-    const heightBins = new Float64Array(9), weights = new Float64Array(9);
-    const top = Math.min(...state.regions.map(region => region.top));
-    const bottom = Math.max(...state.regions.map(region => region.bottom));
-    for (const { ids, gx, gy, area: originalArea } of state.elements) {
-      let ex = 0, ey = 0;
+    const stress = new Float32Array(state.elements.length);
+    let stressIntegral = 0, stressMax = 0;
+    for (let e = 0; e < state.elements.length; e++) {
+      const { ids, gx, gy, area: originalArea } = state.elements[e];
+      let ex = 0, ey = 0, gamma = 0;
       for (let i = 0; i < 3; i++) {
-        ex += gx[i] * response.u[ids[i] * 2] * response.factor;
-        ey += gy[i] * response.u[ids[i] * 2 + 1] * response.factor;
+        const ux = response.u[ids[i] * 2] * response.factor;
+        const uy = response.u[ids[i] * 2 + 1] * response.factor;
+        ex += gx[i] * ux;
+        ey += gy[i] * uy;
+        gamma += gy[i] * ux + gx[i] * uy;
       }
+      const sx = (ex + poisson * ey) / (1 - poisson * poisson);
+      const sy = (ey + poisson * ex) / (1 - poisson * poisson);
+      const tau = gamma / (2 * (1 + poisson));
+      const equivalent = Math.sqrt(sx * sx - sx * sy + sy * sy + 3 * tau * tau);
+      stress[e] = equivalent;
+      stressIntegral += originalArea * equivalent;
+      stressMax = Math.max(stressMax, equivalent);
       area += originalArea;
       axial += originalArea * ey;
       transverse += originalArea * ex;
@@ -627,12 +721,7 @@
       const { x, y } = pose;
       const areaRatio = ((x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a])) / (originalArea * 2);
       minAreaRatio = Math.min(minAreaRatio, areaRatio);
-      const restHeight = (state.nodes[a].y + state.nodes[b].y + state.nodes[c].y) / 3;
-      const bin = Math.min(heightBins.length - 1, Math.floor(heightBins.length * (restHeight - top) / (bottom - top)));
-      heightBins[bin] += originalArea * ey;
-      weights[bin] += originalArea;
     }
-    const levels = heightBins.map((sum, i) => weights[i] ? sum / weights[i] / 0.036 : 0);
     const main = state.fixtures[0]?.region;
     if (main && apertureMask) {
       for (const i of main.ids) {
@@ -645,7 +734,7 @@
         }
       }
     }
-    const scale = state.fracture ? 2 : 2.4;
+    const scale = state.displayScale ?? (state.fracture ? 2 : 2.4);
     for (const { top, bottom } of state.fixtures) {
       for (const i of [...top, ...bottom]) {
         if (!state.dofs[2 * i + 1]) continue;
@@ -653,7 +742,7 @@
         supportError = Math.max(supportError, Math.abs(pose.y[i] - expected));
       }
     }
-    return { levels, materialArea: area, axialStrain: axial / area, transverseStrain: transverse / area,
+    return { stress, stressMean: stressIntegral / area, stressMax, materialArea: area, axialStrain: axial / area, transverseStrain: transverse / area,
       minAreaRatio, outerBulge, apertureMotion, supportError };
   }
 
@@ -665,7 +754,7 @@
   }
 
   function drawStatic(env, colors, fracture) {
-    const { mask, progress, ctx, fg, seed, geometry } = env;
+    const { mask, progress, ctx, fg, seed, geometry, w, h } = env;
     let modes = scenes.get(mask);
     if (!modes) scenes.set(mask, modes = new Map());
     let state = modes.get(fracture);
@@ -678,7 +767,7 @@
     const scale = state.displayScale;
     const response = sample(state, progress, env.seek);
     const pose = positions(state, response, scale);
-    const { levels, ...measurements } = measure(state, response, pose, mask.voidMask);
+    const { stress, ...measurements } = measure(state, response, pose, mask.voidMask);
     const damage = new Map(state.links.map((link, i) => [link, response.damaged(i)]));
     const opened = state.seamEdges.map(({ a, b }) => damage.get(a) >= 1 || damage.get(b) >= 1);
     let openLength = 0, maxOpening = 0, seamLength = 0;
@@ -707,9 +796,9 @@
           : { dx: pose.x[nearest] - state.nodes[nearest].x, dy: pose.y[nearest] - state.nodes[nearest].y };
       };
     }
-    paintSurface(ctx, state, pose, levels, opened, colors);
+    const palette = paintSurface(ctx, state, pose, stress, planeStressLimit, opened, colors, w, h);
     drawFixtures(fg || ctx, state, pose, response.load, colors);
-    drawStabilizers(fg || ctx, state, pose, colors);
+    drawStressLegend(fg || ctx, palette, "VON MISES STRESS / E", planeStressLimit, colors, w, h);
     const face = state.faceLoad;
     let delta = response.load * (fracture ? tensionStrain : compressionStrain);
     let forces = {};
@@ -726,12 +815,13 @@
     }
     const failures = state.failures.filter(event => event.step <= response.step);
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
+    const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
-      values: { ...measurements, ...forces, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
+      values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
-        ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}`
-        : `ELASTIC PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\n${face ? `UNIFORM FACE LOAD ±${(forces.topResultantN / 1000).toFixed(1)} kN · ` : ""}MEAN AXIAL STRAIN ${(100 * measurements.axialStrain).toFixed(2)} % · MEAN TRANSVERSE STRAIN ${(100 * measurements.transverseStrain).toFixed(2)} %`
+        ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}\n${stressSummary}`
+        : `ELASTIC PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\n${face ? `UNIFORM FACE LOAD ±${(forces.topResultantN / 1000).toFixed(1)} kN · ` : ""}${stressSummary}`
     };
   }
 
@@ -761,7 +851,15 @@
         const region = regions[regionForNode[i]];
         return Math.sin(Math.PI * 0.5 * (region.bottom - y) / Math.max(1, region.bottom - region.top));
       });
-      soft = { ...mesh, regions, regionForNode, modeForRegion, unitShape,
+      const stressFactors = mesh.triangles.map(ids => {
+        const region = regions[regionForNode[ids[0]]];
+        const height = Math.max(1, region.bottom - region.top);
+        const centroid = ids.reduce((sum, i) => sum + mesh.nodes[i].y, 0) / 3;
+        return Math.PI / (2 * height) * Math.cos(Math.PI * 0.5 * (region.bottom - centroid) / height);
+      });
+      const referenceHeight = Math.max(1, ...regions.map(region => region.bottom - region.top));
+      const stressLimit = Math.max(0.003, Math.round(1000 * state.colorDisplacementRange * Math.PI / (2 * referenceHeight)) / 1000);
+      soft = { ...mesh, regions, regionForNode, modeForRegion, unitShape, stressFactors, stressLimit,
         seamEdges: [], boundary: edges.filter(edge => !edge.shared).map(edge => [edge.from, edge.to]) };
       shearScenes.set(mask, soft);
     }
@@ -769,10 +867,17 @@
     const shiftX = i => baseShift + soft.unitShape[i] * state.modes[soft.modeForRegion[soft.regionForNode[i]]].displacement * shearMotionScale;
     const x = Float64Array.from(soft.nodes, (p, i) => p.x + shiftX(i));
     const y = Float64Array.from(soft.nodes, p => p.y);
-    const mean = state.modes.reduce((sum, mode) => sum + mode.displacement, 0) / Math.max(1, state.modes.length);
-    const levels = Array.from({ length: 9 }, (_, i) => -mean / state.colorDisplacementRange * Math.sin(i / 8 * Math.PI * 0.5));
-    paintSurface(ctx, soft, { x, y }, levels, [], colors);
+    // For the prescribed shear shape, tau / G equals du_x/dy, with the
+    // unamplified modal amplitude. Rigid table translation contributes zero.
+    const stress = Float32Array.from(soft.stressFactors, (factor, i) => {
+      const node = soft.triangles[i][0];
+      const amplitude = state.modes[soft.modeForRegion[soft.regionForNode[node]]].displacement;
+      return Math.abs(amplitude * factor);
+    });
+    const stressMax = stress.reduce((max, value) => Math.max(max, value), 0);
+    const palette = paintSurface(ctx, soft, { x, y }, stress, soft.stressLimit, [], colors, w, h);
     const fixtureCtx = fg || ctx;
+    drawStressLegend(fixtureCtx, palette, "SHEAR STRESS / G", soft.stressLimit, colors, w, h);
     fixtureCtx.save();
     fixtureCtx.lineWidth = 1;
     for (const region of soft.regions) {
@@ -788,8 +893,8 @@
     };
     return {
       values: { baseShift, signedRelativeMin: state.minimumSignedDisplacement, signedRelativeMax: state.maximumSignedDisplacement,
-        maxShear: state.maximumStrain, fixedFootRelativeDisplacement: 0, elements: soft.triangles.length },
-      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(2)} Hz · |γ|max ${(100 * state.maximumStrain).toFixed(2)} %`
+        maxShear: state.maximumStrain, stressQuantity: "absoluteShearOverG", stressMax, stressLimit: soft.stressLimit, fixedFootRelativeDisplacement: 0, elements: soft.triangles.length },
+      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(2)} Hz · PEAK |τ| / G ${stressMax.toFixed(3)}`
     };
   }
 

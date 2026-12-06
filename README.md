@@ -75,8 +75,8 @@ Every visible state is produced by a reduced governing model:
 - FitzHugh–Nagumo reaction–diffusion integration;
 - D2Q9 BGK lattice–Boltzmann fluid dynamics with bounce-back walls;
 - geometrically nonlinear spring networks under displacement control, paired with soft plane-stress finite elements for solid numerals and perforated plates;
-- tensile fracture of the corresponding soft specimens along an irreversible cohesive interface that can separate into two free faces;
-- a damped first-mode shear response under prescribed base motion, shown as sampled cells and as a deforming continuous surface;
+- tensile fracture of the corresponding soft specimens along an irreversible cohesive interface that can separate into two free faces; the soft plane-stress modes color the computed von Mises stress divided by Young’s modulus;
+- a damped first-mode shear response under prescribed base motion, shown as sampled cells and as a deforming continuous surface colored by the magnitude of shear stress divided by shear modulus;
 - irreversible cohesive bond damage;
 - hard-disk discrete-element dynamics with impulse contact, restitution, gravity, and Coulomb friction;
 - successive-over-relaxation solution of the electrostatic Laplace equation with time-varying Dirichlet voltage;

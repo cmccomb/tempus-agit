@@ -37,6 +37,21 @@ test("perforated continuum shortens, bulges, keeps a real hole under balanced tr
   assert.ok(result.outerBulge > 0.8 && result.apertureMotion > 1);
   assert.ok(result.minAreaRatio > 0.7);
   assert.ok(result.supportError < 1e-8);
+  const idle = sample(state, 0);
+  assert.equal(measure(state, idle, positions(state, idle, 1), mask.voidMask).stressMax, 0);
+  const unamplified = measure(state, response, positions(state, response, 1), mask.voidMask);
+  assert.deepEqual(result.stress, unamplified.stress);
+  const near = [], far = [];
+  for (const [i, { ids }] of state.elements.entries()) {
+    const x = ids.reduce((sum, id) => sum + state.nodes[id].x, 0) / 3;
+    const y = ids.reduce((sum, id) => sum + state.nodes[id].y, 0) / 3;
+    const radius = Math.abs(x - 66);
+    if (Math.abs(y - 42) >= 7) continue;
+    if (radius > 20 && radius < 28) near.push(result.stress[i]);
+    if (radius > 42 && radius < 58) far.push(result.stress[i]);
+  }
+  const average = values => values.reduce((a, b) => a + b, 0) / values.length;
+  assert.ok(average(near) > 2.5 * average(far));
 });
 
 test("cohesive failures irreversibly open separated material faces when the grips keep moving", () => {
@@ -44,12 +59,17 @@ test("cohesive failures irreversibly open separated material faces when the grip
   const state = create(mask, 3, true, 51);
   const start = sample(state, 0.12);
   assert.equal(state.links.filter((_, i) => start.damaged(i) >= 1).length, 0);
+  const loaded = sample(state, 0.45);
+  const loadingStress = measure(state, loaded, positions(state, loaded, 1), mask.voidMask);
+  assert.ok(loadingStress.stressMean > 0.01);
   const final = sample(state, 1);
   const failed = state.links.filter((_, i) => final.damaged(i) >= 1);
   const open = positions(state, final, 2);
   assert.ok(failed.length > 1);
   assert.ok(failed.some(({ lower, upper }) => open.y[lower] - open.y[upper] > 3));
-  assert.ok(measure(state, final, open, mask.voidMask).supportError < 1e-8);
+  const released = measure(state, final, open, mask.voidMask);
+  assert.ok(released.supportError < 1e-8);
+  assert.ok(released.stressMean < loadingStress.stressMean * 0.05);
   assert.deepEqual(sample(state, 0.12).u, start.u);
   assert.deepEqual(sample(state, 1).u, final.u);
 });
