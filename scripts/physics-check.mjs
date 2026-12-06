@@ -216,8 +216,8 @@ try {
     throw new Error("Shake Table model millimeters or fixed display range do not match the solver");
   }
   if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
-    || seismic.driveFrequencyHz < 0.9 || seismic.driveFrequencyHz > 1.05
-    || seismic.highFrequencyAmplitudeRatio >= 0.3
+    || seismic.driveFrequencyHz !== 1
+    || seismic.highFrequencyAmplitudeRatio !== 0
     || seismic.signedColorQuantity !== "relativeDisplacement"
     || seismic.signedColorRange <= 0
     || seismic.signedColorNeutral !== 0
@@ -227,6 +227,37 @@ try {
     throw new Error(`Shake-table dynamics and signed color scale failed: ${JSON.stringify({ seismic, seismicOppositePhase })}`);
   }
   console.log("seismic", JSON.stringify({ seismic, seismicOppositePhase }));
+
+  for (const mode of ["seismic", "softseismic"]) {
+    const samples = [];
+    for (let sample = 0; sample <= 16; sample += 1) {
+      const time = 8 + sample / 4;
+      const motion = await visit(mode, (time + 0.002) / 60);
+      if (motion?.driveFrequencyHz !== 1 || !Number.isFinite(motion.baseDisplacement)) {
+        throw new Error(`${mode} is missing the prescribed 1 Hz base displacement`);
+      }
+      samples.push(motion.baseDisplacement);
+    }
+    for (let i = 0; i <= samples.length - 5; i += 1) {
+      if (Math.abs(samples[i] - samples[i + 4]) > 1e-12
+          || Math.abs(samples[i] + samples[i + 2]) > 1e-12
+          || Math.abs(Math.hypot(samples[i], samples[i + 1]) - 0.11) > 1e-12) {
+        throw new Error(`${mode} does not have a repeating 1 Hz sinusoidal base motion: ${samples}`);
+      }
+    }
+    const crossings = [];
+    for (let i = 1; i < samples.length; i += 1) {
+      if (samples[i - 1] <= 0 && samples[i] > 0) {
+        crossings.push(8 + 0.25 * (i - 1 - samples[i - 1] / (samples[i] - samples[i - 1])));
+      }
+    }
+    if (crossings.length < 3
+        || crossings.slice(1).some((crossing, i) => Math.abs(crossing - crossings[i] - 1) > 1e-12)) {
+      throw new Error(`${mode} does not cross zero once each second: ${crossings}`);
+    }
+    console.log(`${mode} base-motion upward zero crossings (s)`, crossings);
+  }
+
 
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
   if (voidCompression?.islandCount !== 0 || voidCompression.strutCount !== 0

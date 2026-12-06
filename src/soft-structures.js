@@ -875,10 +875,11 @@
       return { dx: baseShift + shape * state.modes[soft.modeForRegion[region.index]].displacement * shearMotionScale, dy: 0 };
     };
     return {
-      values: { baseShift, signedRelativeMin: state.minimumSignedDisplacement, signedRelativeMax: state.maximumSignedDisplacement,
+      values: { baseShift, baseDisplacement: state.baseDisplacement, driveFrequencyHz: state.driveFrequency,
+        signedRelativeMin: state.minimumSignedDisplacement, signedRelativeMax: state.maximumSignedDisplacement,
         maxShear: state.maximumStrain, stressQuantity: "absoluteShearOverG", stressMax, stressLimit: soft.stressLimit, fixedFootRelativeDisplacement: 0, elements: soft.triangles.length },
       legend: stressLegend(palette, "Shear stress |τ| / G", soft.stressLimit),
-      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(2)} Hz · PEAK |τ| / G ${stressMax.toFixed(3)}`
+      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(3)} Hz · PEAK |τ| / G ${stressMax.toFixed(3)}`
     };
   }
 
