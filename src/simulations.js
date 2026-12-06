@@ -33,7 +33,7 @@
     orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "BASE EXCITATION", geometry: GEOMETRY.PROXY_OBJECT },
+    seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
     voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
@@ -2437,6 +2437,7 @@
     });
     const referenceHeight = Math.max(1, ...components.map((component) => component.bottom - component.top + 1));
     const dampingRatio = 0.08;
+    const driveFrequency = 0.96;
     const modes = components.map((component, componentIndex) => {
       for (const cell of component.cells) componentForCell[cell] = componentIndex;
       const height = Math.max(1, component.bottom - component.top + 1);
@@ -2448,6 +2449,16 @@
         velocity: 0
       };
     });
+    const driveOmega = TAU * driveFrequency;
+    const colorDisplacementRange = Math.max(0.12, ...modes.map((mode) => {
+      const naturalOmega = TAU * mode.naturalFrequency;
+      const forcingAmplitude = 4 / Math.PI * 0.11 * driveOmega * driveOmega;
+      const dynamicStiffness = Math.hypot(
+        naturalOmega * naturalOmega - driveOmega * driveOmega,
+        2 * dampingRatio * naturalOmega * driveOmega
+      );
+      return forcingAmplitude / Math.max(1e-6, dynamicStiffness) * 1.15;
+    }));
     return {
       key: `${seed}:${w}:${h}`,
       seed,
@@ -2457,7 +2468,8 @@
       componentForCell,
       modes,
       dampingRatio,
-      driveFrequency: 0.96,
+      driveFrequency,
+      colorDisplacementRange,
       current: new Float32Array(grid.active.length),
       previous: new Float32Array(grid.active.length),
       dt: 1 / 120,
@@ -2467,6 +2479,8 @@
       baseDisplacement: 0,
       baseAccelerationG: 0,
       maximumDisplacement: 0,
+      minimumSignedDisplacement: 0,
+      maximumSignedDisplacement: 0,
       maximumStrain: 0
     };
   }
@@ -2498,6 +2512,8 @@
       state.step += 1;
     }
     let maximumDisplacement = 0;
+    let minimumSignedDisplacement = Infinity;
+    let maximumSignedDisplacement = -Infinity;
     let maximumStrain = 0;
     const cellHeight = h / state.rows;
     for (let cell = 0; cell < state.active.length; cell += 1) {
@@ -2511,12 +2527,16 @@
       state.current[cell] = shape * mode.displacement;
       state.previous[cell] = shape * (mode.displacement - mode.velocity / 60);
       maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[cell]));
+      minimumSignedDisplacement = Math.min(minimumSignedDisplacement, state.current[cell]);
+      maximumSignedDisplacement = Math.max(maximumSignedDisplacement, state.current[cell]);
       maximumStrain = Math.max(
         maximumStrain,
         Math.abs(mode.displacement) * Math.PI / (2 * Math.max(cellHeight, component.bottom - component.top + 1) * cellHeight)
       );
     }
     state.maximumDisplacement = maximumDisplacement;
+    state.minimumSignedDisplacement = Number.isFinite(minimumSignedDisplacement) ? minimumSignedDisplacement : 0;
+    state.maximumSignedDisplacement = Number.isFinite(maximumSignedDisplacement) ? maximumSignedDisplacement : 0;
     state.maximumStrain = maximumStrain;
     state.progress = progress;
     return state;
@@ -2531,18 +2551,16 @@
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const baseShift = state.baseDisplacement * motionScale;
-    const displacementScale = Math.max(0.04, state.maximumDisplacement * 0.68);
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.active[index]) continue;
         const displacement = state.current[index];
-        const velocity = displacement - state.previous[index];
-        const intensity = Core.clamp(Math.abs(displacement) / displacementScale);
-        ctx.fillStyle = velocity >= 0
-          ? mixColor(COLORS.cyanDim, COLORS.paper, intensity, 0.24 + intensity * 0.44)
-          : mixColor(COLORS.cyanDim, COLORS.cyan, intensity, 0.24 + intensity * 0.44);
+        const signedLevel = Core.clamp(displacement / state.colorDisplacementRange, -1, 1);
+        const intensity = Math.abs(signedLevel);
+        const endpoint = signedLevel < 0 ? COLORS.blue : COLORS.violet;
+        ctx.fillStyle = mixColor(COLORS.cyanDim, endpoint, intensity, 0.22 + intensity * 0.48);
         ctx.fillRect(
           x * cellWidth + baseShift + displacement * motionScale,
           y * cellHeight,
@@ -2575,7 +2593,12 @@
     simulationTelemetry.seismic = {
       freeDecayFrequencyHz: fundamentalFrequency,
       driveFrequencyHz: state.driveFrequency,
-      highFrequencyAmplitudeRatio: (0.018 + 0.007) / 0.11
+      highFrequencyAmplitudeRatio: (0.018 + 0.007) / 0.11,
+      signedColorQuantity: "relativeDisplacement",
+      signedColorRange: state.colorDisplacementRange,
+      signedColorNeutral: 0,
+      signedResponseMinimum: state.minimumSignedDisplacement,
+      signedResponseMaximum: state.maximumSignedDisplacement
     };
     return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(2)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nug ${(state.baseDisplacement * 0.24 / w * 1000).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g · |uREL|max ${(state.maximumDisplacement * 0.24 / w * 1000).toFixed(3)} mm · |γ|max ${(state.maximumStrain * 100).toFixed(2)} %`;
   }
