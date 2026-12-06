@@ -3225,8 +3225,31 @@
 
     const discharge = state.particles.length ? state.escapedCount / state.particles.length : 0;
     const remainingByComponent = {};
+    const remainingDiagnostics = [];
     for (const particle of state.particles) {
       if (particle.escaped) continue;
+      const particleOutlets = state.outlets.get(particle.component) || [];
+      const nearestOutlet = particleOutlets.reduce((nearest, outlet) => {
+        const score = Math.abs(outlet.x - particle.x) + Math.max(0, outlet.topY - particle.y);
+        return !nearest || score < nearest.score ? { outlet, score } : nearest;
+      }, null);
+      if (remainingDiagnostics.length < 12) {
+        remainingDiagnostics.push({
+          component: particle.component,
+          x: particle.x,
+          y: particle.y,
+          radius: particle.radius,
+          speed: Math.hypot(particle.vx, particle.vy),
+          nearestOutlet: nearestOutlet ? {
+            x: nearestOutlet.outlet.x,
+            topY: nearestOutlet.outlet.topY,
+            bottomY: nearestOutlet.outlet.bottomY,
+            halfWidth: nearestOutlet.outlet.halfWidth,
+            horizontalGap: Math.abs(nearestOutlet.outlet.x - particle.x),
+            verticalGap: nearestOutlet.outlet.topY - (particle.y + particle.radius)
+          } : null
+        });
+      }
       const summary = remainingByComponent[particle.component] || {
         count: 0,
         stationary: 0,
@@ -3251,7 +3274,8 @@
       dischargedPercent: discharge * 100,
       remainingCount: state.particles.length - state.escapedCount,
       outletCount: everyOutlet.length,
-      remainingByComponent
+      remainingByComponent,
+      remainingDiagnostics
     };
     return `2D HARD-DISK DEM · GRAVITY + IMPULSE CONTACT + COULOMB FRICTION\n${state.particles.length} REPRESENTATIVE GRAINS · ${everyOutlet.length} LEDGE OUTLETS · BASE ${Math.abs(state.baseAcceleration / state.gravity).toFixed(2)} g · DISCHARGED ${(discharge * 100).toFixed(1)} %`;
   }
