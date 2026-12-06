@@ -28,6 +28,7 @@
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
+  const interpolate = params.get("interpolate") !== "0";
   const STORAGE_KEY = "tempus-agit:v0.8:settings";
   const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
   const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
@@ -53,7 +54,7 @@
   let selectedMode = "";
   let lastScene = null;
   let transitionState = null;
-  let entranceMinute = null;
+  let plannedSelection = null;
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -79,7 +80,11 @@
   syncControls();
   resize();
   installEvents();
-  requestAnimationFrame(frame);
+  function animate(frameTime) {
+    frame(frameTime);
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
   window.setInterval(() => {
     const now = performance.now();
     if (now - lastFrame > 250) frame(now);
@@ -221,7 +226,9 @@
     currentMaskKey = "";
     selectionBucket = null;
     selectionContract = "";
+    plannedSelection = null;
     endTransition();
+    lastScene = null;
   }
 
   function resize() {
@@ -240,6 +247,7 @@
     transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
     transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
     transitionState = null;
+    plannedSelection = null;
     clearTransitionMetadata();
     currentMaskKey = "";
     lastScene = null;
@@ -251,6 +259,17 @@
     return Date.now();
   }
 
+  function bucketAt(time) {
+    return forcedMode
+      ? `forced:${forcedMode}`
+      : Core.rotationBucketFor(time, settings.rotationMinutes);
+  }
+
+  function chooseMode(time) {
+    return forcedMode
+      || Core.pickEnabledMode(time, settings.rotationMinutes, settings.enabledModes);
+  }
+
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
@@ -259,34 +278,53 @@
     const nextContract = forcedMode
       ? `forced:${forcedMode}`
       : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
-    const nextBucket = forcedMode
-      ? nextContract
-      : Core.rotationBucketFor(nowMs, settings.rotationMinutes);
-    if (nextBucket !== selectionBucket || nextContract !== selectionContract) {
-      selectedMode = forcedMode
-        || Core.pickEnabledMode(nowMs, settings.rotationMinutes, settings.enabledModes);
-      selectionBucket = nextBucket;
+    const bucket = bucketAt(nowMs);
+    const changedBucket = selectionBucket !== null
+      && (bucket !== selectionBucket || nextContract !== selectionContract);
+    if (bucket !== selectionBucket || nextContract !== selectionContract) {
+      selectedMode = plannedSelection?.bucket === bucket
+        && plannedSelection.contract === nextContract
+        ? plannedSelection.mode : chooseMode(nowMs);
+      selectionBucket = bucket;
       selectionContract = nextContract;
+      plannedSelection = null;
     }
-    const mode = selectedMode;
-    const experiment = Core.experimentState(nowMs, progressOverride);
-    // Selection owns the boundary. A clock tick alone never starts a mode morph.
-    const switched = lastScene && lastScene.mode !== mode;
-    const sameControls = lastScene && lastScene.selectionContract === selectionContract;
-    const boundaryMs = forcedMode
-      ? Math.floor(nowMs / 60_000) * 60_000
-      : Core.rotationBoundaryMs(nowMs, settings.rotationMinutes);
-    if (entranceMinute !== boundaryMs || switched || !sameControls) entranceMinute = null;
-    if (switched || (transitionState && nowMs < transitionState.startMs)) {
-      endTransition();
-      if (switched && sameControls && !forcedMode
-        && lastScene.nowMs < boundaryMs && nowMs - lastScene.nowMs < 3000) {
-        beginTransition(boundaryMs, lastScene, mode);
-        entranceMinute = boundaryMs;
+
+    const minute = Math.floor(nowMs / 60_000) * 60_000;
+    const upcoming = minute + 60_000;
+    if (transitionState && (nowMs < transitionState.startMs
+      || nowMs >= transitionState.startMs + Transitions.durationMs)) endTransition();
+    if (lastScene && !transitionState && !forcedMode
+      && lastScene.selectionContract === selectionContract) {
+      if (changedBucket && lastScene.mode !== selectedMode
+        && lastScene.nowMs >= minute - 60_000 && nowMs - minute < Transitions.revealMs) {
+        // Keep the final fractured frame, including a break on the last
+        // displayed step. Also handles a renderer that missed the lead-in.
+        beginTransition(minute, minute, lastScene, selectedMode);
+      } else if (upcoming - nowMs <= Transitions.revealMs
+        && lastScene.mode === selectedMode && !["fracture", "voidfracture"].includes(selectedMode)) {
+        const nextBucket = bucketAt(upcoming);
+        if (!plannedSelection && nextBucket !== bucket) {
+          plannedSelection = {
+            bucket: nextBucket,
+            contract: selectionContract,
+            mode: chooseMode(upcoming)
+          };
+          if (plannedSelection.mode !== selectedMode) {
+            beginTransition(upcoming - Transitions.revealMs, upcoming, lastScene, plannedSelection.mode);
+          }
+        }
       }
     }
+
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
-    if (transitionState && elapsed >= Transitions.durationMs) endTransition();
+    const mode = transitionState?.toMode || selectedMode;
+    // Capture the incoming domain at its actual initial condition. During
+    // pickup the solver advances on the same source clock as steady playback.
+    const sceneTime = transitionState && (!transitionState.target || nowMs < transitionState.boundaryMs)
+      ? transitionState.boundaryMs : nowMs;
+    const experiment = Core.experimentState(sceneTime, progressOverride);
+    const sceneText = sceneTime === nowMs ? physicalText : Core.formatClock(new Date(sceneTime), "hhmm");
 
     if (text !== lastClockText) {
       clock.textContent = text;
@@ -294,7 +332,7 @@
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
     }
-    const mask = digitMask(physicalText);
+    const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
     ctx.fillRect(0, 0, width, height);
@@ -303,34 +341,26 @@
 
     // Solvers always receive a new seed and a complete progression each real
     // minute. Rotation dwell changes only which mode owns those experiments.
-    const experimentBucket = Core.bucketFor(nowMs, "minute");
-    const seed = Core.hashString(`${mode}:${experimentBucket}:${physicalText}`);
-    // Give the first visible solver frame its zero-load state. Spread its
-    // remaining steps evenly over this minute, without a burst of catch-up
-    // steps during the reveal. Wall-clock selection and later minutes keep
-    // their normal phase, including when the user shows seconds.
+    const experimentBucket = Core.bucketFor(sceneTime, "minute");
+    const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
     const entrance = transitionState
       ? Core.smoothstep(Transitions.revealMs, Transitions.durationMs, elapsed) : 1;
-    let solverProgress = experiment.progress;
-    if (entranceMinute != null && progressOverride == null) {
-      solverProgress = Core.clamp((nowMs - entranceMinute - Transitions.revealMs)
-        / (experiment.durationMs - Transitions.revealMs));
-    }
     const scene = {
       ctx,
       fg,
       w: width,
       h: height,
       dpr,
-      nowMs,
+      nowMs: sceneTime,
       deltaMs: Math.min(50, frameTime - lastFrame),
-      progress: solverProgress,
+      progress: experiment.progress,
       durationMs: experiment.durationMs,
       mask,
       seed,
       mode,
       cadence: "minute",
       selectionContract,
+      interpolate,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
@@ -345,7 +375,7 @@
     const detailsOpacity = transitionState
       ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
     if (!transitionState || elapsed >= Transitions.revealMs) {
-      updateTelemetry(mode, { ...experiment, progress: scene.progress }, readout);
+      updateTelemetry(mode, experiment, readout);
     }
     technicalReadout.style.opacity = detailsOpacity;
     telemetry.style.opacity = detailsOpacity;
@@ -374,10 +404,9 @@
     }
     lastScene = scene;
     lastFrame = frameTime;
-    requestAnimationFrame(frame);
   }
 
-  function beginTransition(startMs, outgoing, toMode) {
+  function beginTransition(startMs, boundaryMs, outgoing, toMode) {
     const snapshot = document.createElement("canvas");
     snapshot.width = canvas.width;
     snapshot.height = canvas.height;
@@ -385,7 +414,7 @@
     layer.drawImage(canvas, 0, 0);
     layer.drawImage(foreground, 0, 0);
     transitionState = {
-      snapshot, startMs, fromMode: outgoing.mode, source: Transitions.capture(outgoing)
+      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source: Transitions.capture(outgoing)
     };
     document.body.classList.add("is-transitioning");
     document.body.dataset.transitionFrom = outgoing.mode;
