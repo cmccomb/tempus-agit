@@ -103,15 +103,11 @@
         line(ctx, x - unit * 0.11, y - unit * 0.035, x + unit * 0.11, y - unit * 0.035);
       });
     }
-    ctx.globalAlpha = 1;
-    plate(ctx, geo, geo.glyphs[2], colors, opacity * 0.48);
     ctx.restore();
     const angles = pairs.flatMap((pair) => pair.theta);
     if (sceneGeometry) {
       const bodies = pairs.flatMap((pair) => pair.bodies);
-      sceneGeometry.plateDisplacement = (slot, x, y) => {
-        if (slot === 2) return { dx: 0, dy: 0 };
-        const i = slot < 2 ? slot : slot - 1;
+      sceneGeometry.plateDisplacement = (i, x, y) => {
         const rx = x - bodies[i].px * unit,
           ry = y - bodies[i].py * unit;
         const c = Math.cos(angles[i]),

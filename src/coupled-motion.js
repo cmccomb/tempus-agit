@@ -112,7 +112,7 @@
         radius2: Math.max(1, sumRadius2 / n - dx * dx - dy * dy)
       };
     });
-    const geometry = { glyphs, digits: glyphs.filter((g) => g.char !== ":"), pitch, font, baseline, bounds };
+    const geometry = { glyphs, digits: glyphs.filter((g) => /[0-9]/.test(g.char)), pitch, font, baseline, bounds };
     geometryCache.set(mask, geometry);
     return geometry;
   }
@@ -174,7 +174,7 @@
   const chains = new WeakMap();
   function drawChain({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
     const geometry = glyphGeometry(mask);
-    const { digits, glyphs, pitch, bounds } = geometry;
+    const { digits, pitch, bounds } = geometry;
     if (!chains.has(mask)) chains.set(mask, newChain(digits.map((g) => g.mass)));
     const t = 60 * progress;
     const state = advanceChain(chains.get(mask), t);
@@ -187,7 +187,6 @@
     const positions = digits.map((g, i) => g.cx + state.x[i] * scale);
     if (sceneGeometry) {
       const offsets = state.x.map((x) => x * scale);
-      offsets.splice(2, 0, 0);
       sceneGeometry.plateDisplacement = (slot) => ({ dx: offsets[slot], dy: 0 });
     }
     const anchors = [mount + scale * drive.x, ...positions, stop];
@@ -246,8 +245,6 @@
       plate(ctx, geometry, g, colors, opacity * 0.65);
       ctx.restore();
     }
-    ctx.globalAlpha = 1;
-    plate(ctx, geometry, glyphs[2], colors, opacity * 0.48);
     ctx.restore();
     return {
       values: { displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x },
