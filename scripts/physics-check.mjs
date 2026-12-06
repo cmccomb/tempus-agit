@@ -181,7 +181,19 @@ try {
     || electrostaticLate.fixedSpatialNormalization !== true) {
     throw new Error(`Electrostatic boundary drive must ramp from zero without decorative motion: ${JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate })}`);
   }
-  console.log("electrostatics", JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate }));
+  await page.setViewportSize({ width: 1920, height: 720 });
+  const electrostaticWide = await visit("electrostatics", 0.9);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  if (!(Math.abs(electrostaticLate.cellWidthM - 0.0015) < 1e-10)
+    || !(Math.abs(electrostaticLate.cellHeightM - 0.0015) < 1e-10)
+    || !(Math.abs(electrostaticWide.cellWidthM - 0.0015) < 1e-10)
+    || !(Math.abs(electrostaticWide.cellHeightM - 0.00125) < 1e-10)
+    || electrostaticWide.modelWidthM !== 0.24
+    || electrostaticWide.conductorPotentialV !== 0
+    || !(electrostaticWide.maximumFieldVPerM > 0)) {
+    throw new Error(`Electrostatics must calibrate both cell spacings to the same viewport scale: ${JSON.stringify({ electrostaticLate, electrostaticWide })}`);
+  }
+  console.log("electrostatics", JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate, electrostaticWide }));
 
   const magneticNegative = await visit("magneticfield", 0, "12:08");
   const magneticPositive = await visit("magneticfield", 0.5, "12:08");

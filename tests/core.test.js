@@ -127,6 +127,42 @@ test("Coulomb field respects symmetry for equal charges", () => {
   assert.ok(Math.abs(field.y) < 1e-12);
 });
 
+for (const [label, dx, dy] of [
+  ["square", 0.0015, 0.0015],
+  ["rectangular", 0.0015, 0.0009],
+]) {
+  test(`electrostatics solves a known harmonic potential on ${label} cells`, () => {
+    const columns = 29;
+    const rows = 23;
+    const solid = new Uint8Array(columns * rows);
+    const potential = new Float32Array(solid.length);
+    // The opposite curvatures cancel only when the two spacings are honored.
+    const exact = (x, y) => 0.31 + 1.2 * x - 0.7 * y + 18 * (x * x - y * y);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        if (x === 0 || x === columns - 1 || y === 0 || y === rows - 1) {
+          potential[y * columns + x] = exact(x * dx, y * dy);
+        }
+      }
+    }
+
+    const { fieldX, fieldY } = Core.solveElectrostaticField({ columns, rows, solid, potential, dx, dy });
+    let potentialError = 0;
+    let fieldError = 0;
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < columns - 1; x++) {
+        const cell = y * columns + x;
+        const expectedX = -(1.2 + 36 * x * dx);
+        const expectedY = 0.7 + 36 * y * dy;
+        potentialError = Math.max(potentialError, Math.abs(potential[cell] - exact(x * dx, y * dy)));
+        fieldError = Math.max(fieldError, Math.hypot(fieldX[cell] - expectedX, fieldY[cell] - expectedY));
+      }
+    }
+    assert.ok(potentialError < 1e-5, `potential error ${potentialError}`);
+    assert.ok(fieldError < 0.002, `field error ${fieldError}`);
+  });
+}
+
 test("settings validation preserves the new independent choices", () => {
   assert.deepEqual(Core.sanitizeSettings({
     clockFormat: "hhmmss",
