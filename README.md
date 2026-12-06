@@ -81,7 +81,7 @@ Every visible state is produced by a reduced governing model:
 - successive-over-relaxation solution of the electrostatic Laplace equation with time-varying Dirichlet voltage;
 - zero-temperature random-field Ising hysteresis and a Poisson-solved exterior magnetic scalar potential;
 - lattice foam gas exchange and film relaxation with discrete topological rupture;
-- temperature-driven directional solidification with captured grain orientation;
+- cold-mold directional solidification with fine wall grains, competitive inward growth, and persistent grain boundaries;
 - Snell-law ray tracing, total internal reflection, and rigid-body coupled dynamics.
 
 These are honest real-time, reduced-order experiments. They are appropriate for visualization and qualitative comparison, not engineering certification or design analysis. The technical view names the active solver, reports its state, and states the primary assumptions.

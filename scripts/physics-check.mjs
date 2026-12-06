@@ -240,17 +240,19 @@ try {
   }
   console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
 
-  const warmMelt = await visit("solidification", 0.025, "12:48");
-  const earlyGrains = await visit("solidification", 0.19, "12:48");
-  const middleGrains = await visit("solidification", 0.54, "12:48");
-  const fineGrains = await visit("solidification", 0.81, "12:48");
-  const frozen = await visit("solidification", 0.94, "12:48");
-  if (warmMelt.solid !== 0 || earlyGrains.nuclei <= 0 || earlyGrains.rimNuclei !== 0 || fineGrains.rimNuclei <= middleGrains.rimNuclei
-    || fineGrains.deepestSolid > fineGrains.coolingFront || fineGrains.solidPercent <= earlyGrains.solidPercent
-    || frozen.solidPercent !== 100 || frozen.boundaryEdges < fineGrains.boundaryEdges) {
-    throw new Error("Solidification must form new fine grains in liquid behind the front and retain their boundaries");
+  for (const clock of ["12:48", "08:06"]) {
+    const warmMelt = await visit("solidification", 0.025, clock);
+    const early = await visit("solidification", 0.2, clock);
+    const middle = await visit("solidification", 0.52, clock);
+    const frozen = await visit("solidification", 0.96, clock);
+    if (warmMelt.solid !== 0 || early.rimNuclei <= 0 || early.wallSolidFraction <= 0.5 || early.coreSolidFraction !== 0
+      || middle.wallSolidFraction < 0.99 || middle.coreSolidFraction > 0.30
+      || middle.deepestSolid > middle.coolingFront || middle.solidPercent <= early.solidPercent
+      || frozen.solidPercent !== 100 || frozen.boundaryEdges <= middle.boundaryEdges) {
+      throw new Error(`The cold-mold front must advance from walls to cores and retain grain boundaries at ${clock}: ${JSON.stringify({ early, middle, frozen })}`);
+    }
   }
-  console.log("solidification: liquid start, center-first growth, fine rim, and persistent boundaries");
+  console.log("solidification: liquid start, cold walls first, warm cores last, and persistent boundaries");
   const warmBath = await visit("solidificationfield", 0.015, "08:06");
   const chillGrains = await visit("solidificationfield", 0.17, "08:06");
   const frozenBath = await visit("solidificationfield", 0.98, "08:06");
