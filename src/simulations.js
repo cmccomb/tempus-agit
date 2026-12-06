@@ -2178,14 +2178,145 @@
     }
   }
 
+  // Consistent nodal load for constant nominal traction on a straight face.
+  // Each adjacent edge contributes half of its reference length to each end.
+  function compressionFace(state, indices) {
+    const ordered = [...indices].sort((a, b) => state.restX[a] - state.restX[b]);
+    return ordered.map((index, i) => {
+      const left = ordered[Math.max(0, i - 1)];
+      const right = ordered[Math.min(ordered.length - 1, i + 1)];
+      return { index, length: (state.restX[right] - state.restX[left]) * 0.5 };
+    });
+  }
+
+  function solveFaceCompression(state) {
+    const constraint = state.constraints[0];
+    const top = compressionFace(state, constraint?.top || []);
+    const bottom = compressionFace(state, constraint?.bottom || []);
+    const topLength = top.reduce((sum, point) => sum + point.length, 0);
+    const bottomLength = bottom.reduce((sum, point) => sum + point.length, 0);
+    const EA = 69e9 * 2.8e-5;
+    // The displayed geometry has units of reference pixels. The chosen
+    // nominal line load keeps the lattice in a small-strain elastic regime.
+    const traction = EA * 0.012 / state.gridStep;
+    const resultant = traction * Math.min(topLength, bottomLength);
+    const size = 2 * state.x.length;
+    const displacement = new Float64Array(size);
+    if (!resultant) return { top, bottom, topLength, bottomLength, displacement, resultant, residual: 0, pinReactionN: 0, netMoment: 0 };
+    const force = new Float64Array(size);
+    for (const { index, length } of top) force[2 * index + 1] = resultant * length / topLength;
+    for (const { index, length } of bottom) force[2 * index + 1] = -resultant * length / bottomLength;
+
+    // Two pins remove only the three planar rigid-body degrees of freedom.
+    // With balanced loading their residual reaction tends to zero.
+    const leftPin = bottom[0].index, rightPin = bottom.at(-1).index;
+    const pins = [2 * leftPin, 2 * leftPin + 1, 2 * rightPin + 1];
+    const diagonal = new Float64Array(size);
+    const elements = state.bonds.map(bond => {
+      const { ia, ib, rest } = bond;
+      const a = 2 * ia, b = 2 * ib;
+      const nx = (state.restX[ib] - state.restX[ia]) / rest;
+      const ny = (state.restY[ib] - state.restY[ia]) / rest;
+      const k = EA / rest;
+      const xx = k * nx * nx, xy = k * nx * ny, yy = k * ny * ny;
+      diagonal[a] += xx;
+      diagonal[a + 1] += yy;
+      diagonal[b] += xx;
+      diagonal[b + 1] += yy;
+      return { a, b, xx, xy, yy };
+    });
+    function multiply(vector, product) {
+      product.fill(0);
+      for (const { a, b, xx, xy, yy } of elements) {
+        const x = vector[a] - vector[b], y = vector[a + 1] - vector[b + 1];
+        const fx = xx * x + xy * y, fy = xy * x + yy * y;
+        product[a] += fx;
+        product[a + 1] += fy;
+        product[b] -= fx;
+        product[b + 1] -= fy;
+      }
+    }
+    const product = new Float64Array(size);
+    const residual = force.slice();
+    for (const index of pins) residual[index] = 0;
+    const direction = new Float64Array(size);
+    const next = new Float64Array(size);
+    let inner = 0, sourceNorm2 = 0;
+    for (let i = 0; i < size; i++) {
+      const r = residual[i];
+      direction[i] = r / (diagonal[i] || 1);
+      inner += r * direction[i];
+      sourceNorm2 += r * r;
+    }
+    // Jacobi-preconditioned conjugate gradients on the free degrees of
+    // freedom. A single solve suffices for the full ramp by superposition.
+    for (let iteration = 0; iteration < 2500 && inner > 0; iteration++) {
+      multiply(direction, product);
+      for (const i of pins) product[i] = 0;
+      let curvature = 0;
+      for (let i = 0; i < size; i++) curvature += direction[i] * product[i];
+      if (!(curvature > 0)) break;
+      const alpha = inner / curvature;
+      let norm2 = 0, nextInner = 0;
+      for (let i = 0; i < size; i++) {
+        displacement[i] += alpha * direction[i];
+        residual[i] -= alpha * product[i];
+        next[i] = residual[i] / (diagonal[i] || 1);
+        norm2 += residual[i] * residual[i];
+        nextInner += residual[i] * next[i];
+      }
+      if (norm2 <= sourceNorm2 * 1e-12) break;
+      const beta = nextInner / inner;
+      for (let i = 0; i < size; i++) direction[i] = next[i] + beta * direction[i];
+      inner = nextInner;
+    }
+    multiply(displacement, product);
+    let residualNorm2 = 0, netMoment = 0;
+    for (let i = 0; i < size; i++) residualNorm2 += (product[i] - force[i]) ** 2;
+    for (let i = 0; i < state.x.length; i++) netMoment += state.restX[i] * force[2 * i + 1];
+    const pinReactionN = Math.hypot(...pins.map(index => product[index] - force[index]));
+    const strains = Float64Array.from(state.bonds, ({ ia, ib, rest }) => (
+      ((displacement[2 * ib] - displacement[2 * ia]) * (state.restX[ib] - state.restX[ia])
+       + (displacement[2 * ib + 1] - displacement[2 * ia + 1]) * (state.restY[ib] - state.restY[ia]))
+      / (rest * rest)
+    ));
+    return { top, bottom, topLength, bottomLength, displacement, resultant, strains,
+      residual: Math.sqrt(residualNorm2 / sourceNorm2), pinReactionN, netMoment };
+  }
+
+  function applyFaceCompression(state, progress) {
+    const faceLoad = state.faceLoad ??= solveFaceCompression(state);
+    const scale = Core.smoothstep(0, 1, progress);
+    for (let i = 0; i < state.x.length; i++) {
+      state.x[i] = state.restX[i] + faceLoad.displacement[2 * i] * scale;
+      state.y[i] = state.restY[i] + faceLoad.displacement[2 * i + 1] * scale;
+    }
+    let maximumStrain = 0;
+    for (let i = 0; i < state.bonds.length; i++) {
+      const strain = (faceLoad.strains?.[i] || 0) * scale;
+      state.bonds[i].strain = strain;
+      maximumStrain = Math.max(maximumStrain, Math.abs(strain));
+    }
+    const meanDisplacement = (face, length) => length
+      ? face.reduce((sum, { index, length: weight }) =>
+        sum + faceLoad.displacement[2 * index + 1] * weight, 0) / length : 0;
+    state.endStrain = scale * (meanDisplacement(faceLoad.top, faceLoad.topLength)
+      - meanDisplacement(faceLoad.bottom, faceLoad.bottomLength)) / Math.max(1, state.primaryComponent?.height || 0);
+    state.maximumStrain = maximumStrain;
+    state.reactionN = faceLoad.resultant * scale;
+    state.progress = progress;
+    return state;
+  }
+
   function mechanicalState(mask, bounds, seed, w, h, progress, kind) {
     const key = `${kind}:${seed}:${w}:${h}`;
     let state = kind === "fracture" ? fractureSolverCache : structuralSolverCache;
-    if (!state || state.key !== key || progress < state.progress) {
+    if (!state || state.key !== key || (progress < state.progress && !state.faceLoad)) {
       state = createMechanicalSolver(mask, bounds, seed, w, h, kind);
       if (kind === "fracture") fractureSolverCache = state;
       else structuralSolverCache = state;
     }
+    if (kind === "structural" && mask.negativeSpace) return applyFaceCompression(state, progress);
     const totalSteps = kind === "fracture" ? 72 : 64;
     const targetStep = Math.floor(Core.clamp(progress) * totalSteps);
     const maximumEndStrain = kind === "fracture" ? 0.055 : 0.042;
@@ -2203,14 +2334,10 @@
     const elasticModulusPa = kind === "fracture" ? 3e9 : 69e9;
     const barAreaM2 = kind === "fracture" ? 1.2e-5 : 2.8e-5;
     let reactionN = 0;
-    let topReactionN = 0;
-    let bottomReactionN = 0;
     let maximumStrain = 0;
     let failed = 0;
     let loadedBonds = 0;
     const topNodes = new Set(state.constraints.flatMap((constraint) => constraint.top));
-    const bottomNodes = mask.negativeSpace && kind === "structural"
-      ? new Set(state.constraints.flatMap((constraint) => constraint.bottom)) : null;
     for (const bond of state.bonds) {
       if (!state.loaded.has(bond.component)) continue;
       loadedBonds += 1;
@@ -2221,21 +2348,10 @@
       maximumStrain = Math.max(maximumStrain, Math.abs(bond.strain));
       if (bond.damage >= 0.985) failed += 1;
       const forceN = elasticModulusPa * barAreaM2 * bond.strain * (1 - bond.damage);
-      const forceY = forceN * dy / length;
-      if (topNodes.has(bond.ia)) {
-        reactionN += Math.abs(forceY);
-        topReactionN -= forceY;
-      }
-      if (topNodes.has(bond.ib)) {
-        reactionN += Math.abs(forceY);
-        topReactionN += forceY;
-      }
-      if (bottomNodes?.has(bond.ia)) bottomReactionN -= forceY;
-      if (bottomNodes?.has(bond.ib)) bottomReactionN += forceY;
+      if (topNodes.has(bond.ia)) reactionN += Math.abs(forceN * dy / length);
+      if (topNodes.has(bond.ib)) reactionN += Math.abs(forceN * dy / length);
     }
     state.reactionN = reactionN;
-    state.topReactionN = topReactionN;
-    state.bottomReactionN = bottomReactionN;
     state.maximumStrain = maximumStrain;
     state.failedFraction = loadedBonds ? failed / loadedBonds : 0;
     state.progress = progress;
@@ -2251,7 +2367,26 @@
       ordered[Math.round(i * (ordered.length - 1) / (limit - 1))]);
   }
 
-  function drawStructuralFixtures(ctx, state, renderX, renderY, load, plate) {
+  function drawFaceCompression(ctx, state, renderX, renderY, progress) {
+    const { top, bottom } = state.faceLoad;
+    const scale = Core.smoothstep(0, 1, progress);
+    if (!state.reactionN) return;
+    ctx.save();
+    ctx.strokeStyle = rgba(COLORS.orange, 0.36 + scale * 0.37);
+    ctx.lineWidth = 0.9;
+    for (const [face, direction] of [[top, 1], [bottom, -1]]) {
+      const count = Math.min(21, face.length);
+      for (let i = 0; i < count; i++) {
+        const { index, length } = face[Math.round(i * (face.length - 1) / Math.max(1, count - 1))];
+        const x = renderX(index), y = renderY(index);
+        const arrowLength = (12 + 24 * scale) * length / state.gridStep;
+        arrow(ctx, x, y - direction * arrowLength, x, y, Math.min(4.8, arrowLength * 0.35));
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawStructuralFixtures(ctx, state, renderX, renderY, load) {
     ctx.save();
     ctx.lineWidth = 0.9;
     for (const constraint of state.constraints) {
@@ -2262,7 +2397,7 @@
       line(ctx, Math.min(...topXs) - 4, topY - 4, Math.max(...topXs) + 4, topY - 4);
       ctx.strokeStyle = rgba(COLORS.orange, 0.5 + load * 0.28);
       const arrowLength = 18 + load * 22;
-      for (const index of sampleFixtureJoints(constraint.top, renderX, plate ? 18 : 16)) {
+      for (const index of sampleFixtureJoints(constraint.top, renderX, 16)) {
         const x = renderX(index);
         const y = renderY(index);
         arrow(ctx, x, y - arrowLength, x, y - 1.5, 5.2);
@@ -2336,9 +2471,8 @@
       ctx.fillRect(renderX(index) - 1, renderY(index) - 1, 2, 2);
     }
     ctx.restore();
-    // Compression drives the top row down and fixes the lower row. These
-    // fixtures show prescribed motion and supports, not uniform forces.
-    drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress, mask.negativeSpace);
+    if (state.faceLoad) drawFaceCompression(highlightCtx, state, renderX, renderY, progress);
+    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress);
     if (mask.negativeSpace) {
       let islandMovement = 0;
       for (let index = 0; index < state.mesh.points.length; index += 1) {
@@ -2352,20 +2486,22 @@
         strutCount: state.strutCount,
         islandCount: state.islandComponents.length,
         islandMovement,
-        boundaryControl: "top-platen-displacement",
-        loadJointCount: state.constraints.reduce((sum, c) => sum + c.top.length + c.bottom.length, 0),
-        prescribedTopJointCount: state.constraints.reduce((sum, c) => sum + c.top.length, 0),
-        fixedBottomJointCount: state.constraints.reduce((sum, c) => sum + c.bottom.length, 0),
-        reactionPerTopJointN: state.reactionN / Math.max(
-          1, state.constraints.reduce((sum, c) => sum + c.top.length, 0)
-        ),
-        // Sampled axial-force estimates expose residual imbalance in the
-        // position-relaxation model. They do not define applied forces.
-        topReactionEstimateN: state.topReactionN,
-        bottomReactionEstimateN: state.bottomReactionN,
+        boundaryControl: "uniform-nominal-face-traction",
+        topJointCount: state.faceLoad.top.length,
+        bottomJointCount: state.faceLoad.bottom.length,
+        topBoundaryLength: state.faceLoad.topLength,
+        bottomBoundaryLength: state.faceLoad.bottomLength,
+        topResultantN: state.reactionN,
+        bottomResultantN: -state.reactionN,
+        nominalTractionNPerPx: state.reactionN / Math.max(1, state.faceLoad.topLength),
+        forceResidual: state.faceLoad.residual,
+        netMomentNpx: state.faceLoad.netMoment,
+        stabilizationReactionN: state.faceLoad.pinReactionN,
+        shortening: state.endStrain,
+        maximumStrain: state.maximumStrain,
         decorativeBoundingBox: false
       };
-      return `GEOMETRICALLY NONLINEAR PLATE · NUMERAL VOIDS · DEFORMATION ×${deformationScale.toFixed(1)}\nTOP PLATEN Δ/H ${(state.endStrain * 100).toFixed(2)} % · FIXED BASE · |ε|max ${(state.maximumStrain * 100).toFixed(2)} %`;
+      return `ELASTIC PLATE TRUSS · NUMERAL VOIDS · DEFORMATION ×${deformationScale.toFixed(1)}\nUNIFORM FACE LOAD ±${(state.reactionN / 1000).toFixed(1)} kN · Δ/H ${(state.endStrain * 100).toFixed(2)} % · |ε|max ${(state.maximumStrain * 100).toFixed(2)} %`;
     } else {
       const loadJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0);
       const supportJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.bottom.length, 0);
