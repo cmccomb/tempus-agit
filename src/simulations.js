@@ -2203,10 +2203,14 @@
     const elasticModulusPa = kind === "fracture" ? 3e9 : 69e9;
     const barAreaM2 = kind === "fracture" ? 1.2e-5 : 2.8e-5;
     let reactionN = 0;
+    let topReactionN = 0;
+    let bottomReactionN = 0;
     let maximumStrain = 0;
     let failed = 0;
     let loadedBonds = 0;
     const topNodes = new Set(state.constraints.flatMap((constraint) => constraint.top));
+    const bottomNodes = mask.negativeSpace && kind === "structural"
+      ? new Set(state.constraints.flatMap((constraint) => constraint.bottom)) : null;
     for (const bond of state.bonds) {
       if (!state.loaded.has(bond.component)) continue;
       loadedBonds += 1;
@@ -2217,31 +2221,48 @@
       maximumStrain = Math.max(maximumStrain, Math.abs(bond.strain));
       if (bond.damage >= 0.985) failed += 1;
       const forceN = elasticModulusPa * barAreaM2 * bond.strain * (1 - bond.damage);
-      if (topNodes.has(bond.ia)) reactionN += Math.abs(forceN * dy / length);
-      if (topNodes.has(bond.ib)) reactionN += Math.abs(forceN * dy / length);
+      const forceY = forceN * dy / length;
+      if (topNodes.has(bond.ia)) {
+        reactionN += Math.abs(forceY);
+        topReactionN -= forceY;
+      }
+      if (topNodes.has(bond.ib)) {
+        reactionN += Math.abs(forceY);
+        topReactionN += forceY;
+      }
+      if (bottomNodes?.has(bond.ia)) bottomReactionN -= forceY;
+      if (bottomNodes?.has(bond.ib)) bottomReactionN += forceY;
     }
     state.reactionN = reactionN;
+    state.topReactionN = topReactionN;
+    state.bottomReactionN = bottomReactionN;
     state.maximumStrain = maximumStrain;
     state.failedFraction = loadedBonds ? failed / loadedBonds : 0;
     state.progress = progress;
     return state;
   }
 
-  function drawStructuralFixtures(ctx, state, renderX, renderY, load) {
+  const meshStrokeIncrement = 0.22;
+
+  function sampleFixtureJoints(indices, renderX, limit) {
+    const ordered = [...indices].sort((a, b) => renderX(a) - renderX(b));
+    if (ordered.length <= limit) return ordered;
+    return Array.from({ length: limit }, (_, i) =>
+      ordered[Math.round(i * (ordered.length - 1) / (limit - 1))]);
+  }
+
+  function drawStructuralFixtures(ctx, state, renderX, renderY, load, plate) {
     ctx.save();
     ctx.lineWidth = 0.9;
     for (const constraint of state.constraints) {
       if (!constraint.top.length || !constraint.bottom.length) continue;
-      const topStride = Math.max(1, Math.ceil(constraint.top.length / 16));
-      const bottomStride = Math.max(1, Math.ceil(constraint.bottom.length / 18));
       const topXs = constraint.top.map(renderX);
       const topY = Math.min(...constraint.top.map(renderY));
       ctx.strokeStyle = rgba(COLORS.paper, 0.28);
       line(ctx, Math.min(...topXs) - 4, topY - 4, Math.max(...topXs) + 4, topY - 4);
       ctx.strokeStyle = rgba(COLORS.orange, 0.5 + load * 0.28);
       const arrowLength = 18 + load * 22;
-      for (let cursor = 0; cursor < constraint.top.length; cursor += topStride) {
-        const index = constraint.top[cursor];
+      for (const index of sampleFixtureJoints(constraint.top, renderX, plate ? 18 : 16)) {
         const x = renderX(index);
         const y = renderY(index);
         arrow(ctx, x, y - arrowLength, x, y - 1.5, 5.2);
@@ -2253,8 +2274,7 @@
       const bearingLeft = Math.min(...bottomXs) - 5;
       const bearingRight = Math.max(...bottomXs) + 5;
       ctx.strokeStyle = rgba(COLORS.cyan, 0.56);
-      for (let cursor = 0; cursor < constraint.bottom.length; cursor += bottomStride) {
-        const index = constraint.bottom[cursor];
+      for (const index of sampleFixtureJoints(constraint.bottom, renderX, 18)) {
         const x = renderX(index);
         const y = renderY(index);
         line(ctx, x, y + 1.5, x, bearingY);
@@ -2273,53 +2293,21 @@
     ctx.restore();
   }
 
-  function drawDistributedCompressionLoads(ctx, state, renderX, renderY, load) {
-    ctx.save();
-    ctx.strokeStyle = rgba(COLORS.orange, 0.34 + load * 0.34);
-    ctx.lineWidth = 0.82;
-    for (const constraint of state.constraints) {
-      const topStride = Math.max(1, Math.ceil(constraint.top.length / 18));
-      const bottomStride = Math.max(1, Math.ceil(constraint.bottom.length / 18));
-      const arrowLength = 17 + load * 22;
-      for (let cursor = 0; cursor < constraint.top.length; cursor += topStride) {
-        const index = constraint.top[cursor];
-        const x = renderX(index);
-        const y = renderY(index);
-        arrow(ctx, x, y - arrowLength, x, y - 1.5, 5.2);
-      }
-      for (let cursor = 0; cursor < constraint.bottom.length; cursor += bottomStride) {
-        const index = constraint.bottom[cursor];
-        const x = renderX(index);
-        const y = renderY(index);
-        arrow(ctx, x, y + arrowLength, x, y + 1.5, 5.2);
-      }
-      const topXs = constraint.top.map(renderX);
-      const bottomXs = constraint.bottom.map(renderX);
-      const topY = constraint.top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.top.length);
-      const bottomY = constraint.bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.bottom.length);
-      ctx.strokeStyle = rgba(COLORS.paper, 0.2);
-      line(ctx, Math.min(...topXs) - 4, topY - 4, Math.max(...topXs) + 4, topY - 4);
-      line(ctx, Math.min(...bottomXs) - 4, bottomY + 4, Math.max(...bottomXs) + 4, bottomY + 4);
-      ctx.strokeStyle = rgba(COLORS.orange, 0.34 + load * 0.34);
-    }
-    ctx.restore();
-  }
-
   function drawStructural(env) {
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const highlightCtx = fg || ctx;
     const bounds = mask.bounds;
     const state = mechanicalState(mask, bounds, seed, w, h, progress, "structural");
     const deformationScale = 2.4;
+    const memberWidth = Math.max(0.82, Math.min(w, h) / 980) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
     const renderY = (index) => state.restY[index] + (state.y[index] - state.restY[index]) * deformationScale;
     if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
     };
     prepareScene(env, "structural");
 
     ctx.save();
-    ctx.lineWidth = Math.max(0.82, Math.min(w, h) / 980);
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       const normalized = Core.clamp(Math.abs(bond.strain) / Math.max(0.006, state.maximumStrain * 0.72));
@@ -2329,7 +2317,7 @@
       ctx.strokeStyle = bond.strut
         ? mixColor(COLORS.paper, color, normalized, 0.38 + normalized * 0.38)
         : mixColor(COLORS.cyanDim, color, normalized, baseAlpha + normalized * stressAlpha);
-      ctx.lineWidth = bond.strut ? 0.78 : Math.max(0.82, Math.min(w, h) / 980);
+      ctx.lineWidth = bond.strut ? 0.78 + meshStrokeIncrement : memberWidth;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
       if (index % 17 === 0) {
         ctx.strokeStyle = rgba(COLORS.paper, 0.045);
@@ -2338,7 +2326,7 @@
       if (normalized > 0.68 && index % 5 === 0) {
         highlightCtx.save();
         highlightCtx.strokeStyle = rgba(color, 0.2 + normalized * 0.36);
-        highlightCtx.lineWidth = 0.8 + normalized * 0.8;
+        highlightCtx.lineWidth = 0.8 + normalized * 0.8 + meshStrokeIncrement;
         line(highlightCtx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
         highlightCtx.restore();
       }
@@ -2348,8 +2336,9 @@
       ctx.fillRect(renderX(index) - 1, renderY(index) - 1, 2, 2);
     }
     ctx.restore();
-    if (mask.negativeSpace) drawDistributedCompressionLoads(highlightCtx, state, renderX, renderY, progress);
-    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress);
+    // Compression drives the top row down and fixes the lower row. These
+    // fixtures show prescribed motion and supports, not uniform forces.
+    drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress, mask.negativeSpace);
     if (mask.negativeSpace) {
       let islandMovement = 0;
       for (let index = 0; index < state.mesh.points.length; index += 1) {
@@ -2363,16 +2352,20 @@
         strutCount: state.strutCount,
         islandCount: state.islandComponents.length,
         islandMovement,
-        loadJointCount: state.constraints.reduce(
-          (sum, constraint) => sum + constraint.top.length + constraint.bottom.length,
-          0
-        ),
+        boundaryControl: "top-platen-displacement",
+        loadJointCount: state.constraints.reduce((sum, c) => sum + c.top.length + c.bottom.length, 0),
+        prescribedTopJointCount: state.constraints.reduce((sum, c) => sum + c.top.length, 0),
+        fixedBottomJointCount: state.constraints.reduce((sum, c) => sum + c.bottom.length, 0),
         reactionPerTopJointN: state.reactionN / Math.max(
-          1,
-          state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0)
+          1, state.constraints.reduce((sum, c) => sum + c.top.length, 0)
         ),
+        // Sampled axial-force estimates expose residual imbalance in the
+        // position-relaxation model. They do not define applied forces.
+        topReactionEstimateN: state.topReactionN,
+        bottomReactionEstimateN: state.bottomReactionN,
         decorativeBoundingBox: false
       };
+      return `GEOMETRICALLY NONLINEAR PLATE · NUMERAL VOIDS · DEFORMATION ×${deformationScale.toFixed(1)}\nTOP PLATEN Δ/H ${(state.endStrain * 100).toFixed(2)} % · FIXED BASE · |ε|max ${(state.maximumStrain * 100).toFixed(2)} %`;
     } else {
       const loadJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0);
       const supportJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.bottom.length, 0);
@@ -2393,6 +2386,7 @@
     const bounds = mask.bounds;
     const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture");
     const deformationScale = 2;
+    const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (
       lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - state.restX[index]
     ) * deformationScale;
@@ -2400,7 +2394,7 @@
       lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - state.restY[index]
     ) * deformationScale;
     if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace)
+      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
     };
     prepareScene(env, "fracture");
 
@@ -2423,14 +2417,13 @@
         ctx.fill();
       }
     }
-    ctx.lineWidth = Math.max(0.7, Math.min(w, h) / 1080);
     let damageSum = 0;
     let loadedBonds = 0;
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       if (!state.loaded.has(bond.component)) {
         ctx.strokeStyle = rgba(COLORS.cyan, mask.negativeSpace ? 0.1 : 0.19);
-        ctx.lineWidth = mask.negativeSpace ? 0.65 : 0.82;
+        ctx.lineWidth = (mask.negativeSpace ? 0.65 : 0.82) + meshStrokeIncrement;
         line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
         continue;
       }
@@ -2456,8 +2449,8 @@
           (mask.negativeSpace ? 0.13 : 0.24) + intensity * (mask.negativeSpace ? 0.46 : 0.58)
         );
       ctx.lineWidth = bond.strut
-        ? 0.68 + bond.damage * 0.5
-        : (mask.negativeSpace ? 0.7 : 0.88) + bond.damage * 0.8;
+        ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
+        : memberWidth + bond.damage * 0.8;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
     }
     ctx.restore();
@@ -2565,8 +2558,7 @@
 
   function drawVoidCompression(env) {
     const plateMask = negativeSpaceMask(env.mask, env.w, env.h);
-    const readout = drawStructural({ ...env, mask: plateMask });
-    return readout.replace("GEOMETRICALLY NONLINEAR NUMERAL TRUSS", "GEOMETRICALLY NONLINEAR PLATE · NUMERAL VOIDS");
+    return drawStructural({ ...env, mask: plateMask });
   }
 
   function drawVoidFracture(env) {

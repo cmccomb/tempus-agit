@@ -70,7 +70,7 @@
     };
     const members = negative ? state.bonds : state.bonds.filter(bond =>
       slotAt(nodes[bond.ia].x) != null && slotAt(nodes[bond.ib].x) != null);
-    return { grid, nodes, bonds: members.map(bond => ({
+    return { grid, nodes, memberWidth: mesh.memberWidth, bonds: members.map(bond => ({
       a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985
     })) };
   }
@@ -404,7 +404,7 @@
   function recoverLattice(ctx, lattice, recovery, opacity, colors) {
     if (!lattice || opacity <= 0) return;
     const nodes = lattice.nodes.map(p => ({ x: p.x + p.dx * (1 - recovery), y: p.y + p.dy * (1 - recovery) }));
-    ctx.lineWidth = 1;
+    ctx.lineWidth = lattice.memberWidth ?? 1;
     for (const failed of [false, true]) {
       ctx.beginPath();
       for (const bond of lattice.bonds) {
@@ -473,7 +473,7 @@
         restY: b.y, slot: a.slot, shared, visibility
       });
     }
-    ctx.lineWidth = 0.92;
+    ctx.lineWidth = mix(state.source.lattice.memberWidth ?? 0.92, state.target.lattice.memberWidth ?? 0.92, morph);
     ctx.lineCap = "round";
     for (const slot of [0, 1, 2, 3, null]) {
       const a = state.sourceColors.get(slot) || rgb(colors.cyanDim);
