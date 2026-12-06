@@ -28,7 +28,7 @@ A physical clock in which numerals become solved fields, domains, vessels, obsta
 
 [Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.9.0/Tempus-Agit-0.9.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
 
-Tempus Agit fills the active display. Open Settings with Command-,; close Settings with Escape; quit with Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
+Tempus Agit starts full screen. Press Escape to close Settings or leave full screen. Open Settings with Command-, and quit with Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
 ## The premise
 
@@ -97,14 +97,13 @@ Field diagnostics are selected by the governing state rather than added as gener
 
 ## Controls
 
-- **Clock:** `HH MM` or compact `HH MM SS` in the header, with an intentional gap instead of punctuation.
+- **Clock** Four digits in the header, displayed as `HH MM`.
 - **Selection:** enable any subset of modes and choose a positive whole number of minutes between reproducible automatic changes. One enabled mode behaves as fixed.
 - **Experiment:** always one complete minute.
 - **Color:** Mineral, Oxide, or Nocturne; each palette preserves cool/low and warm/high physical values.
-- **View:** restrained museum presentation or technical annotations.
-- **Keyboard:** `S` or `⌘,` opens settings and `F` enters fullscreen.
+- **Keyboard** `S` or `⌘,` opens Settings. `F` toggles full screen and Escape exits it.
 
-The optional seconds display does not change the simulated `HH MM` geometry or restart the solver.
+The bottom-right legend identifies the quantities and visual cues in the active simulation.
 
 ## Run
 
@@ -132,7 +131,6 @@ Useful deterministic URLs include:
 ```text
 ?mode=internalflow&view=technical
 ?mode=voidfracture&p=0.75&view=technical
-?format=seconds
 ?start=2026-01-01T12:34:00&rate=7.5
 ```
 

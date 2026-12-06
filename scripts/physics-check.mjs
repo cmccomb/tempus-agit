@@ -151,8 +151,70 @@ try {
     throw new Error(`The internal wave domain must be quiet before its distal pulse: ${JSON.stringify(quietWave)}`);
   }
 
+  async function seismicPaint() {
+    return page.evaluate(() => new Promise(resolve => {
+      const api = window.ChronoSimulations;
+      const original = api.draw;
+      api.draw = (mode, env) => {
+        const fill = env.ctx.fillRect;
+        const styles = [];
+        env.ctx.fillRect = function (...args) {
+          styles.push(this.fillStyle);
+          return fill.apply(this, args);
+        };
+        let readout;
+        try {
+          readout = original(mode, env);
+        } finally {
+          env.ctx.fillRect = fill;
+          api.draw = original;
+        }
+        const samples = [];
+        let next = 0;
+        const { active, current, colorDisplacementRange } = env.geometry.grid;
+        for (let cell = 0; cell < active.length; cell++) {
+          if (!active[cell]) continue;
+          const level = Math.max(-1, Math.min(1, current[cell] / colorDisplacementRange));
+          const match = styles[next++].match(/[\d.]+/g).map(Number);
+          samples.push({ level, match });
+        }
+        samples.sort((a, b) => a.level - b.level);
+        resolve({ samples: [samples[0], samples.find(sample => sample.level === 0), samples.at(-1)],
+          colors: { neutral: api.COLORS.cyanDim, negative: api.COLORS.blue, positive: api.COLORS.orange },
+          ticks: env.legend.ticks, title: env.legend.title });
+        return readout;
+      };
+    }));
+  }
+
+  const seismicRest = await visit("seismic", 0);
+  const restPaint = await seismicPaint();
   const seismic = await visit("seismic", 0.5);
+  const activePaint = await seismicPaint();
   const seismicOppositePhase = await visit("seismic", 0.508);
+  const reversePaint = await seismicPaint();
+  const rgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
+  for (const paint of [restPaint, activePaint, reversePaint]) {
+    if (paint.title !== "Lateral displacement (model mm)" || paint.ticks[1] !== "0"
+        || !paint.ticks[0].startsWith("≤ −") || !paint.ticks[2].startsWith("≥ +")) {
+      throw new Error(`Shake Table needs a signed displacement legend: ${JSON.stringify(paint)}`);
+    }
+    for (const { level, match } of paint.samples) {
+      const neutral = rgb(paint.colors.neutral);
+      const endpoint = rgb(level < 0 ? paint.colors.negative : paint.colors.positive);
+      const expected = neutral.map((channel, i) => Math.round(channel + (endpoint[i] - channel) * Math.abs(level)));
+      if (expected.some((channel, i) => Math.abs(channel - match[i]) > 1)
+          || Math.abs(0.22 + 0.48 * Math.abs(level) - match[3]) > 0.006) {
+        throw new Error(`Shake Table paint differs from its solved displacement: ${JSON.stringify({ level, match, expected })}`);
+      }
+    }
+  }
+  if (seismicRest.minimumMm !== 0 || seismicRest.maximumMm !== 0
+      || Math.abs(seismic.minimumMm - seismic.signedResponseMinimum * seismic.modelMmPerPx) > 1e-12
+      || Math.abs(seismicOppositePhase.maximumMm - seismicOppositePhase.signedResponseMaximum * seismicOppositePhase.modelMmPerPx) > 1e-12
+      || Math.abs(seismic.colorScaleMm - seismicRest.colorScaleMm) > 1e-12) {
+    throw new Error("Shake Table model millimeters or fixed display range do not match the solver");
+  }
   if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
     || seismic.driveFrequencyHz < 0.9 || seismic.driveFrequencyHz > 1.05
     || seismic.highFrequencyAmplitudeRatio >= 0.3

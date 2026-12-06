@@ -72,7 +72,10 @@ try {
       foregroundWidth: document.querySelector("#foreground")?.width,
       progress: document.querySelector("#progress-bar")?.style.width,
       readout: document.querySelector("#technical-readout")?.textContent,
-      playbackReady: document.body.dataset.playbackReady
+      playbackReady: document.body.dataset.playbackReady,
+      legendCount: document.querySelectorAll(".simulation-legend:not([hidden])").length,
+      legendMode: document.querySelector("#simulation-legend").dataset.mode,
+      legendTitle: document.querySelector(".legend-title")?.textContent
     }));
     if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (state.mode !== Catalog.META[mode].name) throw new Error(`Mode label failed in ${mode}: ${state.mode}`);
@@ -80,6 +83,25 @@ try {
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
+    if (state.legendCount !== 1 || state.legendMode !== mode || !state.legendTitle) {
+      throw new Error(`Missing or stale legend on first rendered mode ${mode}: ${JSON.stringify(state)}`);
+    }
+
+    for (const scheme of ["oxide", "nocturne", "mineral"]) {
+      const key = await page.evaluate(name => {
+        document.documentElement.dataset.colorScheme = window.ChronoSimulations.setColorScheme(name);
+        const at = Number(document.body.dataset.frameNow);
+        return window.__chronoCaptureFrame(at).then(() => {
+          const legend = document.querySelector("#simulation-legend");
+          const bar = legend.querySelector(".legend-bar");
+          const marks = [...legend.querySelectorAll(".legend-mark")];
+          return { mode: legend.dataset.mode, hidden: legend.hidden,
+            colored: bar ? Boolean(bar.style.background) : marks.length > 0
+              && marks.every(mark => Boolean(mark.style.getPropertyValue("--mark"))) };
+        });
+      }, scheme);
+      if (key.mode !== mode || key.hidden || !key.colored) throw new Error(`Legend failed in ${mode} / ${scheme}`);
+    }
 
     // Check the very same draw call whose scene the scheduler captures.
     const shape = await page.evaluate(() => new Promise(resolve => {
@@ -150,12 +172,13 @@ try {
     }
   }
 
-  await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
-  await page.waitForFunction(() => /^\d{2} \d{2} \d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
-  const secondsClock = await page.locator("#clock").textContent();
-  if (!/^\d{2} \d{2} \d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  await page.goto(`http://127.0.0.1:${port}/?mode=thermal&format=seconds&p=0.55&ui=0&start=${shapeClock}`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const clock = await page.locator("#clock").textContent();
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
-  if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
+  if (!/^\d{2} \d{2}$/.test(clock || "") || !/^\d{2}:\d{2}$/.test(physicalClock || "")) {
+    throw new Error(`Retired seconds query changed the minute clock: ${clock} / ${physicalClock}`);
+  }
   if (await page.locator("#selection-cadence").count()) {
     throw new Error("Legacy cadence selector remains in settings");
   }
@@ -175,23 +198,31 @@ try {
       const identity = rect(".identity");
       const telemetry = rect("#telemetry");
       const technical = rect("#technical-readout");
+      const legend = rect("#simulation-legend");
+      const clock = rect("#clock");
+      const controls = rect("#settings-toggle");
       return {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         stage,
         identity,
         telemetry,
-        technical,
+        technical, legend, clock, controls,
         technicalVisible: getComputedStyle(document.querySelector("#technical-readout")).display !== "none"
       };
     });
     const insideViewport = rect => rect.top >= -0.5 && rect.left >= -0.5
       && rect.right <= layout.viewportWidth + 0.5 && rect.bottom <= layout.viewportHeight + 0.5;
+    const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5
+      && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
     if (Math.abs(layout.stage.height - layout.viewportHeight) > 0.5
       || Math.abs(layout.stage.width - layout.viewportWidth) > 0.5
       || !insideViewport(layout.telemetry)
       || !insideViewport(layout.identity)
-      || (layout.technicalVisible && !insideViewport(layout.technical))) {
+      || !insideViewport(layout.legend)
+      || layout.legend.width <= 0
+      || [layout.telemetry, layout.clock, layout.controls].some(rect => overlaps(layout.legend, rect))
+      || (layout.technicalVisible && (!insideViewport(layout.technical) || overlaps(layout.legend, layout.technical)))) {
       throw new Error(`Responsive chrome escaped ${viewport.width}x${viewport.height}: ${JSON.stringify(layout)}`);
     }
   }
@@ -212,7 +243,11 @@ try {
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
   for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
-    const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    const state = await page.evaluate(() => ({
+      ...document.body.dataset,
+      legendHidden: document.querySelector("#simulation-legend").hidden,
+      legendMode: document.querySelector("#simulation-legend").dataset.mode
+    }));
     if (expected === "morph") {
       const contrast = await page.evaluate(() => {
         const layer = document.getElementById("transition");
@@ -231,6 +266,10 @@ try {
     }
     if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
       throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
+    }
+    if (state.legendHidden !== Boolean(expected)
+        || (!expected && state.legendMode !== state.selectedMode)) {
+      throw new Error(`Stale legend at mode handoff: ${JSON.stringify(state)}`);
     }
     if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
       || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
@@ -258,7 +297,7 @@ try {
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
+  console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes with legends and minute display`);
 } finally {
   server.kill("SIGTERM");
 }

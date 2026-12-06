@@ -163,7 +163,7 @@ for (const [label, dx, dy] of [
   });
 }
 
-test("settings validation preserves the new independent choices", () => {
+test("legacy display preferences normalize while other settings persist", () => {
   assert.deepEqual(Core.sanitizeSettings({
     clockFormat: "hhmmss",
     view: "technical",
@@ -171,8 +171,8 @@ test("settings validation preserves the new independent choices", () => {
     enabledModes: ["thermal", "granular", "not-a-mode"],
     rotationMinutes: 7
   }), {
-    clockFormat: "hhmmss",
-    view: "technical",
+    clockFormat: "hhmm",
+    view: "museum",
     colorScheme: "oxide",
     enabledModes: ["thermal", "granular"],
     rotationMinutes: 7

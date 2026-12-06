@@ -84,6 +84,16 @@
     return `rgba(${Math.round(lerp(ar, br, t))}, ${Math.round(lerp(ag, bg, t))}, ${Math.round(lerp(ab, bb, t))}, ${alpha})`;
   }
 
+  function legendNumber(value) {
+    if (value === 0) return "0";
+    return Math.abs(value) < 0.001 ? value.toExponential(1) : String(Number(value.toPrecision(3)));
+  }
+
+  function signedLegend(title, limit, stops, note) {
+    const end = legendNumber(limit);
+    return { title, stops, ticks: [`≤ −${end}`, "0", `≥ +${end}`], note };
+  }
+
   function seeded(seed, index, salt = "") {
     return Core.random01(Core.hashString(`${seed}:${index}:${salt}`));
   }
@@ -464,10 +474,29 @@
     return thermalCache;
   }
 
+  function temperatureColor(level, exterior) {
+    const split = exterior ? 0.46 : 0.48;
+    if (level < split) {
+      return mixColor(COLORS.blue, COLORS.cyan, level / split, exterior ? level * 0.46 : 0.28 + level * 0.62);
+    }
+    return mixColor(COLORS.cyan, COLORS.orange, (level - split) / (1 - split),
+      exterior ? 0.24 + level * 0.62 : 0.58 + level * 0.38);
+  }
+
+  function temperatureLegend(exterior) {
+    const split = exterior ? 0.46 : 0.48;
+    return {
+      title: "Temperature (model)",
+      stops: [0, split, 1].map(level => [level, temperatureColor(level, exterior)]),
+      ticks: ["≤ 0.08", "≥ 1"]
+    };
+  }
+
   function drawThermal(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermal");
     const state = thermalState(mask, w, h, seed, progress);
+    env.legend = temperatureLegend(false);
     if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -484,10 +513,7 @@
         maximumTemperature = Math.max(maximumTemperature, temperature);
         activeCells += 1;
         const normalized = Core.clamp((temperature - 0.08) / 0.92);
-        const thermalColor = normalized < 0.48
-          ? mixColor(COLORS.blue, COLORS.cyan, normalized / 0.48, 0.28 + normalized * 0.62)
-          : mixColor(COLORS.cyan, COLORS.orange, (normalized - 0.48) / 0.52, 0.58 + normalized * 0.38);
-        ctx.fillStyle = thermalColor;
+        ctx.fillStyle = temperatureColor(normalized, false);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.65, cellHeight + 0.65);
       }
     }
@@ -577,6 +603,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermalfield");
     const state = thermalFieldState(mask, w, h, seed, progress);
+    env.legend = temperatureLegend(true);
     if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.heater, edgeWidth: wallLineWidth });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -596,9 +623,7 @@
         }
         const normalized = Core.clamp((temperature - 0.08) / 0.92);
         if (normalized < 0.008) continue;
-        ctx.fillStyle = normalized < 0.46
-          ? mixColor(COLORS.blue, COLORS.cyan, normalized / 0.46, normalized * 0.46)
-          : mixColor(COLORS.cyan, COLORS.orange, (normalized - 0.46) / 0.54, 0.24 + normalized * 0.62);
+        ctx.fillStyle = temperatureColor(normalized, true);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
     }
@@ -706,6 +731,10 @@
       energy += state.display[index] * state.display[index];
       maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.display[index]));
     }
+    const scale = Math.max(0.018, maximumDisplacement * 0.72);
+    env.legend = signedLegend("Wave displacement (model)", scale,
+      [[0, rgba(COLORS.violet, 0.73)], [0.5, rgba(COLORS.cyan, 0.06)], [1, rgba(COLORS.cyan, 0.73)]],
+      "Steep wave fronts also brighten");
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -715,7 +744,6 @@
         const east = domainNeighbor(state.display, state.active, state.columns, state.rows, x + 1, y, displacement, true);
         const south = domainNeighbor(state.display, state.active, state.columns, state.rows, x, y + 1, displacement, true);
         const gradient = Math.hypot(east - displacement, south - displacement);
-        const scale = Math.max(0.018, maximumDisplacement * 0.72);
         const normalized = Core.clamp(Math.abs(displacement) / scale);
         const front = Core.clamp(gradient / scale);
         ctx.fillStyle = displacement >= 0
@@ -825,6 +853,8 @@
       if (!state.solid[index]) maximum = Math.max(maximum, Math.abs(state.current[index]));
     }
     const scale = Math.max(0.012, maximum * 0.7);
+    env.legend = signedLegend("Acoustic pressure (model)", scale,
+      [[0, rgba(COLORS.violet, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.5)]]);
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -1557,6 +1587,10 @@
     const characteristicCells = Math.max(8, mask.bounds.width / w * state.columns * 0.18);
     const reynolds = state.inletVelocity * characteristicCells / kinematicViscosity;
     let maximumVorticity = 0;
+    const swirlLimit = 0.035;
+    env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
+      [[0, rgba(COLORS.cyan, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.orange, 0.54)]],
+      "Speed also brightens the field");
     prepareScene(env, "aerodynamics");
 
     ctx.save();
@@ -1572,7 +1606,7 @@
           - (state.velocityX[south] - state.velocityX[north]));
         maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
         const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
-        const intensity = Core.clamp(Math.abs(vorticity) / 0.035);
+        const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
         ctx.fillStyle = vorticity >= 0
           ? rgba(COLORS.orange, intensity * 0.54 + speed * 0.65)
           : rgba(COLORS.cyan, intensity * 0.5 + speed * 0.65);
@@ -1859,6 +1893,12 @@
     const hydraulicDiameter = Math.max(5, mask.bounds.height / h * state.rows * 0.08);
     const reynolds = state.inletVelocity * hydraulicDiameter / kinematicViscosity;
     let maximumVorticity = 0;
+    const swirlLimit = 0.026;
+    const slow = [84, 116, 125], clockwise = [217, 146, 91], counterclockwise = [155, 191, 202];
+    const stop = rgb => `rgb(${rgb.join(",")})`;
+    env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
+      [[0, stop(counterclockwise)], [0.5, stop(slow)], [1, stop(clockwise)]],
+      "Speed also brightens the field");
     const fieldCanvas = document.createElement("canvas");
     fieldCanvas.width = state.columns;
     fieldCanvas.height = state.rows;
@@ -1882,10 +1922,9 @@
         maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
         const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
         const speedLevel = Core.clamp(speed / 0.065);
-        const swirl = Core.clamp(Math.abs(vorticity) / 0.026);
-        const color = vorticity >= 0
-          ? [lerp(84, 217, swirl), lerp(116, 146, swirl), lerp(125, 91, swirl)]
-          : [lerp(84, 155, swirl), lerp(116, 191, swirl), lerp(125, 202, swirl)];
+        const swirl = Core.clamp(Math.abs(vorticity) / swirlLimit);
+        const endpoint = vorticity >= 0 ? clockwise : counterclockwise;
+        const color = slow.map((channel, i) => lerp(channel, endpoint[i], swirl));
         const offset = cell * 4;
         image.data[offset] = Math.round(lerp(color[0], 231, speedLevel * 0.3));
         image.data[offset + 1] = Math.round(lerp(color[1], 236, speedLevel * 0.3));
@@ -2735,14 +2774,20 @@
       state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
     };
     prepareScene(env, "structural");
+    const strainLimit = Math.max(0.006, state.maximumStrain * 0.72);
+    const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
+    const stressAlpha = mask.negativeSpace ? 0.54 : 0.46;
+    env.legend = signedLegend("Axial member strain (%)", strainLimit * 100, [
+      [0, rgba(COLORS.cyan, baseAlpha + stressAlpha)],
+      [0.5, rgba(COLORS.cyanDim, baseAlpha)],
+      [1, rgba(COLORS.orange, baseAlpha + stressAlpha)]
+    ], "− compression · + tension");
 
     ctx.save();
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
-      const normalized = Core.clamp(Math.abs(bond.strain) / Math.max(0.006, state.maximumStrain * 0.72));
+      const normalized = Core.clamp(Math.abs(bond.strain) / strainLimit);
       const color = bond.strain < 0 ? COLORS.cyan : COLORS.orange;
-      const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
-      const stressAlpha = mask.negativeSpace ? 0.54 : 0.46;
       ctx.strokeStyle = bond.strut
         ? mixColor(COLORS.paper, color, normalized, 0.38 + normalized * 0.38)
         : mixColor(COLORS.cyanDim, color, normalized, baseAlpha + normalized * stressAlpha);
@@ -3023,7 +3068,10 @@
 
   function drawVoidCompression(env) {
     const plateMask = negativeSpaceMask(env.mask, env.w, env.h);
-    return drawStructural({ ...env, mask: plateMask });
+    const plate = { ...env, mask: plateMask };
+    const readout = drawStructural(plate);
+    env.legend = plate.legend;
+    return readout;
   }
 
   function drawVoidFracture(env) {
@@ -3033,6 +3081,13 @@
   }
 
   let seismicSolverCache = null;
+  const seismicModelWidthM = 0.24;
+
+  function seismicDisplacementColor(level) {
+    const magnitude = Math.abs(level);
+    return mixColor(COLORS.cyanDim, level < 0 ? COLORS.blue : COLORS.orange,
+      magnitude, 0.22 + magnitude * 0.48);
+  }
 
   function groundMotion(timeSeconds, seed) {
     const phase = seeded(seed, 0, "ground-motion-phase") * TAU;
@@ -3142,7 +3197,7 @@
         mode.displacement += mode.velocity * state.dt;
       }
       state.baseDisplacement = motion.displacement;
-      state.baseAccelerationG = baseAccelerationPx * (0.24 / w) / 9.80665;
+      state.baseAccelerationG = baseAccelerationPx * (seismicModelWidthM / w) / 9.80665;
       state.step += 1;
     }
     let maximumDisplacement = 0;
@@ -3185,6 +3240,11 @@
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const baseShift = state.baseDisplacement * motionScale;
+    const modelMmPerPx = 1000 * seismicModelWidthM / w;
+    const rangeMm = state.colorDisplacementRange * modelMmPerPx;
+    env.legend = signedLegend("Lateral displacement (model mm)", rangeMm,
+      [-1, 0, 1].map(level => [(level + 1) * 0.5, seismicDisplacementColor(level)]),
+      "Relative to the base · left / right");
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.active, shiftX: cell => baseShift + state.current[cell] * motionScale
     });
@@ -3195,9 +3255,7 @@
         if (!state.active[index]) continue;
         const displacement = state.current[index];
         const signedLevel = Core.clamp(displacement / state.colorDisplacementRange, -1, 1);
-        const intensity = Math.abs(signedLevel);
-        const endpoint = signedLevel < 0 ? COLORS.blue : COLORS.violet;
-        ctx.fillStyle = mixColor(COLORS.cyanDim, endpoint, intensity, 0.22 + intensity * 0.48);
+        ctx.fillStyle = seismicDisplacementColor(signedLevel);
         ctx.fillRect(
           x * cellWidth + baseShift + displacement * motionScale,
           y * cellHeight,
@@ -3235,9 +3293,13 @@
       signedColorRange: state.colorDisplacementRange,
       signedColorNeutral: 0,
       signedResponseMinimum: state.minimumSignedDisplacement,
-      signedResponseMaximum: state.maximumSignedDisplacement
+      signedResponseMaximum: state.maximumSignedDisplacement,
+      colorScaleMm: rangeMm,
+      minimumMm: state.minimumSignedDisplacement * modelMmPerPx,
+      maximumMm: state.maximumSignedDisplacement * modelMmPerPx,
+      modelMmPerPx
     };
-    return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(2)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nug ${(state.baseDisplacement * 0.24 / w * 1000).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g · |uREL|max ${(state.maximumDisplacement * 0.24 / w * 1000).toFixed(3)} mm · |γ|max ${(state.maximumStrain * 100).toFixed(2)} %`;
+    return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(2)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nBASE ${(state.baseDisplacement * modelMmPerPx).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g\nRELATIVE LATERAL RANGE ${(state.minimumSignedDisplacement * modelMmPerPx).toFixed(3)} TO ${(state.maximumSignedDisplacement * modelMmPerPx).toFixed(3)} MODEL mm`;
   }
 
   let granularSolverCache = null;
@@ -3993,6 +4055,12 @@
     ctx.restore();
 
     const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage;
+    env.legend = {
+      title: "Electric field |E| (kV/m)",
+      stops: [[0, COLORS.ink], [0.25, rgba(COLORS.cyan, 0.19 * drive)], [1, rgba(COLORS.orange, 0.38 * drive)]],
+      ticks: drive > 0 ? ["0", legendNumber(maximumFieldVPerM / 1000)] : ["0"],
+      note: drive > 0 ? "Dark interiors are grounded" : "Boundary drive off"
+    };
     simulationTelemetry.electrostatics = {
       driveScale: drive,
       appliedVoltage,
@@ -4016,7 +4084,8 @@
         env.geometry.wall = env.mask;
         env.geometry.plate = { edgeWidth: Math.max(0.9, env.mask.pitch * 0.009), filled: env.mode !== "foam" };
       }
-      const { values, readout } = solveAndDraw(env, COLORS);
+      const { values, readout, legend } = solveAndDraw(env, COLORS);
+      if (legend) env.legend = legend;
       simulationTelemetry[env.mode] = values;
       return readout;
     };
@@ -4071,9 +4140,68 @@
     throw new Error(`Simulation catalog and renderers disagree. Missing: ${missingDrawers.join(", ")}. Unlisted: ${unlistedDrawers.join(", ")}.`);
   }
 
+  const reactionKey = {
+    title: "Reaction state",
+    keys: [["square", "cyanDim", "Rest"], ["square", "violet", "Recovery / onset"], ["square", "orange", "Excitation"]]
+  };
+  const fractureKey = {
+    title: "Cohesive fracture",
+    keys: [["line", "cyan", "Intact"], ["line", "orange", "Strain or damage"], ["gap", "paper", "Failed gap"]],
+    note: "Gap at damage ≥ 0.985"
+  };
+  const solidificationKey = {
+    title: "Solidification",
+    keys: [["square", "orange", "Warm liquid"], ["square", "violet", "Cool liquid"], ["line", "paper", "Freezing front"],
+      ["outline", "sand", "Separate grains"]]
+  };
+  const keyedLegends = {
+    reaction: reactionKey,
+    reactionfield: reactionKey,
+    fracture: fractureKey,
+    voidfracture: fractureKey,
+    granular: {
+      title: "Granular vessel",
+      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral wall"], ["line", "sand", "Hopper / collector"]],
+      note: "Brighter grains move faster"
+    },
+    granularflow: {
+      title: "Granular stream",
+      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral obstacle"], ["line", "sandDark", "Collector"]],
+      note: "Brighter grains move faster"
+    },
+    springchain: {
+      title: "Driven chain",
+      keys: [["line", "orange", "Actuator"], ["line", "cyan", "Spring"], ["line", "blue", "Damper / anchor"]]
+    },
+    optics: {
+      title: "Glass optics",
+      keys: [["line", "cyan", "Sample rays"], ["line", "cyanDim", "Receiver"], ["square", "orange", "Receiver hits"]]
+    },
+    pendulums: {
+      title: "Pendulum linkage",
+      keys: [["dot", "paper", "Pivot"], ["line", "cyan", "Swing arm"], ["line", "orange", "Coupling spring"]]
+    },
+    foam: {
+      title: "Soap foam",
+      keys: [["line", "paper", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "cyan", "Other bubbles"]],
+      note: "Warmth increases below 72% of starting area"
+    },
+    magneticfield: {
+      title: "Magnetic polarity",
+      keys: [["square", "cyan", "Negative"], ["square", "orange", "Positive"], ["arrow", "paper", "Field direction"]],
+      note: "Hue: stray potential / spins · glow: relative field strength"
+    },
+    solidification: solidificationKey,
+    solidificationfield: solidificationKey
+  };
+
   function draw(mode, env) {
-    const drawer = Object.hasOwn(DRAWERS, mode) ? DRAWERS[mode] : DRAWERS.structural;
-    return drawer(env);
+    const id = Object.hasOwn(DRAWERS, mode) ? mode : "structural";
+    const key = Object.hasOwn(keyedLegends, id) ? keyedLegends[id] : null;
+    env.legend = key ? { ...key, keys: key.keys.map(([shape, color, label]) => [shape, COLORS[color], label]) } : null;
+    const readout = DRAWERS[id](env);
+    if (!env.legend) throw new Error(`Missing simulation legend for ${id}`);
+    return readout;
   }
 
   function getTelemetry(mode) {

@@ -6,10 +6,12 @@ final class TempusAgitWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: TempusAgitWindow?
     private var webView: WKWebView?
     private var keyMonitor: Any?
+    private var nativeFullscreen = true
+    private var windowedFrame: NSRect?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.main,
@@ -26,8 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
         configuration.userContentController.add(self, name: "playback")
         configuration.userContentController.add(self, name: "diagnostics")
+        configuration.userContentController.add(self, name: "fullscreen")
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
+            window.__tempusNativeFullscreen = true;
             window.addEventListener('error', (event) => {
               window.webkit.messageHandlers.diagnostics.postMessage({
                 status: 'javascript-error',
@@ -64,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         appWindow.level = .screenSaver
         appWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         appWindow.isOpaque = true
+        appWindow.delegate = self
         appWindow.makeKeyAndOrderFront(nil)
         window = appWindow
 
@@ -133,7 +138,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView?.evaluateJavaScript("window.__tempusOpenSettings?.()")
     }
 
+    private func publishFullscreen() {
+        let fullscreen = nativeFullscreen || window?.styleMask.contains(.fullScreen) == true
+        webView?.evaluateJavaScript("window.__tempusSetNativeFullscreen?.(\(fullscreen))")
+    }
+
+    private func setFullscreen(_ fullscreen: Bool) {
+        guard let window else { return }
+        if window.styleMask.contains(.fullScreen) {
+            if !fullscreen { window.toggleFullScreen(nil) }
+            return
+        }
+        guard fullscreen != nativeFullscreen, let screen = window.screen ?? NSScreen.main else { return }
+        if fullscreen {
+            windowedFrame = window.frame
+            NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+            window.styleMask = [.borderless]
+            window.level = .screenSaver
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            window.setFrame(screen.frame, display: true)
+        } else {
+            NSApp.presentationOptions = []
+            window.level = .normal
+            window.collectionBehavior = [.managed]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            let bounds = screen.visibleFrame
+            let width = min(bounds.width * 0.8, 1100)
+            let height = min(bounds.height * 0.8, 680)
+            let centered = NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                  width: width, height: height)
+            let restored = windowedFrame.flatMap { $0.intersects(bounds) ? $0 : nil }
+            window.setFrame(restored ?? centered, display: true)
+        }
+        nativeFullscreen = fullscreen
+        publishFullscreen()
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { publishFullscreen() }
+    func windowDidExitFullScreen(_ notification: Notification) { publishFullscreen() }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        publishFullscreen()
         writePlaybackReceipt([
             "version": "0.9.0",
             "status": "document-loaded",
@@ -215,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "fullscreen", message.frameInfo.isMainFrame, let fullscreen = message.body as? Bool {
+            setFullscreen(fullscreen)
+            return
+        }
         guard var receipt = message.body as? [String: Any] else { return }
         if message.name == "playback" {
             receipt["source"] = "javascript-bridge"

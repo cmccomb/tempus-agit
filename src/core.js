@@ -275,9 +275,8 @@
         ? sanitizeEnabledModes([value.fixedMode], "structural")
         : [...MODES];
     return {
-      clockFormat: ["hhmm", "hhmmss"].includes(value.clockFormat)
-        ? value.clockFormat : DEFAULTS.clockFormat,
-      view: ["museum", "technical"].includes(value.view) ? value.view : DEFAULTS.view,
+      clockFormat: DEFAULTS.clockFormat,
+      view: DEFAULTS.view,
       colorScheme: COLOR_SCHEMES.includes(value.colorScheme)
         ? value.colorScheme : DEFAULTS.colorScheme,
       enabledModes,

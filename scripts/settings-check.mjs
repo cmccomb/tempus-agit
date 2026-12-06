@@ -169,6 +169,33 @@ try {
     }
   }
 
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
+      clockFormat: "hhmmss", view: "technical", colorScheme: "oxide",
+      rotationMinutes: 3, enabledModes: ["seismic", "softseismic"]
+    }));
+  });
+  await page.goto(`${origin}/?ui=1&p=0&format=hhmmss&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  if (!/^\d{2} \d{2}$/.test(await page.locator("#clock").textContent())
+      || await page.locator("#technical-readout").isVisible()
+      || await page.locator("#clock-format, #view-mode").count()
+      || !await page.locator("#simulation-legend").isVisible()
+      || await page.getAttribute("body", "data-color-scheme") !== "oxide"
+      || await page.getAttribute("body", "data-rotation-minutes") !== "3"
+      || await page.getAttribute("body", "data-enabled-modes") !== "seismic,softseismic") {
+    throw new Error("Legacy View and seconds values changed the current display or discarded valid saved choices");
+  }
+  if (await page.locator("#fullscreen-hint").isVisible()) throw new Error("Escape hint appeared in a window");
+  await page.keyboard.press("f");
+  await page.waitForFunction(() => Boolean(document.fullscreenElement) && !document.querySelector("#fullscreen-hint").hidden);
+  if (await page.locator("#fullscreen-hint").textContent() !== "ESC to exit full screen") {
+    throw new Error("Incorrect full-screen Escape hint");
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.fullscreenElement && document.querySelector("#fullscreen-hint").hidden);
+  if (!await page.locator("#simulation-legend").isVisible()) throw new Error("Escape interrupted playback");
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
   console.log("Tempus Agit settings passed: persistence, palettes, enabled-mode filtering, removed-mode recovery, and multi-minute rotation");
