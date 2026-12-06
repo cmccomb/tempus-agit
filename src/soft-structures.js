@@ -410,6 +410,35 @@
     return { x, y };
   }
 
+  function compressionDisplayScale(state) {
+    // Display magnification can close a very narrow aperture even when the
+    // physical solution does not. Check the moving boundary before exaggerating it.
+    const { boundary, nodes, u } = state;
+    const end = positions(state, { u, factor: 1 }, 2.4);
+    const edges = boundary.map(([a, b]) => {
+      const xs = [nodes[a].x, nodes[b].x, end.x[a], end.x[b]];
+      const ys = [nodes[a].y, nodes[b].y, end.y[a], end.y[b]];
+      return { a, b, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+    });
+    const candidates = [];
+    for (let i = 0; i < edges.length; i++) {
+      const p = edges[i];
+      for (let j = i + 1; j < edges.length; j++) {
+        const q = edges[j];
+        if (p.a === q.a || p.a === q.b || p.b === q.a || p.b === q.b) continue;
+        if (p.right < q.left || q.right < p.left || p.bottom < q.top || q.bottom < p.top) continue;
+        candidates.push([p.a, p.b, q.a, q.b]);
+      }
+    }
+    for (let tick = 1; tick <= 24; tick++) {
+      const { x, y } = positions(state, { u, factor: 1 }, tick / 10);
+      const side = (a, b, c) => (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+      if (candidates.some(([a, b, c, d]) => side(a, b, c) * side(a, b, d) < -1e-6
+          && side(c, d, a) * side(c, d, b) < -1e-6)) return Math.max(0, tick - 1) / 10;
+    }
+    return 2.4;
+  }
+
   function surfaceLoops(state, opened) {
     const edges = new Map(), stride = state.nodes.length;
     function add(a, b) {
@@ -643,9 +672,10 @@
     if (!state) {
       const spacing = Math.max(3.5, mask.bounds.height / (fracture ? (mask.negativeSpace ? 24 : 27) : 32));
       state = create(mask, spacing, fracture, seed);
+      state.displayScale = state.faceLoad ? compressionDisplayScale(state) : fracture ? 2 : 2.4;
       modes.set(fracture, state);
     }
-    const scale = fracture ? 2 : 2.4;
+    const scale = state.displayScale;
     const response = sample(state, progress, env.seek);
     const pose = positions(state, response, scale);
     const { levels, ...measurements } = measure(state, response, pose, mask.voidMask);
@@ -697,7 +727,7 @@
     const failures = state.failures.filter(event => event.step <= response.step);
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
     return {
-      values: { ...measurements, ...forces, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
+      values: { ...measurements, ...forces, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
         ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}`
