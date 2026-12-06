@@ -284,6 +284,34 @@ try {
     throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
   }
   console.log("granularflow", JSON.stringify(granularFlow));
+  const foamDensityFixtures = [
+    { clock: "12:34", releasedInitial: 44 },
+    { clock: "11:11", releasedInitial: 28 },
+    { clock: "08:08", releasedInitial: 55 }
+  ];
+  for (const { clock, releasedInitial } of foamDensityFixtures) {
+    const initialFoam = await visit("foam", 0, clock);
+    const earlyFoam = await visit("foam", 0.1, clock);
+    if (initialFoam.initial < releasedInitial * 4 || initialFoam.initial > releasedInitial * 8
+      || initialFoam.bubbles !== initialFoam.initial
+      || initialFoam.visibleBubbles !== initialFoam.initial
+      || initialFoam.chambers !== 4
+      || initialFoam.initialByChamber.length !== 4
+      || initialFoam.initialByChamber.some((count) => count < 20)
+      || initialFoam.areaByChamber.reduce((sum, count) => sum + count, 0) !== initialFoam.area
+      || earlyFoam.bubbles < initialFoam.initial * 0.55
+      || earlyFoam.bubbles >= initialFoam.bubbles
+      || Math.abs(earlyFoam.gas - earlyFoam.initialGas) > 1e-8) {
+      throw new Error(`Dense physical foam regression at ${clock}: ${JSON.stringify({ initialFoam, earlyFoam })}`);
+    }
+    console.log(`foam-density-${clock}`, JSON.stringify({
+      releasedInitial,
+      initial: initialFoam.initial,
+      ratio: initialFoam.initial / releasedInitial,
+      afterSixSeconds: earlyFoam.bubbles,
+      initialByChamber: initialFoam.initialByChamber
+    }));
+  }
   const foamStart = new Date(2026, 0, 1, 8, 8, 0).getTime();
   const foamUrl = new URL(`http://127.0.0.1:${port}/`);
   foamUrl.search = new URLSearchParams({ mode: "foam", start: new Date(foamStart).toISOString(), ui: "0" });

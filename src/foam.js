@@ -10,7 +10,7 @@
   const sweepsPerSecond = 12;
   const stepsPerMinute = 60 * sweepsPerSecond;
   const timeWeights = [1, 2, 3, 4, 3, 2, 1];
-  const cellsPerBubble = 72;
+  const cellsPerBubble = 12;
   const resolution = 46;
 
   // Each connected chamber gets its own bubbles. A seeded flood follows its walls.
@@ -631,7 +631,16 @@
     ctx.globalAlpha = 1;
     for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, 0);
     ctx.restore();
-    const { count, gas, ruptures, eventHistory } = view.samples.get(lower);
+    const { count, gas, ruptures, eventHistory, area: sampledArea } = view.samples.get(lower);
+    const initialByChamber = Array.from({ length: foam.chambers }, () => 0);
+    const bubblesByChamber = Array.from({ length: foam.chambers }, () => 0);
+    const areaByChamber = Array.from({ length: foam.chambers }, () => 0);
+    for (let bubble = 0; bubble < foam.initial; bubble++) {
+      const chamber = foam.chamberOfBubble[bubble];
+      initialByChamber[chamber] += 1;
+      if (sampledArea[bubble] > 0) bubblesByChamber[chamber] += 1;
+      areaByChamber[chamber] += sampledArea[bubble];
+    }
     return {
       values: {
         bubbles: count,
@@ -641,7 +650,11 @@
         initial: foam.initial,
         area: grid.cells.length,
         gas,
-        initialGas: foam.initialGas
+        initialGas: foam.initialGas,
+        chambers: foam.chambers,
+        initialByChamber,
+        bubblesByChamber,
+        areaByChamber
       },
       readout: `2D LATTICE FOAM · LINE TENSION AND GAS EXCHANGE\n${count} OF ${foam.initial} BUBBLES · ${ruptures} FILM RUPTURES`
     };
