@@ -33,7 +33,7 @@
     orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "BASE EXCITATION", geometry: GEOMETRY.PROXY_OBJECT },
+    seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
     voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
@@ -1266,6 +1266,29 @@
     }
   }
 
+  function drawOpenGridBoundary(ctx, region, columns, rows, cellWidth, cellHeight, strokeForCell) {
+    ctx.lineWidth = 0.75;
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        const cell = y * columns + x;
+        if (!region[cell]) continue;
+        ctx.strokeStyle = strokeForCell(cell);
+        if (y > 0 && !region[cell - columns]) {
+          line(ctx, x * cellWidth, y * cellHeight, (x + 1) * cellWidth, y * cellHeight);
+        }
+        if (y < rows - 1 && !region[cell + columns]) {
+          line(ctx, x * cellWidth, (y + 1) * cellHeight, (x + 1) * cellWidth, (y + 1) * cellHeight);
+        }
+        if (x > 0 && !region[cell - 1]) {
+          line(ctx, x * cellWidth, y * cellHeight, x * cellWidth, (y + 1) * cellHeight);
+        }
+        if (x < columns - 1 && !region[cell + 1]) {
+          line(ctx, (x + 1) * cellWidth, y * cellHeight, (x + 1) * cellWidth, (y + 1) * cellHeight);
+        }
+      }
+    }
+  }
+
   function aerodynamicsState(mask, w, h, seed, progress) {
     const columns = 128;
     const rows = Math.max(54, Math.round(columns * h / w));
@@ -1446,51 +1469,94 @@
         .slice(0, 2)
         .sort((a, b) => a.cy - b.cy);
       const colonIds = new Set(colonComponents.map((component) => component.index));
-      const annularId = new Int16Array(grid.active.length);
-      annularId.fill(-1);
-      const innerSolid = new Uint8Array(grid.active.length);
-      const annuli = colonComponents.map((component, annulusIndex) => {
+      const punctuation = new Uint8Array(grid.active.length);
+      for (const component of colonComponents) {
         for (const cell of component.cells) {
-          const x = cell % columns;
-          const y = Math.floor(cell / columns);
-          const radial = Math.hypot(
-            (x + 0.5 - component.cx) / component.rx,
-            (y + 0.5 - component.cy) / component.ry
-          );
-          if (radial < 0.43) {
-            grid.active[cell] = 0;
-            innerSolid[cell] = 1;
-          } else {
-            annularId[cell] = annulusIndex;
-          }
-        }
-        return { ...component, direction: annulusIndex % 2 === 0 ? 1 : -1 };
-      });
-      const innerBoundary = new Uint8Array(grid.active.length);
-      for (let cell = 0; cell < grid.active.length; cell += 1) {
-        if (annularId[cell] < 0 || !grid.active[cell]) continue;
-        if ([cell - columns, cell + columns, cell - 1, cell + 1].some((neighbor) => innerSolid[neighbor])) {
-          innerBoundary[cell] = 1;
+          punctuation[cell] = 1;
+          grid.active[cell] = 0;
         }
       }
+      const pipeId = new Int16Array(grid.active.length);
+      pipeId.fill(-1);
+      const inlet = new Uint8Array(grid.active.length);
+      const outlet = new Uint8Array(grid.active.length);
+      const numeralComponents = componentStats.filter((component) => !colonIds.has(component.index));
+      const boundaryRun = (component, top) => {
+        let best = null;
+        for (let offset = 0; offset < 4; offset += 1) {
+          const row = top ? component.top + offset : component.bottom - offset;
+          const xs = component.cells
+            .filter((cell) => Math.floor(cell / columns) === row)
+            .map((cell) => cell % columns)
+            .sort((a, b) => a - b);
+          let runStart = null;
+          let previous = null;
+          const consider = (start, end) => {
+            if (start == null || end == null) return;
+            const candidate = { row, left: start, right: end, width: end - start + 1 };
+            if (!best || candidate.width > best.width) best = candidate;
+          };
+          for (const x of xs) {
+            if (runStart == null || x > previous + 1) {
+              consider(runStart, previous);
+              runStart = x;
+            }
+            previous = x;
+          }
+          consider(runStart, previous);
+        }
+        return best;
+      };
+      const pipes = numeralComponents.map((component, index) => {
+        for (const cell of component.cells) {
+          pipeId[cell] = index;
+        }
+        const topRun = boundaryRun(component, true);
+        const bottomRun = boundaryRun(component, false);
+        const extend = (run, top) => {
+          const channelWidth = Math.max(1, Math.min(6, run.width, Math.round(run.width * 0.58)));
+          const center = Math.round((run.left + run.right) * 0.5);
+          const left = Math.max(run.left, center - Math.floor((channelWidth - 1) * 0.5));
+          const right = Math.min(run.right, left + channelWidth - 1);
+          const startY = top ? 0 : run.row;
+          const endY = top ? run.row : rows - 1;
+          for (let y = startY; y <= endY; y += 1) {
+            for (let x = left; x <= right; x += 1) {
+              const cell = y * columns + x;
+              grid.active[cell] = 1;
+              pipeId[cell] = index;
+            }
+          }
+          const edgeY = top ? 0 : rows - 1;
+          for (let x = left; x <= right; x += 1) {
+            const cell = edgeY * columns + x;
+            (top ? inlet : outlet)[cell] = 1;
+          }
+          return { left, right, joinRow: run.row };
+        };
+        return {
+          index,
+          component,
+          inletExtension: extend(topRun, true),
+          outletExtension: extend(bottomRun, false)
+        };
+      });
+      const fluidComponents = connectedGridComponents(grid.active, columns, rows);
+      const edgeConnectedPipeCount = fluidComponents.filter((cells) => {
+        let touchesTop = false;
+        let touchesBottom = false;
+        for (const cell of cells) {
+          const y = Math.floor(cell / columns);
+          touchesTop ||= y === 0;
+          touchesBottom ||= y === rows - 1;
+        }
+        return touchesTop && touchesBottom;
+      }).length;
       const populations = new Float32Array(grid.active.length * 9);
       for (let cell = 0; cell < grid.active.length; cell += 1) {
         if (!grid.active[cell]) continue;
         for (let direction = 0; direction < 9; direction += 1) {
           populations[cell * 9 + direction] = lbmEquilibrium(direction, 1, 0, 0);
-        }
-      }
-      const inlet = new Uint8Array(grid.active.length);
-      const outlet = new Uint8Array(grid.active.length);
-      for (const component of componentStats) {
-        if (colonIds.has(component.index)) continue;
-        const minimumY = component.top;
-        const maximumY = component.bottom;
-        if (maximumY - minimumY < 4) continue;
-        for (const cell of component.cells) {
-          const y = Math.floor(cell / columns);
-          if (y <= minimumY + 1) inlet[cell] = 1;
-          if (y >= maximumY - 1) outlet[cell] = 1;
         }
       }
       internalFlowCache = {
@@ -1499,18 +1565,16 @@
         populations,
         inlet,
         outlet,
-        components: connectedGridComponents(grid.active, columns, rows),
-        annuli,
-        annularId,
-        innerSolid,
-        innerBoundary,
+        punctuation,
+        pipeId,
+        pipes,
+        edgeConnectedPipeCount,
         velocityX: new Float32Array(grid.active.length),
         velocityY: new Float32Array(grid.active.length),
         density: new Float32Array(grid.active.length),
         step: 0,
         progress: 0,
-        inletVelocity: 0,
-        annularWallSpeed: 0
+        inletVelocity: 0
       };
     }
 
@@ -1519,41 +1583,28 @@
     while (internalFlowCache.step < targetStep) {
       const ramp = Core.smoothstep(0, 600, internalFlowCache.step);
       const inletVelocity = 0.064 * ramp;
-      const annularWallSpeed = 0.036 * ramp;
       internalFlowCache.inletVelocity = inletVelocity;
-      internalFlowCache.annularWallSpeed = annularWallSpeed;
-      const annularVelocity = (cell) => {
-        const annulus = internalFlowCache.annuli[internalFlowCache.annularId[cell]];
-        if (!annulus) return { x: 0, y: 0 };
-        const x = cell % columns;
-        const y = Math.floor(cell / columns);
-        const normalX = (x + 0.5 - annulus.cx) / (annulus.rx * annulus.rx);
-        const normalY = (y + 0.5 - annulus.cy) / (annulus.ry * annulus.ry);
-        const tangentMagnitude = Math.max(1e-6, Math.hypot(normalY, normalX));
-        return {
-          x: -annulus.direction * normalY / tangentMagnitude * annularWallSpeed,
-          y: annulus.direction * normalX / tangentMagnitude * annularWallSpeed
-        };
-      };
       advanceLbm(internalFlowCache, {
         relaxationTime,
         isFluid: (cell) => Boolean(internalFlowCache.active[cell]),
         periodicX: false,
-        openBoundary: (_x, _y, _direction) => false,
+        openBoundary: (x, y) => (y === 0 && internalFlowCache.inlet[x])
+          || (y === rows - 1 && internalFlowCache.outlet[y * columns + x]),
         velocityOverride: (_x, _y, cell) => {
           if (internalFlowCache.inlet[cell]) return { x: 0, y: inletVelocity, density: 1 };
-          if (internalFlowCache.innerBoundary[cell]) return { ...annularVelocity(cell), density: 1 };
           return null;
         },
         applyBoundaries: (next) => {
           for (let cell = 0; cell < internalFlowCache.active.length; cell += 1) {
-            if (!internalFlowCache.inlet[cell] && !internalFlowCache.outlet[cell]
-              && !internalFlowCache.innerBoundary[cell]) continue;
-            const velocity = internalFlowCache.innerBoundary[cell]
-              ? annularVelocity(cell)
-              : { x: 0, y: internalFlowCache.inlet[cell] ? inletVelocity : inletVelocity * 0.92 };
-            for (let direction = 0; direction < 9; direction += 1) {
-              next[cell * 9 + direction] = lbmEquilibrium(direction, 1, velocity.x, velocity.y);
+            if (internalFlowCache.inlet[cell]) {
+              for (let direction = 0; direction < 9; direction += 1) {
+                next[cell * 9 + direction] = lbmEquilibrium(direction, 1, 0, inletVelocity);
+              }
+            } else if (internalFlowCache.outlet[cell]) {
+              const source = cell - columns;
+              for (let direction = 0; direction < 9; direction += 1) {
+                next[cell * 9 + direction] = next[source * 9 + direction];
+              }
             }
           }
         }
@@ -1580,15 +1631,17 @@
     const fieldContext = fieldCanvas.getContext("2d");
     const image = fieldContext.createImageData(state.columns, state.rows);
     ctx.save();
-    for (let y = 1; y < state.rows - 1; y += 1) {
-      for (let x = 1; x < state.columns - 1; x += 1) {
+    for (let y = 0; y < state.rows; y += 1) {
+      for (let x = 0; x < state.columns; x += 1) {
         const cell = y * state.columns + x;
         if (!state.active[cell]) continue;
+        const interior = x > 0 && x < state.columns - 1 && y > 0 && y < state.rows - 1;
         const west = cell - 1;
         const east = cell + 1;
         const north = cell - state.columns;
         const south = cell + state.columns;
-        const vorticity = state.active[west] && state.active[east] && state.active[north] && state.active[south]
+        const vorticity = interior && state.active[west] && state.active[east]
+          && state.active[north] && state.active[south]
           ? 0.5 * ((state.velocityY[east] - state.velocityY[west])
             - (state.velocityX[south] - state.velocityX[north]))
           : 0;
@@ -1611,7 +1664,7 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(fieldCanvas, 0, 0, w, h);
 
-    drawGridBoundary(
+    drawOpenGridBoundary(
       ctx,
       state.active,
       state.columns,
@@ -1622,6 +1675,23 @@
         COLORS.cyan,
         0.36 + Core.clamp(Math.hypot(state.velocityX[cell], state.velocityY[cell]) / 0.065) * 0.34
       )
+    );
+
+    ctx.fillStyle = rgba(COLORS.paper, 0.13);
+    for (let cell = 0; cell < state.punctuation.length; cell += 1) {
+      if (!state.punctuation[cell]) continue;
+      const x = cell % state.columns;
+      const y = Math.floor(cell / state.columns);
+      ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.4, cellHeight + 0.4);
+    }
+    drawGridBoundary(
+      ctx,
+      state.punctuation,
+      state.columns,
+      state.rows,
+      cellWidth,
+      cellHeight,
+      () => rgba(COLORS.paper, 0.42)
     );
 
     ctx.lineWidth = 1.8;
@@ -1645,17 +1715,8 @@
       .filter((_, index) => index % stride === 0)
       .map((cell) => ({
         x: ((cell % state.columns) + 0.5) * cellWidth,
-        y: (Math.floor(cell / state.columns) + 0.5) * cellHeight
+        y: 0.5 * cellHeight
       }));
-    for (const annulus of state.annuli) {
-      for (let seedIndex = 0; seedIndex < 4; seedIndex += 1) {
-        const angle = seedIndex / 4 * TAU + 0.22;
-        streamlineSeeds.push({
-          x: (annulus.cx + Math.cos(angle) * annulus.rx * 0.72) * cellWidth,
-          y: (annulus.cy + Math.sin(angle) * annulus.ry * 0.72) * cellHeight
-        });
-      }
-    }
     drawIntegralCurves(
       ctx,
       streamlineSeeds,
@@ -1671,22 +1732,33 @@
       }
     );
     ctx.restore();
-    const annularMeanSpeeds = state.annuli.map((_, annulusIndex) => {
+    const meanBoundarySpeed = (boundary) => {
       let speedSum = 0;
       let count = 0;
-      for (let cell = 0; cell < state.annularId.length; cell += 1) {
-        if (state.annularId[cell] !== annulusIndex || !state.active[cell]) continue;
+      for (let cell = 0; cell < boundary.length; cell += 1) {
+        if (!boundary[cell]) continue;
         speedSum += Math.hypot(state.velocityX[cell], state.velocityY[cell]);
         count += 1;
       }
       return count ? speedSum / count : 0;
-    });
-    simulationTelemetry.internalflow = {
-      annularMeanSpeeds,
-      annularWallSpeed: state.annularWallSpeed,
-      annulusCount: state.annuli.length
     };
-    return `D2Q9 LATTICE–BOLTZMANN · DIGITS: START-FROM-REST TOP → BOTTOM · COLON: ANNULAR COUETTE FLOW\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · INNER-WALL U ${(state.annularWallSpeed * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
+    let punctuationCellCount = 0;
+    let punctuationFluidOverlap = 0;
+    for (let cell = 0; cell < state.punctuation.length; cell += 1) {
+      punctuationCellCount += state.punctuation[cell];
+      if (state.punctuation[cell] && state.active[cell]) punctuationFluidOverlap += 1;
+    }
+    simulationTelemetry.internalflow = {
+      pipeCount: state.pipes.length,
+      edgeConnectedPipeCount: state.edgeConnectedPipeCount,
+      inletEdgeCellCount: inletCells.length,
+      outletEdgeCellCount: state.outlet.reduce((sum, value) => sum + value, 0),
+      inletMeanSpeed: meanBoundarySpeed(state.inlet),
+      outletMeanSpeed: meanBoundarySpeed(state.outlet),
+      punctuationCellCount,
+      punctuationFluidOverlap
+    };
+    return `D2Q9 LATTICE–BOLTZMANN · SCREEN-EDGE INLETS → DIGIT PIPES → SCREEN-EDGE OUTLETS · COLON: STATIC PUNCTUATION\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
   function lattice(mask, step) {
@@ -2437,6 +2509,7 @@
     });
     const referenceHeight = Math.max(1, ...components.map((component) => component.bottom - component.top + 1));
     const dampingRatio = 0.08;
+    const driveFrequency = 0.96;
     const modes = components.map((component, componentIndex) => {
       for (const cell of component.cells) componentForCell[cell] = componentIndex;
       const height = Math.max(1, component.bottom - component.top + 1);
@@ -2448,6 +2521,16 @@
         velocity: 0
       };
     });
+    const driveOmega = TAU * driveFrequency;
+    const colorDisplacementRange = Math.max(0.12, ...modes.map((mode) => {
+      const naturalOmega = TAU * mode.naturalFrequency;
+      const forcingAmplitude = 4 / Math.PI * 0.11 * driveOmega * driveOmega;
+      const dynamicStiffness = Math.hypot(
+        naturalOmega * naturalOmega - driveOmega * driveOmega,
+        2 * dampingRatio * naturalOmega * driveOmega
+      );
+      return forcingAmplitude / Math.max(1e-6, dynamicStiffness) * 1.15;
+    }));
     return {
       key: `${seed}:${w}:${h}`,
       seed,
@@ -2457,7 +2540,8 @@
       componentForCell,
       modes,
       dampingRatio,
-      driveFrequency: 0.96,
+      driveFrequency,
+      colorDisplacementRange,
       current: new Float32Array(grid.active.length),
       previous: new Float32Array(grid.active.length),
       dt: 1 / 120,
@@ -2467,6 +2551,8 @@
       baseDisplacement: 0,
       baseAccelerationG: 0,
       maximumDisplacement: 0,
+      minimumSignedDisplacement: 0,
+      maximumSignedDisplacement: 0,
       maximumStrain: 0
     };
   }
@@ -2498,6 +2584,8 @@
       state.step += 1;
     }
     let maximumDisplacement = 0;
+    let minimumSignedDisplacement = Infinity;
+    let maximumSignedDisplacement = -Infinity;
     let maximumStrain = 0;
     const cellHeight = h / state.rows;
     for (let cell = 0; cell < state.active.length; cell += 1) {
@@ -2511,12 +2599,16 @@
       state.current[cell] = shape * mode.displacement;
       state.previous[cell] = shape * (mode.displacement - mode.velocity / 60);
       maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[cell]));
+      minimumSignedDisplacement = Math.min(minimumSignedDisplacement, state.current[cell]);
+      maximumSignedDisplacement = Math.max(maximumSignedDisplacement, state.current[cell]);
       maximumStrain = Math.max(
         maximumStrain,
         Math.abs(mode.displacement) * Math.PI / (2 * Math.max(cellHeight, component.bottom - component.top + 1) * cellHeight)
       );
     }
     state.maximumDisplacement = maximumDisplacement;
+    state.minimumSignedDisplacement = Number.isFinite(minimumSignedDisplacement) ? minimumSignedDisplacement : 0;
+    state.maximumSignedDisplacement = Number.isFinite(maximumSignedDisplacement) ? maximumSignedDisplacement : 0;
     state.maximumStrain = maximumStrain;
     state.progress = progress;
     return state;
@@ -2531,18 +2623,16 @@
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const baseShift = state.baseDisplacement * motionScale;
-    const displacementScale = Math.max(0.04, state.maximumDisplacement * 0.68);
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.active[index]) continue;
         const displacement = state.current[index];
-        const velocity = displacement - state.previous[index];
-        const intensity = Core.clamp(Math.abs(displacement) / displacementScale);
-        ctx.fillStyle = velocity >= 0
-          ? mixColor(COLORS.cyanDim, COLORS.paper, intensity, 0.24 + intensity * 0.44)
-          : mixColor(COLORS.cyanDim, COLORS.cyan, intensity, 0.24 + intensity * 0.44);
+        const signedLevel = Core.clamp(displacement / state.colorDisplacementRange, -1, 1);
+        const intensity = Math.abs(signedLevel);
+        const endpoint = signedLevel < 0 ? COLORS.blue : COLORS.violet;
+        ctx.fillStyle = mixColor(COLORS.cyanDim, endpoint, intensity, 0.22 + intensity * 0.48);
         ctx.fillRect(
           x * cellWidth + baseShift + displacement * motionScale,
           y * cellHeight,
@@ -2575,7 +2665,12 @@
     simulationTelemetry.seismic = {
       freeDecayFrequencyHz: fundamentalFrequency,
       driveFrequencyHz: state.driveFrequency,
-      highFrequencyAmplitudeRatio: (0.018 + 0.007) / 0.11
+      highFrequencyAmplitudeRatio: (0.018 + 0.007) / 0.11,
+      signedColorQuantity: "relativeDisplacement",
+      signedColorRange: state.colorDisplacementRange,
+      signedColorNeutral: 0,
+      signedResponseMinimum: state.minimumSignedDisplacement,
+      signedResponseMaximum: state.maximumSignedDisplacement
     };
     return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(2)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nug ${(state.baseDisplacement * 0.24 / w * 1000).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g · |uREL|max ${(state.maximumDisplacement * 0.24 / w * 1000).toFixed(3)} mm · |γ|max ${(state.maximumStrain * 100).toFixed(2)} %`;
   }

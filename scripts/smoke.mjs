@@ -25,7 +25,7 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "COLON: ANNULAR COUETTE FLOW",
+  internalflow: "COLON: STATIC PUNCTUATION",
   seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",

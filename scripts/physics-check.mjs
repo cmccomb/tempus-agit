@@ -33,8 +33,15 @@ try {
   };
 
   const internalFlow = await visit("internalflow", 0.82);
-  if (internalFlow?.annulusCount !== 2 || internalFlow.annularMeanSpeeds.some((speed) => speed <= 1e-4)) {
-    throw new Error(`Both colon annuli must move: ${JSON.stringify(internalFlow)}`);
+  if (internalFlow?.pipeCount !== 4
+    || internalFlow.edgeConnectedPipeCount !== internalFlow.pipeCount
+    || internalFlow.inletEdgeCellCount < internalFlow.pipeCount
+    || internalFlow.outletEdgeCellCount < internalFlow.pipeCount
+    || internalFlow.inletMeanSpeed <= 1e-4
+    || internalFlow.outletMeanSpeed <= 1e-4
+    || internalFlow.punctuationCellCount <= 0
+    || internalFlow.punctuationFluidOverlap !== 0) {
+    throw new Error(`Each digit must connect top-to-bottom while the colon remains dry: ${JSON.stringify(internalFlow)}`);
   }
   console.log("internalflow", JSON.stringify(internalFlow));
 
@@ -48,12 +55,19 @@ try {
   console.log("reaction", JSON.stringify(reaction));
 
   const seismic = await visit("seismic", 0.5);
+  const seismicOppositePhase = await visit("seismic", 0.508);
   if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
     || seismic.driveFrequencyHz < 0.9 || seismic.driveFrequencyHz > 1.05
-    || seismic.highFrequencyAmplitudeRatio >= 0.3) {
-    throw new Error(`Shake-table drive and free decay must remain coherently near 1 Hz: ${JSON.stringify(seismic)}`);
+    || seismic.highFrequencyAmplitudeRatio >= 0.3
+    || seismic.signedColorQuantity !== "relativeDisplacement"
+    || seismic.signedColorRange <= 0
+    || seismic.signedColorNeutral !== 0
+    || Math.abs(seismic.signedColorRange - seismicOppositePhase.signedColorRange) > 1e-9
+    || Math.min(seismic.signedResponseMinimum, seismicOppositePhase.signedResponseMinimum) >= -0.05
+    || Math.max(seismic.signedResponseMaximum, seismicOppositePhase.signedResponseMaximum) <= 0.05) {
+    throw new Error(`Shake-table dynamics and signed color scale failed: ${JSON.stringify({ seismic, seismicOppositePhase })}`);
   }
-  console.log("seismic", JSON.stringify(seismic));
+  console.log("seismic", JSON.stringify({ seismic, seismicOppositePhase }));
 
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
   if (voidCompression?.islandCount < 3 || voidCompression.strutCount < voidCompression.islandCount * 3
