@@ -3522,6 +3522,55 @@
     return electrostaticCache;
   }
 
+  function electrostaticFieldLayer(state, w, h) {
+    const stops = [COLORS.blue, COLORS.cyan, COLORS.orange];
+    const palette = stops.join(":");
+    if (state.fieldLayer?.palette === palette) return state.fieldLayer;
+
+    const { columns, rows, solid, fieldX, fieldY, maximumFieldGradient } = state;
+    const colors = stops.map(hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)));
+    const canvas = document.createElement("canvas");
+    canvas.width = columns;
+    canvas.height = rows;
+    const layer = canvas.getContext("2d");
+    const pixels = layer.createImageData(columns, rows);
+
+    // Use the peak of the unit-voltage solve for every frame. The boundary
+    // drive scales opacity at draw time, including a completely unlit start.
+    const reference = Math.max(1e-9, maximumFieldGradient);
+    for (let cell = 0; cell < solid.length; cell++) {
+      if (solid[cell]) continue;
+      const level = Math.sqrt(Core.clamp(Math.hypot(fieldX[cell], fieldY[cell]) / reference));
+      const stop = level < 0.5 ? 0 : 1;
+      const blend = Core.smoothstep(0, 1, 2 * level - stop);
+      const offset = cell * 4;
+      for (let channel = 0; channel < 3; channel++) {
+        pixels.data[offset + channel] = lerp(colors[stop][channel], colors[stop + 1][channel], blend);
+      }
+      pixels.data[offset + 3] = level * 255;
+    }
+    layer.putImageData(pixels, 0, 0);
+
+    // Smooth the field texture without leaking color into grounded cells.
+    const exterior = new Path2D();
+    const cellWidth = w / columns;
+    const cellHeight = h / rows;
+    exterior.rect(0, 0, w, h);
+    for (let y = 0; y < rows; y++) {
+      let start = -1;
+      for (let x = 0; x <= columns; x++) {
+        if (x < columns && solid[y * columns + x]) {
+          if (start === -1) start = x;
+        } else if (start !== -1) {
+          exterior.rect(start * cellWidth, y * cellHeight, (x - start) * cellWidth, cellHeight);
+          start = -1;
+        }
+      }
+    }
+    state.fieldLayer = { palette, canvas, exterior };
+    return state.fieldLayer;
+  }
+
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = electrostaticState(mask, seed, w, h);
@@ -3530,6 +3579,15 @@
     const appliedVoltage = 120 * drive;
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
+    if (drive > 0) {
+      const { canvas, exterior } = electrostaticFieldLayer(state, w, h);
+      ctx.save();
+      ctx.clip(exterior, "evenodd");
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = 0.38 * drive;
+      ctx.drawImage(canvas, 0, 0, w, h);
+      ctx.restore();
+    }
     prepareScene(env, "electrostatics");
 
     const seeds = [];
