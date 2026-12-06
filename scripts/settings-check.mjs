@@ -1,3 +1,4 @@
+import Catalog from "../src/modes.js";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -97,9 +98,48 @@ try {
     throw new Error(`Single-mode selection was not fixed: ${fixedSelections.join(",")}`);
   }
 
+  const orbitalMigrations = [
+    {
+      key: "chronophysics:v0.6:settings",
+      saved: { selectionCadence: "fixed", fixedMode: "orbital" },
+      enabled: ["structural"],
+      rotation: "1"
+    },
+    {
+      key: "tempus-agit:v0.8:settings",
+      saved: { enabledModes: ["orbital"], rotationMinutes: 3 },
+      enabled: Catalog.MODES,
+      rotation: "3"
+    },
+    {
+      key: "tempus-agit:v0.8:settings",
+      saved: { enabledModes: ["waveguide", "orbital", "thermal"], rotationMinutes: 3 },
+      enabled: ["thermal", "waveguide"],
+      rotation: "3"
+    }
+  ];
+  for (const { key, saved, enabled, rotation } of orbitalMigrations) {
+    await page.evaluate(({ storageKey, settings }) => {
+      localStorage.clear();
+      localStorage.setItem(storageKey, JSON.stringify(settings));
+    }, { storageKey: key, settings: saved });
+    await page.goto(`${origin}/?ui=1&p=0&mode=orbital&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const state = await page.evaluate(() => ({
+      options: [...document.querySelectorAll('input[name="enabled-mode"]')].map(input => input.value),
+      enabled: document.body.dataset.enabledModes,
+      selected: document.body.dataset.selectedMode,
+      rotation: document.body.dataset.rotationMinutes
+    }));
+    if (state.options.join(",") !== Catalog.MODES.join(",") || state.options.includes("orbital")
+        || state.enabled !== enabled.join(",") || !enabled.includes(state.selected) || state.rotation !== rotation) {
+      throw new Error(`Saved Orbital Mechanics setting did not recover: ${JSON.stringify({ saved, state })}`);
+    }
+  }
+
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log("Tempus Agit settings passed: persistence, palettes, enabled-mode filtering, and multi-minute rotation");
+  console.log("Tempus Agit settings passed: persistence, palettes, enabled-mode filtering, removed-mode recovery, and multi-minute rotation");
 } finally {
   server.kill("SIGTERM");
 }

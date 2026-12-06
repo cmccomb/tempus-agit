@@ -182,8 +182,7 @@
       }
     }
     const particles = geometry.particles?.filter(p => p.active !== false).map(p => ({
-      x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent,
-      key: geometry.particleKind === "mass" ? `${p.gx}:${p.gy}` : null
+      x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent
     }));
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
@@ -517,7 +516,6 @@
       let nearest, best = 24 ** 2;
       for (const b of remaining) {
         if (b.slot !== a.slot || b.accent !== a.accent) continue;
-        if (a.key && a.key !== b.key) continue;
         const distance = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
         if (distance >= best) continue;
         // Match nearby disks on the same side of both endpoint walls.
@@ -537,11 +535,10 @@
   }
 
   function paintParticles(ctx, state, morph, colors) {
-    const mass = state.source.particleKind === "mass";
     const ink = rgb(colors.ink);
     for (const accent of [false, true]) {
-      const material = rgb(mass ? colors.cyan : accent ? colors.orange : colors.sand);
-      ctx.fillStyle = cssColor(blendColor(ink, material, mass ? 0.27 : 0.32));
+      const material = rgb(accent ? colors.orange : colors.sand);
+      ctx.fillStyle = cssColor(blendColor(ink, material, 0.32));
       ctx.beginPath();
       for (const [from, to] of state.particlePairs) {
         const a = from || to, b = to || from;
@@ -549,11 +546,8 @@
         const r = mix(from ? from.r : 0, to ? to.r : 0, morph);
         if (r <= 0) continue;
         const x = mix(a.x, b.x, morph), y = mix(a.y, b.y, morph);
-        if (mass) ctx.rect(x - r, y - r, r * 2, r * 2);
-        else {
-          ctx.moveTo(x + r, y);
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-        }
+        ctx.moveTo(x + r, y);
+        ctx.arc(x, y, r, 0, Math.PI * 2);
       }
       ctx.fill();
     }

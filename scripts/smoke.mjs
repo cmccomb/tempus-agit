@@ -20,7 +20,6 @@ const solverSignatures = {
   wavescattering: "ACOUSTIC WAVE SCATTERING",
   reaction: "FITZHUGH–NAGUMO",
   reactionfield: "EXCITABLE FIELD",
-  orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "FOUR DIGIT PIPES",
   optics: "GEOMETRIC OPTICS",
