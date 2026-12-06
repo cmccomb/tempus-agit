@@ -212,7 +212,442 @@
     };
   }
 
-  const api = { generator, materialGrid, newMagnet, advanceMagnet, drawMagnet };
+  const externalMagnets = new WeakMap();
+
+  function externalFieldGrid(mask, width, height, magnetGrid) {
+    const columns = 128;
+    const rows = Math.max(72, Math.round(columns * height / width));
+    const count = columns * rows;
+    const solid = new Uint8Array(count);
+    const materialIndex = new Int32Array(count).fill(-1);
+    const cellWidth = width / columns;
+    const cellHeight = height / rows;
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const index = row * columns + column;
+        const x = (column + 0.5) * cellWidth;
+        const y = (row + 0.5) * cellHeight;
+        if (!mask.contains(x, y)) continue;
+        solid[index] = 1;
+        const materialColumn = Math.round((x - magnetGrid.left) / magnetGrid.cell);
+        const materialRow = Math.round((y - magnetGrid.top) / magnetGrid.cell);
+        let nearestMaterial = -1;
+        let nearestDistance = Infinity;
+        for (let rowOffset = -2; rowOffset <= 2; rowOffset++) {
+          for (let columnOffset = -2; columnOffset <= 2; columnOffset++) {
+            const candidateColumn = materialColumn + columnOffset;
+            const candidateRow = materialRow + rowOffset;
+            if (candidateColumn < 0 || candidateColumn >= magnetGrid.cols
+              || candidateRow < 0 || candidateRow >= magnetGrid.rows) continue;
+            const candidate = magnetGrid.ids[candidateRow * magnetGrid.cols + candidateColumn];
+            if (candidate < 0) continue;
+            const materialCell = magnetGrid.cells[candidate];
+            const distance = Math.hypot(materialCell.x - x, materialCell.y - y);
+            if (distance < nearestDistance) {
+              nearestMaterial = candidate;
+              nearestDistance = distance;
+            }
+          }
+        }
+        materialIndex[index] = nearestMaterial;
+      }
+    }
+    const boundary = [];
+    for (let row = 1; row < rows - 1; row++) {
+      for (let column = 1; column < columns - 1; column++) {
+        const index = row * columns + column;
+        if (solid[index]) continue;
+        let normalX = 0;
+        let normalY = 0;
+        if (solid[index - 1]) normalX += 1;
+        if (solid[index + 1]) normalX -= 1;
+        if (solid[index - columns]) normalY += 1;
+        if (solid[index + columns]) normalY -= 1;
+        if (normalX || normalY) boundary.push({ index, column, row, normalX, normalY });
+      }
+    }
+    const layer = document.createElement("canvas");
+    layer.width = columns;
+    layer.height = rows;
+    return {
+      columns,
+      rows,
+      count,
+      width,
+      height,
+      cellWidth,
+      cellHeight,
+      solid,
+      materialIndex,
+      unmappedMaterialCellCount: materialIndex.reduce((sum, material, index) => (
+        sum + (solid[index] && material < 0 ? 1 : 0)
+      ), 0),
+      boundary,
+      magnetizationX: new Float64Array(count),
+      source: new Float64Array(count),
+      potential: new Float64Array(count),
+      fieldX: new Float64Array(count),
+      fieldY: new Float64Array(count),
+      layer,
+      image: layer.getContext("2d").createImageData(columns, rows),
+      solvedChanges: -1,
+      solvedTime: -1,
+      referencePotential: 0,
+      referenceField: 0,
+      appliedFieldX: 0,
+      appliedFieldRatio: 0.08,
+      tint: ""
+    };
+  }
+
+  function solveExternalField(field, magnet) {
+    const { columns, rows, count, solid, materialIndex } = field;
+    const mx = field.magnetizationX;
+    for (let index = 0; index < count; index++) {
+      const material = materialIndex[index];
+      mx[index] = material >= 0 ? magnet.spins[material] : 0;
+    }
+
+    let netSource = 0;
+    let sourceMomentX = 0;
+    field.source.fill(0);
+    for (let row = 1; row < rows - 1; row++) {
+      for (let column = 1; column < columns - 1; column++) {
+        const index = row * columns + column;
+        // In lattice units, div(M) is the Poisson source for the magnetic
+        // scalar potential. M is horizontal because the RFIM field is swept
+        // along the x axis.
+        const source = 0.5 * (mx[index + 1] - mx[index - 1]);
+        field.source[index] = source;
+        netSource += source;
+        sourceMomentX += source * (column + 0.5 - columns * 0.5);
+      }
+    }
+
+    const potential = field.potential;
+    const omega = 1.82;
+    const iterations = 280;
+    for (let iteration = 0; iteration < iterations; iteration++) {
+      for (let row = 1; row < rows - 1; row++) {
+        for (let column = 1; column < columns - 1; column++) {
+          const index = row * columns + column;
+          const relaxed = 0.25 * (
+            potential[index - 1] + potential[index + 1]
+            + potential[index - columns] + potential[index + columns]
+            - field.source[index]
+          );
+          potential[index] += omega * (relaxed - potential[index]);
+        }
+      }
+    }
+
+    let maximumPotential = 0;
+    let maximumField = 0;
+    let residualSum = 0;
+    let residualCount = 0;
+    let nearFieldSum = 0;
+    let nearFieldCount = 0;
+    let farFieldSum = 0;
+    let farFieldCount = 0;
+    for (let row = 1; row < rows - 1; row++) {
+      for (let column = 1; column < columns - 1; column++) {
+        const index = row * columns + column;
+        maximumPotential = Math.max(maximumPotential, Math.abs(potential[index]));
+        const hx = -0.5 * (potential[index + 1] - potential[index - 1]);
+        const hy = -0.5 * (potential[index + columns] - potential[index - columns]);
+        field.fieldX[index] = solid[index] ? 0 : hx;
+        field.fieldY[index] = solid[index] ? 0 : hy;
+        if (solid[index]) continue;
+        const magnitude = Math.hypot(hx, hy);
+        maximumField = Math.max(maximumField, magnitude);
+        const adjacentMaterial = solid[index - 1] || solid[index + 1]
+          || solid[index - columns] || solid[index + columns];
+        if (adjacentMaterial) {
+          nearFieldSum += magnitude;
+          nearFieldCount++;
+        }
+        if (column < 8 || column >= columns - 8 || row < 8 || row >= rows - 8) {
+          farFieldSum += magnitude;
+          farFieldCount++;
+        }
+        if (!adjacentMaterial && Math.abs(field.source[index]) < 1e-12) {
+          const residual = potential[index - 1] + potential[index + 1]
+            + potential[index - columns] + potential[index + columns]
+            - 4 * potential[index];
+          residualSum += Math.abs(residual);
+          residualCount++;
+        }
+      }
+    }
+    if (!field.referencePotential || Math.abs(magnet.spins.reduce((sum, spin) => sum + spin, 0) / magnet.spins.length) > 0.96) {
+      field.referencePotential = Math.max(field.referencePotential, maximumPotential);
+      field.referenceField = Math.max(field.referenceField, maximumField);
+    }
+    field.netSource = netSource;
+    field.sourceMomentX = sourceMomentX;
+    field.maximumPotential = maximumPotential;
+    field.maximumField = maximumField;
+    field.meanLaplaceResidual = residualSum / Math.max(1, residualCount);
+    field.meanStrayNearField = nearFieldSum / Math.max(1, nearFieldCount);
+    field.meanStrayFarField = farFieldSum / Math.max(1, farFieldCount);
+    field.iterations = iterations;
+    field.solvedChanges = magnet.changed;
+    field.solvedTime = magnet.time;
+    field.tint = "";
+  }
+
+  function applyUniformField(field, appliedField) {
+    // The RFIM drive is nondimensionalized by the exchange coupling J. A
+    // modest demagnetizing ratio maps that drive onto the same lattice units
+    // as the solved stray field. The uniform applied field is harmonic, so it
+    // superposes without changing the Poisson source or exterior divergence.
+    field.appliedFieldX = appliedField / 6 * field.referenceField * field.appliedFieldRatio;
+    let maximumTotalField = 0;
+    let maximumTotalPotential = 0;
+    let nearFieldSum = 0;
+    let nearFieldCount = 0;
+    let farFieldSum = 0;
+    let farFieldCount = 0;
+    for (let row = 1; row < field.rows - 1; row++) {
+      for (let column = 1; column < field.columns - 1; column++) {
+        const index = row * field.columns + column;
+        if (field.solid[index]) continue;
+        const xField = field.fieldX[index] + field.appliedFieldX;
+        const yField = field.fieldY[index];
+        const magnitude = Math.hypot(xField, yField);
+        const potential = field.potential[index]
+          - field.appliedFieldX * (column + 0.5 - field.columns * 0.5);
+        maximumTotalField = Math.max(maximumTotalField, magnitude);
+        maximumTotalPotential = Math.max(maximumTotalPotential, Math.abs(potential));
+        const adjacentMaterial = field.solid[index - 1] || field.solid[index + 1]
+          || field.solid[index - field.columns] || field.solid[index + field.columns];
+        if (adjacentMaterial) {
+          nearFieldSum += magnitude;
+          nearFieldCount++;
+        }
+        if (column < 8 || column >= field.columns - 8 || row < 8 || row >= field.rows - 8) {
+          farFieldSum += magnitude;
+          farFieldCount++;
+        }
+      }
+    }
+    field.maximumTotalField = maximumTotalField;
+    field.maximumTotalPotential = maximumTotalPotential;
+    field.meanNearField = nearFieldSum / Math.max(1, nearFieldCount);
+    field.meanFarField = farFieldSum / Math.max(1, farFieldCount);
+    field.tint = "";
+  }
+
+  function paintPotential(field, colors) {
+    const positive = [1, 3, 5].map((at) => parseInt(colors.orange.slice(at, at + 2), 16));
+    const negative = [1, 3, 5].map((at) => parseInt(colors.cyan.slice(at, at + 2), 16));
+    const scale = Math.max(
+      1e-9,
+      field.referencePotential + field.referenceField * field.appliedFieldRatio * field.columns * 0.5
+    );
+    for (let index = 0; index < field.count; index++) {
+      const at = index * 4;
+      if (field.solid[index]) {
+        field.image.data[at + 3] = 0;
+        continue;
+      }
+      const column = index % field.columns;
+      const potential = field.potential[index]
+        - field.appliedFieldX * (column + 0.5 - field.columns * 0.5);
+      const level = Math.min(1, Math.abs(potential) / scale);
+      const color = potential >= 0 ? positive : negative;
+      field.image.data[at] = color[0];
+      field.image.data[at + 1] = color[1];
+      field.image.data[at + 2] = color[2];
+      field.image.data[at + 3] = Math.round(255 * Math.min(0.38, 0.015 + 0.34 * Math.sqrt(level)));
+    }
+    field.layer.getContext("2d").putImageData(field.image, 0, 0);
+    field.tint = `${colors.cyan}:${colors.orange}:${field.appliedFieldX.toFixed(8)}`;
+  }
+
+  function sampleExternalField(field, x, y) {
+    const gx = x / field.cellWidth - 0.5;
+    const gy = y / field.cellHeight - 0.5;
+    const column = Math.floor(gx);
+    const row = Math.floor(gy);
+    if (column < 0 || column >= field.columns - 1 || row < 0 || row >= field.rows - 1) return null;
+    const index = row * field.columns + column;
+    if (field.solid[index]) return null;
+    const tx = gx - column;
+    const ty = gy - row;
+    const weights = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
+    const indices = [index, index + 1, index + field.columns, index + field.columns + 1];
+    if (indices.some((cell) => field.solid[cell])) return null;
+    let xField = 0;
+    let yField = 0;
+    let potential = 0;
+    for (let sample = 0; sample < 4; sample++) {
+      xField += (field.fieldX[indices[sample]] + field.appliedFieldX) * weights[sample];
+      yField += field.fieldY[indices[sample]] * weights[sample];
+      const sampleColumn = indices[sample] % field.columns;
+      const totalPotential = field.potential[indices[sample]]
+        - field.appliedFieldX * (sampleColumn + 0.5 - field.columns * 0.5);
+      potential += totalPotential * weights[sample];
+    }
+    return { x: xField, y: yField, potential, magnitude: Math.hypot(xField, yField) };
+  }
+
+  function traceExternalField(field, seed, direction) {
+    const points = [{ x: seed.x, y: seed.y }];
+    let x = seed.x;
+    let y = seed.y;
+    const step = Math.min(field.cellWidth, field.cellHeight) * 0.48;
+    for (let iteration = 0; iteration < 460; iteration++) {
+      const sample = sampleExternalField(field, x, y);
+      if (!sample || sample.magnitude < field.referenceField * 2e-4) break;
+      const vx = direction * sample.x / sample.magnitude;
+      const vy = direction * sample.y / sample.magnitude;
+      const middle = sampleExternalField(field, x + vx * step * 0.5, y + vy * step * 0.5);
+      if (!middle || middle.magnitude < field.referenceField * 2e-4) break;
+      x += direction * middle.x / middle.magnitude * step;
+      y += direction * middle.y / middle.magnitude * step;
+      if (x <= 1 || x >= field.width - 1 || y <= 1 || y >= field.height - 1) break;
+      points.push({ x, y });
+      if (points.length > 35 && Math.hypot(x - seed.x, y - seed.y) < step * 0.75) break;
+    }
+    return points;
+  }
+
+  function drawFieldBoundary(ctx, field, colors) {
+    ctx.strokeStyle = colors.paper;
+    ctx.globalAlpha = 0.34;
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    for (let row = 0; row < field.rows; row++) {
+      for (let column = 0; column < field.columns; column++) {
+        const index = row * field.columns + column;
+        if (!field.solid[index]) continue;
+        const left = column * field.cellWidth;
+        const right = left + field.cellWidth;
+        const top = row * field.cellHeight;
+        const bottom = top + field.cellHeight;
+        if (column === 0 || !field.solid[index - 1]) { ctx.moveTo(left, top); ctx.lineTo(left, bottom); }
+        if (column === field.columns - 1 || !field.solid[index + 1]) { ctx.moveTo(right, top); ctx.lineTo(right, bottom); }
+        if (row === 0 || !field.solid[index - field.columns]) { ctx.moveTo(left, top); ctx.lineTo(right, top); }
+        if (row === field.rows - 1 || !field.solid[index + field.columns]) { ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); }
+      }
+    }
+    ctx.stroke();
+  }
+
+  function drawMagneticField(env, colors) {
+    const { ctx, mask, seed, progress, w, h } = env;
+    const geo = root.CoupledMotion.glyphGeometry(mask);
+    let state = externalMagnets.get(mask);
+    if (!state || state.seed !== seed || state.width !== w || state.height !== h) {
+      const magnet = newMagnet(materialGrid(mask, geo.pitch, 34), seed);
+      state = {
+        seed,
+        width: w,
+        height: h,
+        magnet,
+        field: externalFieldGrid(mask, w, h, magnet.grid)
+      };
+      externalMagnets.set(mask, state);
+    }
+    const targetTime = progress * 60;
+    if (targetTime < state.magnet.time) {
+      state.field.potential.fill(0);
+      state.field.referencePotential = 0;
+      state.field.referenceField = 0;
+      state.field.solvedChanges = -1;
+    }
+    advanceMagnet(state.magnet, targetTime);
+    if (state.field.solvedChanges !== state.magnet.changed) {
+      solveExternalField(state.field, state.magnet);
+    }
+    applyUniformField(state.field, state.magnet.field);
+    const tint = `${colors.cyan}:${colors.orange}:${state.field.appliedFieldX.toFixed(8)}`;
+    if (state.field.tint !== tint) paintPotential(state.field, colors);
+    if (env.geometry) Object.assign(env.geometry, { grid: state.field, active: state.field.solid, wall: mask });
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(state.field.layer, 0, 0, w, h);
+    const magnetization = state.magnet.spins.reduce((sum, spin) => sum + spin, 0)
+      / Math.max(1, state.magnet.spins.length);
+    for (let index = 0; index < state.field.count; index++) {
+      if (!state.field.solid[index]) continue;
+      const material = state.field.materialIndex[index];
+      const positive = material >= 0 && state.magnet.spins[material] > 0;
+      const column = index % state.field.columns;
+      const row = Math.floor(index / state.field.columns);
+      ctx.fillStyle = positive ? colors.orange : colors.cyan;
+      ctx.globalAlpha = 0.13;
+      ctx.fillRect(
+        column * state.field.cellWidth,
+        row * state.field.cellHeight,
+        state.field.cellWidth + 0.3,
+        state.field.cellHeight + 0.3
+      );
+    }
+
+    const desiredLines = 46;
+    const stride = Math.max(1, Math.floor(state.field.boundary.length / desiredLines));
+    let fieldLineCount = 0;
+    for (let seedIndex = 0; seedIndex < state.field.boundary.length; seedIndex += stride) {
+      const boundary = state.field.boundary[seedIndex];
+      const point = {
+        x: (boundary.column + 0.5) * state.field.cellWidth,
+        y: (boundary.row + 0.5) * state.field.cellHeight
+      };
+      const backward = traceExternalField(state.field, point, -1).reverse();
+      const forward = traceExternalField(state.field, point, 1);
+      const points = backward.concat(forward.slice(1));
+      if (points.length < 8) continue;
+      const local = sampleExternalField(state.field, point.x, point.y);
+      ctx.strokeStyle = local?.potential >= 0 ? colors.orange : colors.cyan;
+      ctx.globalAlpha = 0.18 + 0.24 * Math.min(1, (local?.magnitude || 0) / Math.max(1e-9, state.field.referenceField));
+      ctx.lineWidth = fieldLineCount % 6 === 0 ? 1.05 : 0.72;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let index = 1; index < points.length; index++) ctx.lineTo(points[index].x, points[index].y);
+      ctx.stroke();
+      fieldLineCount++;
+    }
+    drawFieldBoundary(ctx, state.field, colors);
+    ctx.restore();
+
+    return {
+      values: {
+        appliedField: state.magnet.field,
+        magnetization,
+        flips: state.magnet.changed,
+        solver: "magnetic-scalar-potential-poisson",
+        solverIterations: state.field.iterations,
+        netMagneticCharge: state.field.netSource,
+        sourceMomentX: state.field.sourceMomentX,
+        maximumPotential: state.field.maximumPotential,
+        maximumStrayField: state.field.maximumField,
+        appliedFieldLattice: state.field.appliedFieldX,
+        appliedToSaturationStrayRatio: state.field.appliedFieldRatio,
+        maximumTotalPotential: state.field.maximumTotalPotential,
+        maximumTotalField: state.field.maximumTotalField,
+        meanLaplaceResidual: state.field.meanLaplaceResidual,
+        meanNearField: state.field.meanNearField,
+        meanFarField: state.field.meanFarField,
+        fieldLineCount,
+        unmappedMaterialCellCount: state.field.unmappedMaterialCellCount
+      },
+      readout: `MAGNETOSTATIC POISSON FIELD · RFIM NUMERAL MAGNETIZATION\nH/J ${state.magnet.field.toFixed(2)} · M/Msat ${magnetization.toFixed(2)} · |Hstray|max ${state.field.maximumField.toExponential(2)} · ${fieldLineCount} FIELD LINES`
+    };
+  }
+
+  const api = {
+    generator,
+    materialGrid,
+    newMagnet,
+    advanceMagnet,
+    drawMagnet,
+    drawField: drawMagneticField,
+    externalFieldGrid,
+    solveExternalField
+  };
   root.GlyphMaterials = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(globalThis);

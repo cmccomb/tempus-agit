@@ -34,6 +34,7 @@
     optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
     pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     magnetism: { name: "MAGNETIC HYSTERESIS", quantity: "MAGNETIZATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "STRAY FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN }
   });
   Object.values(META).forEach(Object.freeze);

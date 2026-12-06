@@ -110,6 +110,30 @@ try {
   }
   console.log("electrostatics", JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate }));
 
+  const magneticNegative = await visit("magneticfield", 0, "12:08");
+  const magneticPositive = await visit("magneticfield", 0.5, "12:08");
+  const magneticReturn = await visit("magneticfield", 0.95, "12:08");
+  const magneticStates = [magneticNegative, magneticPositive, magneticReturn];
+  if (magneticStates.some((state) => state?.solver !== "magnetic-scalar-potential-poisson"
+      || state.solverIterations < 200
+      || Math.abs(state.netMagneticCharge) > 1e-8
+      || state.maximumStrayField <= 0
+      || state.meanLaplaceResidual > 1e-4
+      || state.meanNearField <= state.meanFarField
+      || state.fieldLineCount < 6
+      || Math.sign(state.appliedFieldLattice) !== Math.sign(state.appliedField)
+      || state.appliedToSaturationStrayRatio !== 0.08
+      || state.unmappedMaterialCellCount !== 0
+      || state.sourceMomentX * state.magnetization >= 0)
+    || magneticNegative.magnetization > -0.8
+    || magneticPositive.magnetization < 0.8
+    || magneticReturn.magnetization > -0.8
+    || Math.sign(magneticNegative.sourceMomentX) === Math.sign(magneticPositive.sourceMomentX)
+    || Math.sign(magneticPositive.sourceMomentX) === Math.sign(magneticReturn.sourceMomentX)) {
+    throw new Error(`External magnetostatic field must follow RFIM reversal and remain source-free outside: ${JSON.stringify({ magneticNegative, magneticPositive, magneticReturn })}`);
+  }
+  console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn }));
+
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
   const voidFractureLoaded = await visit("voidfracture", 0.9, "12:08");
   if (voidFractureRest?.maximumApertureDisplacement !== 0
