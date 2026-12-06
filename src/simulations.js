@@ -2854,6 +2854,9 @@
   function createGranularSolver(mask, bounds, seed, w, h) {
     const grainRadius = Core.clamp(Math.min(w, h) / 410, 1.85, 2.45);
     const packingStep = grainRadius * 2.62;
+    // Keep the minute-scale fall time through Tempus Round's full-height stems.
+    // Scale the 252 px reference with the font size and keep the compact-view floor.
+    const gravity = Math.max(0.145, 0.1972 * mask.fontSize / 252);
     const structure = lattice(mask, packingStep);
     const components = structure.components.filter((component) => component.height >= bounds.height * 0.34);
     const activeComponents = new Set(components.map((component) => component.index));
@@ -2924,7 +2927,7 @@
       baseAcceleration: 0,
       wallContacts: [],
       dt: 1 / 30,
-      gravity: 0.145,
+      gravity,
       groundY: Math.min(h - 88, bounds.bottom + Math.min(h * 0.17, bounds.height * 0.52))
     };
   }

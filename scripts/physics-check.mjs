@@ -184,6 +184,14 @@ try {
     console.log(`granular-${clock}`, JSON.stringify(granular));
   }
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tallGranularStems = await visit("granular", 1, "01:11");
+  if (tallGranularStems?.remainingCount !== 0 || tallGranularStems.outletCount !== 4) {
+    throw new Error(`Tall granular stems must clear by the end of the minute: ${JSON.stringify(tallGranularStems)}`);
+  }
+  console.log("granular-wide-01:11", JSON.stringify(tallGranularStems));
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   const granularFlow = await visit("granularflow", 0.6);
   if (granularFlow?.particleCount !== 1080
     || granularFlow.wallGeometry !== "smooth-mask-contour"
