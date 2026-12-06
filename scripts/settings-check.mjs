@@ -187,6 +187,25 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.fullscreenElement && document.querySelector("#fullscreen-hint").hidden);
   if (!await page.locator("#simulation-legend").isVisible()) throw new Error("Escape interrupted playback");
+  await page.evaluate(() => window.__tempusOpenSettings());
+  for (const scheme of ["blueprint", "verdigris", "plum"]) {
+    await page.selectOption("#color-scheme", scheme);
+    const palette = await page.evaluate(() => ({
+      controls: getComputedStyle(document.documentElement).getPropertyValue("--ink").trim(),
+      solver: window.ChronoSimulations.COLORS.ink,
+      meta: document.querySelector('meta[name="theme-color"]').content,
+      scheme: document.documentElement.dataset.colorScheme
+    }));
+    if (palette.scheme !== scheme || palette.controls !== palette.solver || palette.meta !== palette.solver) {
+      throw new Error(`Palette mismatch between interface, metadata and renderer: ${JSON.stringify(palette)}`);
+    }
+  }
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  if (await page.locator("html").getAttribute("data-color-scheme") !== "plum") {
+    throw new Error("The new palette did not persist on relaunch");
+  }
+
   const blockedStorage = await browser.newPage({ viewport: { width: 640, height: 360 } });
   blockedStorage.on("pageerror", error => errors.push(error.message));
   await blockedStorage.addInitScript(() => {

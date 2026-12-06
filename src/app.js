@@ -81,6 +81,7 @@
 
   applyQueryOverrides();
   applyColorScheme();
+  buildColorOptions();
   buildModeOptions();
   syncControls();
   resize();
@@ -130,6 +131,12 @@
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
   }
 
+  function buildColorOptions() {
+    for (const [name, { label }] of Object.entries(Core.PALETTES)) {
+      colorSchemeSelect.add(new Option(label, name));
+    }
+  }
+
   function buildModeOptions() {
     modeOptions.innerHTML = "";
     for (const mode of Core.MODES) {
@@ -157,8 +164,16 @@
 
   function applyColorScheme() {
     const applied = Simulations.setColorScheme(settings.colorScheme);
-    document.documentElement.dataset.colorScheme = applied;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", Simulations.COLORS.ink);
+    const root = document.documentElement;
+    root.dataset.colorScheme = applied;
+    const { colors, ui } = Core.PALETTES[applied];
+    const rgb = hex => hex.match(/[a-f0-9]{2}/gi).map(part => parseInt(part, 16)).join(", ");
+    for (const [role, value] of Object.entries({
+      ink: colors.ink, paper: colors.paper, "paper-rgb": rgb(colors.paper),
+      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`,
+      control: ui.control, accent: colors[ui.accent], "stage-glow": `rgba(${rgb(ui.glow)}, 0.25)`
+    })) root.style.setProperty(`--${role}`, value);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colors.ink);
   }
 
   function installEvents() {
