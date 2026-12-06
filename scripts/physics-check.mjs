@@ -78,9 +78,9 @@ try {
   console.log("seismic", JSON.stringify({ seismic, seismicOppositePhase }));
 
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
-  if (voidCompression?.islandCount < 3 || voidCompression.strutCount < voidCompression.islandCount * 3
-    || voidCompression.islandMovement <= 0.05 || voidCompression.loadJointCount < 4) {
-    throw new Error(`Negative-space compression islands must be strut-connected and loaded: ${JSON.stringify(voidCompression)}`);
+  if (voidCompression?.islandCount !== 0 || voidCompression.strutCount !== 0
+    || voidCompression.loadJointCount < 4 || voidCompression.reactionPerTopJointN <= 0) {
+    throw new Error(`The open-counter plate must carry load without isolated centers or added struts: ${JSON.stringify(voidCompression)}`);
   }
   console.log("voidcompression", JSON.stringify(voidCompression));
 
@@ -232,6 +232,14 @@ try {
   }
   console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
 
+  for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const cutout = await visit("voidcompression", 0.35, "06:48");
+    const solid = await visit("structural", 0.35, "06:48");
+    if (cutout?.islandCount !== 0 || cutout.strutCount !== 0 || solid?.loadedSpanCount !== 4) {
+      throw new Error(`Compact numeral mesh failed at ${viewport.width}px: ${JSON.stringify({ cutout, solid })}`);
+    }
+  }
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {

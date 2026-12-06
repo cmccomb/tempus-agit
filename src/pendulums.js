@@ -62,8 +62,8 @@
     const geo = glyphGeometry(mask);
     if (!caches.has(mask))
       caches.set(mask, [
-        newPair(geo.digits[0], geo.digits[1], geo.pitch),
-        newPair(geo.digits[2], geo.digits[3], geo.pitch)
+        newPair(geo.glyphs[0], geo.glyphs[1], geo.pitch),
+        newPair(geo.glyphs[2], geo.glyphs[3], geo.pitch)
       ]);
     const pairs = caches.get(mask);
     const t = 60 * progress,

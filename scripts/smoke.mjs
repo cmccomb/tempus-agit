@@ -101,7 +101,13 @@ try {
             return Math.hypot(drawn.x / env.dpr - p.x - p.dx, drawn.y / env.dpr - p.y - p.dy) < 0.001;
           })),
           slots: new Set(loops.map(loop => loop.slot)).size,
-          counters: loops.filter(loop => loop.slot === env.mask.slotAt(env.mask.bounds.right) && loop.hole).length,
+          counters: loops.filter(loop => loop.slot === 3 && loop.hole).length,
+          font: env.mask.font,
+          fontLoaded: Array.from(document.fonts).some(
+            face => face.family.replaceAll('"', '') === "Tempus Round" && face.status === "loaded"
+          ),
+          gapWidth: env.mask.slots[2].right - env.mask.slots[2].left,
+          digitWidth: env.mask.pitch,
           separatorSlot: env.mask.slotAt(env.w * 0.5),
           separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
@@ -111,7 +117,8 @@ try {
         return readout;
       };
     }));
-    if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 2 || shape.separatorSlot !== null
+    if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 0 || shape.separatorSlot !== null
+      || !shape.font.includes("Tempus Round") || !shape.fontLoaded || shape.gapWidth >= shape.digitWidth
       || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }

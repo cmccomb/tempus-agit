@@ -1,3 +1,10 @@
+@font-face {
+  font-family: "Tempus Round";
+  src: url("fonts/tempus-round/TempusRound-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
+
 :root {
   color-scheme: dark;
   --ink: #080b0e;
@@ -6,6 +13,7 @@
   --line: rgba(218, 229, 233, 0.19);
   --panel: rgba(12, 16, 19, 0.94);
   --accent: #9bbfca;
+  --clock-font: "Tempus Round", ui-monospace, monospace;
   --stage-glow: rgba(31, 39, 43, 0.22);
   --stage-shade: rgba(0, 0, 0, 0.2);
   font-family: "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace;
@@ -116,11 +124,10 @@ input { font: inherit; }
 }
 
 .compact-clock {
-  font-family: "SF Mono", "Roboto Mono", "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--clock-font);
   font-size: inherit;
-  font-weight: 560;
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: 0.12em;
+  font-weight: 400;
+  letter-spacing: 0.04em;
   color: rgba(225, 234, 237, 0.58);
   white-space: nowrap;
 }

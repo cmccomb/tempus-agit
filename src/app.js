@@ -11,6 +11,7 @@
   const transitionCanvas = document.getElementById("transition");
   const transitionCtx = transitionCanvas.getContext("2d", { alpha: true, desynchronized: true });
   const stage = document.getElementById("stage");
+  const clockFont = getComputedStyle(document.documentElement).getPropertyValue("--clock-font").trim();
   const clock = document.getElementById("clock");
   const modeName = document.getElementById("mode-name");
   const telemetry = document.getElementById("telemetry");
@@ -83,11 +84,16 @@
     frame(frameTime);
     requestAnimationFrame(animate);
   }
-  requestAnimationFrame(animate);
-  window.setInterval(() => {
-    const now = performance.now();
-    if (now - lastFrame > 250) frame(now);
-  }, 100);
+  // Give the first simulation frame the same glyphs as the on-screen clock.
+  document.fonts.load(`400 1em ${clockFont}`, "0123456789").catch(error => {
+    console.warn("Tempus Round could not load. Using the fallback clock font.", error);
+  }).then(() => {
+    requestAnimationFrame(animate);
+    window.setInterval(() => {
+      const now = performance.now();
+      if (now - lastFrame > 250) frame(now);
+    }, 100);
+  });
 
   function loadSettings() {
     try {
@@ -543,7 +549,7 @@
     maskCtx.fillStyle = "#fff";
     maskCtx.textAlign = "center";
     maskCtx.textBaseline = "middle";
-    maskCtx.font = `700 ${fontSize}px "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace`;
+    maskCtx.font = `400 ${fontSize}px ${clockFont}`;
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
@@ -582,7 +588,7 @@
     };
 
     function points(step) {
-      const roundedStep = Math.max(5, Math.round(step));
+      const roundedStep = Math.max(3, Math.round(step));
       if (cache.has(roundedStep)) return cache.get(roundedStep);
       const result = [];
       let gy = 0;
@@ -603,20 +609,19 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
-    const pitch = maskCtx.measureText(text).width / text.length;
-    const textLeft = width / 2 - pitch * text.length / 2;
-    const digitSlots = [];
+    const textLeft = (width - maskCtx.measureText(text).width) / 2;
+    let leftEdge = textLeft;
     let digitIndex = 0;
-    for (const character of text) {
-      digitSlots.push(/[0-9]/.test(character) ? digitIndex++ : null);
-    }
-    const slotAt = x => {
-      const slot = Core.clamp(Math.floor((x - textLeft) / pitch), 0, text.length - 1);
-      return digitSlots[slot];
-    };
+    const slots = Array.from(text, (char, index) => {
+      const right = textLeft + maskCtx.measureText(text.slice(0, index + 1)).width;
+      const slot = { char, left: leftEdge, right, index: char === " " ? null : digitIndex++ };
+      leftEdge = right;
+      return slot;
+    });
+    const slotAt = x => (slots.find(slot => x < slot.right) || slots.at(-1)).index;
     maskCache = {
-      canvas: offscreen, bounds, points, contains, slotAt, text,
-      font: maskCtx.font, pitch, centerX: width * 0.5, baseline: height * 0.49
+      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize,
+      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;
     return maskCache;
