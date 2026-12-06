@@ -2,12 +2,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Core = require("../src/core.js");
 
-test("ships the complete seventeen-mode simulation library", () => {
-  assert.equal(Core.MODES.length, 17);
-  assert.deepEqual(Core.MODES.slice(-3), ["granular", "granularflow", "electrostatics"]);
-  assert.ok(Core.MODES.includes("internalflow"));
-  assert.ok(Core.MODES.includes("seismic"));
-  assert.ok(Core.MODES.includes("voidfracture"));
+test("registers the numeral experiments and the existing physical modes once", () => {
+  assert.equal(new Set(Core.MODES).size, Core.MODES.length);
+  for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
+    "springchain", "optics", "pendulums", "magnetism", "foam"]) {
+    assert.ok(Core.MODES.includes(mode), mode);
+  }
 });
 
 test("formats HH:MM without seconds", () => {

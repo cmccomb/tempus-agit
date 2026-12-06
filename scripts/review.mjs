@@ -1,3 +1,4 @@
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -9,11 +10,7 @@ const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTP
 const work = path.join(repo, ".review-work", String(process.pid));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_REVIEW_PORT || process.env.CHRONO_REVIEW_PORT || 4174);
-const modeCatalog = [
-  "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
-  "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
-  "structural", "fracture", "granular", "granularflow", "electrostatics"
-];
+const modeCatalog = Core.MODES;
 const requestedModes = (process.env.TEMPUS_REVIEW_MODES || "")
   .split(",")
   .map((mode) => mode.trim())
@@ -32,6 +29,11 @@ const modeNames = {
   orbital: "Orbital mechanics",
   aerodynamics: "Aerodynamics",
   internalflow: "Internal pipe flow",
+  optics: "Glass-numeral optics",
+  pendulums: "Coupled numeral pendulums",
+  magnetism: "Magnetic hysteresis",
+  foam: "Soap-foam coarsening",
+  springchain: "Actuated spring–damper chain",
   seismic: "Shake-table dynamics",
   voidcompression: "Negative-space compression",
   voidfracture: "Negative-space fracture",

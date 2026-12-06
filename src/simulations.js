@@ -66,6 +66,11 @@
     orbital: { name: "ORBITAL MECHANICS", quantity: "SPECIFIC ENERGY", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
+    pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
+    magnetism: { name: "MAGNETIC HYSTERESIS", quantity: "MAGNETIZATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    springchain: { name: "ACTUATED SPRING–DAMPER CHAIN", quantity: "DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
     voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
@@ -3539,6 +3544,15 @@
     return `DIRICHLET LAPLACE FIELD · GROUNDED NUMERAL CONDUCTORS · SURROUNDING BOUNDARY ${appliedVoltage.toFixed(1)} V\n|E|max ${(maximumFieldVPerM / 1000).toFixed(1)} kV/m · ${drive > 0 ? seeds.length : 0} INWARD FIELD LINES · SOR ${state.solverIterations} ITERATIONS`;
   }
 
+  function experimentDrawer(solveAndDraw) {
+    return (env) => {
+      if (env.geometry) env.geometry.wall = env.mask;
+      const { values, readout } = solveAndDraw(env, COLORS);
+      simulationTelemetry[env.mode] = values;
+      return readout;
+    };
+  }
+
   const DRAWERS = Object.freeze({
     thermal: drawThermal,
     thermalfield: drawThermalField,
@@ -3549,6 +3563,11 @@
     orbital: drawOrbital,
     aerodynamics: drawAerodynamics,
     internalflow: drawInternalFlow,
+    springchain: experimentDrawer(globalThis.CoupledMotion.drawChain),
+    optics: experimentDrawer(globalThis.GlassOptics.draw),
+    pendulums: experimentDrawer(globalThis.NumeralPendulums.draw),
+    magnetism: experimentDrawer(globalThis.GlyphMaterials.drawMagnet),
+    foam: experimentDrawer(globalThis.NumeralFoam.draw),
     seismic: drawSeismic,
     voidcompression: drawVoidCompression,
     voidfracture: drawVoidFracture,

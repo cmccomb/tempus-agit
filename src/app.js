@@ -553,18 +553,21 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
-    const advance = maskCtx.measureText(text).width / text.length;
-    const textLeft = width / 2 - advance * text.length / 2;
+    const pitch = maskCtx.measureText(text).width / text.length;
+    const textLeft = width / 2 - pitch * text.length / 2;
     const digitSlots = [];
     let digitIndex = 0;
     for (const character of text) {
       digitSlots.push(/[0-9]/.test(character) ? digitIndex++ : null);
     }
     const slotAt = x => {
-      const slot = Core.clamp(Math.floor((x - textLeft) / advance), 0, text.length - 1);
+      const slot = Core.clamp(Math.floor((x - textLeft) / pitch), 0, text.length - 1);
       return digitSlots[slot];
     };
-    maskCache = { canvas: offscreen, bounds, points, contains, slotAt };
+    maskCache = {
+      canvas: offscreen, bounds, points, contains, slotAt, text,
+      font: maskCtx.font, pitch, centerX: width * 0.5, baseline: height * 0.49
+    };
     currentMaskKey = key;
     return maskCache;
   }

@@ -171,6 +171,11 @@
       }));
     }
     const loops = boundaries.map(points => describe(points, mask.slotAt)).filter(loop => loop.slot != null);
+    if (geometry.plateDisplacement) {
+      for (const loop of loops) {
+        for (const p of loop.points) Object.assign(p, geometry.plateDisplacement(loop.slot, p.x, p.y));
+      }
+    }
     return { loops, lattice };
   }
 

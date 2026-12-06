@@ -1,3 +1,4 @@
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -6,11 +7,7 @@ import { fileURLToPath } from "node:url";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const port = Number(process.env.TEMPUS_SMOKE_PORT || process.env.CHRONO_SMOKE_PORT || 4175);
-const modeCatalog = [
-  "thermal", "thermalfield", "wave", "wavescattering", "reaction", "reactionfield",
-  "orbital", "aerodynamics", "internalflow", "seismic", "voidcompression", "voidfracture",
-  "structural", "fracture", "granular", "granularflow", "electrostatics"
-];
+const modeCatalog = Core.MODES;
 const requestedModes = (process.env.TEMPUS_SMOKE_MODES || "")
   .split(",")
   .map((mode) => mode.trim())
@@ -26,6 +23,11 @@ const solverSignatures = {
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "FOUR DIGIT PIPES",
+  optics: "GEOMETRIC OPTICS",
+  pendulums: "COUPLED PHYSICAL PENDULUMS",
+  magnetism: "RANDOM-FIELD ISING MAGNET",
+  foam: "2D LATTICE FOAM",
+  springchain: "ACTUATED MASS–SPRING CHAIN",
   seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",

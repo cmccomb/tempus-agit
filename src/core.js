@@ -22,7 +22,12 @@
     "fracture",
     "granular",
     "granularflow",
-    "electrostatics"
+    "electrostatics",
+    "springchain",
+    "optics",
+    "pendulums",
+    "magnetism",
+    "foam"
   ]);
 
   const COLOR_SCHEMES = Object.freeze(["mineral", "oxide", "nocturne"]);
