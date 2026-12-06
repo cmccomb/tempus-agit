@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Core = require("../src/core.js");
 
-test("ships the preserved nine-mode simulation library", () => {
+test("ships the complete nine-mode simulation library", () => {
   assert.equal(Core.MODES.length, 9);
   assert.deepEqual(Core.MODES.slice(-3), ["fracture", "granular", "electrostatics"]);
 });
@@ -151,35 +151,6 @@ test("Euler column response crosses its critical load near the end", () => {
   assert.ok(Core.structuralLoad(0.5).loadRatio < 1);
   assert.ok(Core.structuralLoad(1).loadRatio > 1);
   assert.ok(Core.structuralLoad(1).bucklingAmplitudeM > 0);
-});
-
-test("heat kernel decays radially and conserves its analytical normalization", () => {
-  const center = Core.heatKernelTemperature(0, 2, 1e-5);
-  const away = Core.heatKernelTemperature(0.02, 2, 1e-5);
-  assert.ok(center > away);
-  assert.ok(center > 0);
-});
-
-test("wave model uses a consistent dispersion relation", () => {
-  const wavelength = 0.02;
-  const speed = 0.5;
-  const period = wavelength / speed;
-  const first = Core.waveDisplacement(0.03, 0.2, 0.004, wavelength, speed);
-  const next = Core.waveDisplacement(0.03, 0.2 + period, 0.004, wavelength, speed);
-  assert.ok(Math.abs(first - next) < 1e-12);
-});
-
-test("Kepler solver satisfies Kepler's equation", () => {
-  const meanAnomaly = 2.1;
-  const eccentricity = 0.61;
-  const eccentricAnomaly = Core.solveKepler(meanAnomaly, eccentricity);
-  assert.ok(Math.abs(eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly) - meanAnomaly) < 1e-10);
-  assert.equal(Core.keplerState(2, eccentricity, meanAnomaly, 4).specificEnergy, -1);
-});
-
-test("potential flow has zero normal velocity on the cylinder wall", () => {
-  const velocity = Core.cylinderVelocity(0.6, 0, 12, 0.6);
-  assert.ok(Math.abs(velocity.x) < 1e-12);
 });
 
 test("Beverloo discharge closes below the effective aperture", () => {

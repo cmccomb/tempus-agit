@@ -1,6 +1,6 @@
 # Chronophysics
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.1 separates the clock, simulation-selection cadence, and physical experiment duration so a full minute can read as a complete loading, failure, diffusion, or transfer cycle.
+Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.2 separates the clock, simulation-selection cadence, and physical experiment duration so a full minute can read as a complete loading, failure, diffusion, or transfer cycle.
 
 ## v0.5 controls
 
@@ -37,17 +37,17 @@ Every mode evolves from a governing physical model rather than a decorative moti
 
 | Mode | Governing model | Explicit assumption |
 | --- | --- | --- |
-| Thermal diffusion | Normalized 2D heat kernel, `T(r,t) = exp(-r²/4αt)/(4παt)` | Homogeneous, unbounded medium with constant diffusivity |
-| Wave propagation | Two cylindrical harmonic sources with `ω = ck`, radial spreading, and attenuation | Linear, nondispersive small-amplitude surface waves |
-| Reaction–diffusion | Finite-difference Gray–Scott PDE integration | Periodic 96 × 54 domain; nondimensional parameters `F = 0.035`, `k = 0.062` |
-| Orbital mechanics | Newtonian two-body motion via Kepler's equation and `ε = -μ/2a` | Massless orbiting bodies; no mutual perturbations |
-| Aerodynamics | Numerically traced incompressible potential flow around a circular cylinder | Inviscid exterior flow; no boundary layer or separated wake |
+| Thermal diffusion | Explicit finite-difference heat equation | Numeral strokes are the solid domain with insulated boundaries |
+| Wave propagation | Finite-difference 2D wave equation | Numeral strokes are fixed-boundary vibrating membranes |
+| Reaction–diffusion | Finite-difference Gray–Scott PDE integration | Each connected numeral region is a no-flux reaction domain; `F = 0.035`, `k = 0.062` |
+| Orbital mechanics | Velocity-Verlet integration in a softened many-body gravity field | Sampled numeral pixels form the distributed gravitating mass |
+| Aerodynamics | Free-molecular trajectories with energy-conserving specular reflection | Numeral strokes are solid collision boundaries in a rarefied flow |
 | Structural mechanics | Hookean axial strain plus pinned Euler-column buckling, `Pcr = π²EI/L²` | Slender aluminum column; deformation is amplified ×700 onscreen |
 | Fracture mechanics | Mode-I LEFM driving ratio `K/KIC` plus a heterogeneous cohesive spring lattice | Quasi-static tensile loading of a notched polymer specimen |
-| Granular mechanics | Beverloo discharge, ballistic free fall, and a 31° angle-of-repose pile | Dry, cohesionless, monodisperse grains |
-| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Two point charges in a uniform dielectric |
+| Granular mechanics | Beverloo discharge and ballistic transfer | Upper and lower halves of every numeral are the grain hoppers |
+| Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Sampled numeral pixels are distributed positive and negative electrodes |
 
-The technical readout exposes parameters and units from the active model. Color and geometric displacement may be normalized or amplified for legibility, but the evolving state comes from the equations above.
+The technical readout exposes parameters and units from the active model. Color and geometric displacement may be normalized or amplified for legibility, but the evolving state comes from the equations above. In every mode, the numeral is the physical domain, boundary, obstacle, mass, lattice, vessel, or electrode—not a passive foreground label. Only a compact header timestamp remains as a reference.
 
 ## Run
 

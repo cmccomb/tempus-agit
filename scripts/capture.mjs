@@ -12,10 +12,10 @@ const port = Number(process.env.CHRONO_PORT || 4173);
 const fps = 12;
 
 const specs = [
-  { name: "chronophysics-structural-minute-v051", query: "mode=structural&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-fracture-minute-v051", query: "mode=fracture&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-granular-minute-v051", query: "mode=granular&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-second-cadence-v051", query: "cadence=second&duration=second&format=seconds&view=technical", seconds: 9, virtualMs: 9_000 }
+  { name: "chronophysics-structural-minute-v052", query: "mode=structural&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-fracture-minute-v052", query: "mode=fracture&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-granular-minute-v052", query: "mode=granular&duration=minute&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-second-cadence-v052", query: "cadence=second&duration=second&format=seconds&view=technical", seconds: 9, virtualMs: 9_000 }
 ];
 
 await mkdir(output, { recursive: true });

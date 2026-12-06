@@ -6,7 +6,7 @@
   --line: rgba(218, 229, 233, 0.19);
   --panel: rgba(12, 16, 19, 0.94);
   --accent: #9bbfca;
-  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  font-family: "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -84,40 +84,15 @@ select { font: inherit; }
   background: rgba(225, 234, 237, 0.28);
 }
 
-.clock-shell {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-}
-
-.clock-shell::before {
-  position: absolute;
-  width: min(76vw, 1280px);
-  height: min(38vh, 360px);
-  content: "";
-  background: radial-gradient(ellipse, rgba(5, 7, 8, 0.62) 0%, rgba(5, 7, 8, 0.23) 50%, transparent 76%);
-}
-
-.clock {
-  position: relative;
-  transform: translateY(-0.8vh);
+.compact-clock {
   font-family: "SF Mono", "Roboto Mono", "IBM Plex Mono", ui-monospace, monospace;
-  font-size: clamp(104px, 19vw, 360px);
-  font-weight: 420;
+  font-size: inherit;
+  font-weight: 560;
   font-variant-numeric: tabular-nums lining-nums;
-  line-height: 0.9;
-  letter-spacing: -0.065em;
-  color: rgba(240, 244, 245, 0.965);
-  text-shadow:
-    0 2px 0 rgba(0, 0, 0, 0.95),
-    0 0 34px rgba(0, 0, 0, 0.78);
+  letter-spacing: 0.12em;
+  color: rgba(225, 234, 237, 0.58);
   white-space: nowrap;
 }
-
-.clock.seconds { font-size: clamp(76px, 13.4vw, 258px); }
 
 .telemetry {
   position: absolute;

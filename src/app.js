@@ -284,7 +284,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.5.1",
+          version: "0.5.2",
           clock: text,
           mode,
           width,
@@ -341,7 +341,7 @@
     maskCtx.fillStyle = "#fff";
     maskCtx.textAlign = "center";
     maskCtx.textBaseline = "middle";
-    maskCtx.font = `420 ${fontSize}px "SF Mono", "Roboto Mono", ui-monospace, monospace`;
+    maskCtx.font = `700 ${fontSize}px "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace`;
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
@@ -394,7 +394,14 @@
       return result;
     }
 
-    maskCache = { canvas: offscreen, bounds, points };
+    function contains(x, y) {
+      const px = Math.floor(x);
+      const py = Math.floor(y);
+      if (px < 0 || px >= width || py < 0 || py >= height) return false;
+      return pixels[(py * width + px) * 4 + 3] > 42;
+    }
+
+    maskCache = { canvas: offscreen, bounds, points, contains };
     currentMaskKey = key;
     return maskCache;
   }

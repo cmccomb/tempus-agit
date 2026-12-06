@@ -5,8 +5,6 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const TAU = Math.PI * 2;
-
   const MODES = Object.freeze([
     "thermal",
     "wave",
@@ -232,66 +230,6 @@
     };
   }
 
-  function heatKernelTemperature(distanceM, timeS, diffusivityM2S) {
-    const time = Math.max(1e-9, Number(timeS));
-    const diffusivity = Math.max(1e-12, Number(diffusivityM2S));
-    const radius = Math.max(0, Number(distanceM));
-    return Math.exp(-(radius * radius) / (4 * diffusivity * time)) / (4 * Math.PI * diffusivity * time);
-  }
-
-  function waveDisplacement(distanceM, timeS, amplitudeM, wavelengthM, waveSpeedMS, attenuationM = 0) {
-    const radius = Math.max(1e-6, Number(distanceM));
-    const wavelength = Math.max(1e-6, Number(wavelengthM));
-    const wavenumber = TAU / wavelength;
-    const angularFrequency = wavenumber * Number(waveSpeedMS);
-    const spreading = 1 / Math.sqrt(Math.max(1, radius / wavelength));
-    return Number(amplitudeM)
-      * spreading
-      * Math.exp(-Math.max(0, Number(attenuationM)) * radius)
-      * Math.cos(wavenumber * radius - angularFrequency * Number(timeS));
-  }
-
-  function solveKepler(meanAnomalyRad, eccentricity) {
-    const eccentricityClamped = clamp(Number(eccentricity), 0, 0.95);
-    const mean = ((Number(meanAnomalyRad) % TAU) + TAU) % TAU;
-    let eccentricAnomaly = eccentricityClamped < 0.8 ? mean : Math.PI;
-    for (let iteration = 0; iteration < 8; iteration += 1) {
-      const residual = eccentricAnomaly - eccentricityClamped * Math.sin(eccentricAnomaly) - mean;
-      eccentricAnomaly -= residual / (1 - eccentricityClamped * Math.cos(eccentricAnomaly));
-    }
-    return eccentricAnomaly;
-  }
-
-  function keplerState(semiMajorAxis, eccentricity, meanAnomalyRad, gravitationalParameter = 1) {
-    const axis = Math.max(1e-9, Number(semiMajorAxis));
-    const e = clamp(Number(eccentricity), 0, 0.95);
-    const mu = Math.max(1e-12, Number(gravitationalParameter));
-    const eccentricAnomaly = solveKepler(meanAnomalyRad, e);
-    return {
-      x: axis * (Math.cos(eccentricAnomaly) - e),
-      y: axis * Math.sqrt(1 - e * e) * Math.sin(eccentricAnomaly),
-      eccentricAnomaly,
-      specificEnergy: -mu / (2 * axis),
-      meanMotion: Math.sqrt(mu / Math.pow(axis, 3))
-    };
-  }
-
-  function cylinderVelocity(x, y, freeStreamSpeed, radius) {
-    const px = Number(x);
-    const py = Number(y);
-    const speed = Number(freeStreamSpeed);
-    const cylinderRadius = Math.max(1e-9, Number(radius));
-    const r2 = Math.max(cylinderRadius * cylinderRadius, px * px + py * py);
-    const theta = Math.atan2(py, px);
-    const ratio = cylinderRadius * cylinderRadius / r2;
-    const radial = speed * (1 - ratio) * Math.cos(theta);
-    const tangential = -speed * (1 + ratio) * Math.sin(theta);
-    return {
-      x: radial * Math.cos(theta) - tangential * Math.sin(theta),
-      y: radial * Math.sin(theta) + tangential * Math.cos(theta)
-    };
-  }
-
   function cohesiveDamage(strain, onsetStrain, failureStrain) {
     const onset = Number(onsetStrain);
     const failure = Math.max(onset + 1e-12, Number(failureStrain));
@@ -355,11 +293,6 @@
     fractureDamage,
     fractureState,
     structuralLoad,
-    heatKernelTemperature,
-    waveDisplacement,
-    solveKepler,
-    keplerState,
-    cylinderVelocity,
     cohesiveDamage,
     beverlooMassFlow,
     electricField,

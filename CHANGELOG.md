@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2
+
+- Removed the dominant white clock layer and its dark readability halo.
+- Retained a compact header timestamp while allowing simulated fields to form the main time display.
+- Made a heavier monospaced numeral mask the physical domain or boundary in every mode.
+- Rebuilt granular mechanics so each numeral's upper and lower strokes are the hourglass chambers.
+- Reworked thermal, wave, reaction, orbital, aerodynamic, and electrostatic modes around numeral geometry.
+- Re-reviewed all nine modes and both minute and second cadence without the foreground clock.
+
 ## 0.5.1
 
 - Replaced decorative field logic with reduced-order governing models across all nine modes.
