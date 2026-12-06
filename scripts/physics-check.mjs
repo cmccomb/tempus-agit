@@ -534,6 +534,47 @@ try {
   }
   console.log("fracture", JSON.stringify({ rest: fractureRest, loaded: fracture }));
 
+  const liveFracturePage = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+  try {
+    await liveFracturePage.addInitScript(() => {
+      const pending = [];
+      window.requestAnimationFrame = callback => pending.push(callback);
+      window.takePlaybackFrame = () => {
+        const now = performance.now();
+        pending.splice(0).forEach(callback => callback(now));
+        return window.ChronoSimulations.getTelemetry("voidfracture");
+      };
+    });
+    const lateStart = encodeURIComponent("2026-01-01T12:08:36");
+    await liveFracturePage.goto(`http://127.0.0.1:${port}/?mode=voidfracture&rate=0.000001&ui=0&start=${lateStart}`);
+    const entry = await liveFracturePage.evaluate(async () => {
+      await document.fonts.ready;
+      return window.takePlaybackFrame();
+    });
+    if (!entry?.catchingUp || entry.solvedThroughSeconds !== 0 || entry.failedBondCount !== 0
+        || !entry.gripConnected || entry.topReactionN !== 0) {
+      throw new Error(`Late live fracture entry must immediately show the intact initial equilibrium: ${JSON.stringify(entry)}`);
+    }
+    const recovered = await liveFracturePage.evaluate(() => {
+      let previous = 0;
+      for (let frame = 0; frame < 72; frame++) {
+        const next = window.takePlaybackFrame();
+        if (next.solvedThroughSeconds <= previous) throw new Error("Live fracture did not advance the equilibrium");
+        if (!next.catchingUp) return next;
+        previous = next.solvedThroughSeconds;
+      }
+      throw new Error("Live fracture did not catch up within one frame per mechanical step");
+    });
+    if (recovered.solvedThroughSeconds !== voidFractureProgressive.solvedThroughSeconds
+        || recovered.failedBondCount !== voidFractureProgressive.failedBondCount
+        || recovered.gripConnected !== voidFractureProgressive.gripConnected
+        || Math.abs(recovered.topReactionN - voidFractureProgressive.topReactionN) > 1e-6) {
+      throw new Error("Live fracture must recover the same complete equilibrium as a direct seek");
+    }
+  } finally {
+    await liveFracturePage.close();
+  }
+
   async function checkHourglass(clock) {
     const startMs = new Date(`2026-01-01T${clock}:00`).getTime();
     const start = encodeURIComponent(new Date(startMs).toISOString());
