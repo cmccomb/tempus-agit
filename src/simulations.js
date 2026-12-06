@@ -3458,7 +3458,6 @@
     foam: experimentDrawer(globalThis.NumeralFoam.draw),
     solidification: experimentDrawer(globalThis.DirectionalSolidification.draw),
     solidificationfield: experimentDrawer(globalThis.DirectionalSolidification.drawExternal),
-    waveguide: experimentDrawer(globalThis.NumeralWaveguide.draw),
     seismic: drawSeismic,
     voidcompression: drawVoidCompression,
     voidfracture: drawVoidFracture,

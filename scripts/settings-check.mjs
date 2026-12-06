@@ -98,7 +98,7 @@ try {
     throw new Error(`Single-mode selection was not fixed: ${fixedSelections.join(",")}`);
   }
 
-  const removedModes = ["orbital", "magnetism"];
+  const removedModes = ["orbital", "magnetism", "waveguide"];
   const removedModeSettings = [
     ...removedModes.map(mode => ({
       key: "chronophysics:v0.6:settings",
@@ -107,7 +107,7 @@ try {
       enabled: ["structural"],
       rotation: "1"
     })),
-    ...[["orbital"], ["magnetism"], removedModes].map(modes => ({
+    ...[...removedModes.map(mode => [mode]), ["orbital", "magnetism"], removedModes].map(modes => ({
       key: "tempus-agit:v0.8:settings",
       urlMode: modes.at(-1),
       saved: { enabledModes: modes, rotationMinutes: 3 },
@@ -116,9 +116,9 @@ try {
     })),
     {
       key: "tempus-agit:v0.8:settings",
-      urlMode: "magnetism",
-      saved: { enabledModes: ["waveguide", "orbital", "magneticfield", "magnetism", "thermal"], rotationMinutes: 3 },
-      enabled: ["thermal", "magneticfield", "waveguide"],
+      urlMode: "waveguide",
+      saved: { enabledModes: ["waveguide", "orbital", "optics", "magneticfield", "magnetism", "thermal"], rotationMinutes: 3 },
+      enabled: ["thermal", "optics", "magneticfield"],
       rotation: "3"
     }
   ];

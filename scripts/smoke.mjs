@@ -23,7 +23,6 @@ const solverSignatures = {
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "FOUR DIGIT PIPES",
   optics: "GEOMETRIC OPTICS",
-  waveguide: "INTERNAL NUMERAL WAVEGUIDE",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",

@@ -40,7 +40,7 @@ Each experiment occupies one complete minute. The physics does not restart every
 
 | Geometry relationship | What the numerals become | Experiments |
 | --- | --- | --- |
-| **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, pipe flow, granular hourglasses, magnetic domains, foam, solidification, optical waveguides |
+| **Internal domain** | The region in which the state evolves | heat conduction, membrane waves, excitable reaction media, pipe flow, granular hourglasses, magnetic domains, foam, solidification |
 | **External field** | A source, obstacle, or boundary inside a surrounding medium | external heat diffusion, acoustic scattering, reaction fronts, aerodynamic CFD, granular flow, electrostatics, magnetostatics, cold-wall solidification, glass optics |
 | **Physical proxy** | The material object, support geometry, or void pattern | compression, cohesive fracture, shake-table dynamics, spring–damper chains, coupled pendulums, negative-space mechanics |
 
@@ -48,7 +48,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 
 ## Experiments
 
-The current source includes 24 full-minute experiments.
+The current source includes 23 full-minute experiments.
 
 | Family | Internal or positive geometry | External or complementary geometry |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ The current source includes 24 full-minute experiments.
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
-| Ray optics | total internal reflection through numeral waveguides | refraction through solid glass digits and air-filled counters |
+| Ray optics | — | refraction and total internal reflection through solid glass digits and air-filled counters |
 | Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
 | Magnetism | — | a Poisson-solved stray field driven by an underlying zero-temperature random-field Ising model of the numeral magnetization |
 | Foam | A sealed 2-D lattice foam coarsens through gas exchange and film relaxation. Each stroke confines its own gas. | — |
