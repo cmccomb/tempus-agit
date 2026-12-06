@@ -592,7 +592,7 @@
     const path = filmNetwork(grid, view.quads, view.labels, view.weights, foam.initial);
     layer.lineCap = "round";
     layer.lineJoin = "round";
-    layer.strokeStyle = colors.paper;
+    layer.strokeStyle = colors.cyan;
     layer.globalAlpha = 0.16;
     layer.lineWidth = Math.max(2.6, grid.cell * 0.94);
     layer.stroke(path);
@@ -616,13 +616,14 @@
     }
     const { foam, view } = instance;
     const { lower, upper, fraction } = presentationSample(progress, stepsPerMinute, interpolate);
-    if (lower !== view.lower || fraction !== view.fraction || view.palette !== colors.cyan) {
+    const palette = [colors.cyan, colors.violet, colors.blue, colors.orange].join(":");
+    if (lower !== view.lower || fraction !== view.fraction || view.palette !== palette) {
       sampleView(foam, view, lower, upper);
       interpolateFilms(foam, view, lower, upper, fraction);
       paintLayer(foam, view, mask, colors, lower, upper, fraction);
       view.lower = lower;
       view.fraction = fraction;
-      view.palette = colors.cyan;
+      view.palette = palette;
     }
     const { grid } = foam;
     ctx.save();
