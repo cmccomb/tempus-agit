@@ -304,7 +304,7 @@
     ctx.globalAlpha = opacity * (1 - smoothstep(49, 59, t));
     ctx.strokeStyle = colors.cyan;
     ctx.lineWidth = Math.max(1.1, geo.pitch * 0.01);
-    for (const digit of geo.digits) {
+    for (const digit of geo.glyphs) {
       const left = digit.cx - geo.pitch * 0.34,
         right = digit.cx + geo.pitch * 0.34;
       root.CoupledMotion.line(ctx, left, chillY, right, chillY);

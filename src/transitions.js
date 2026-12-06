@@ -22,7 +22,7 @@
     return { columns, rows, active, cellWidth, cellHeight, originX, originY };
   }
 
-  function latticeDomain(mesh) {
+  function latticeDomain(mesh, slotAt) {
     const { state, renderX, renderY, step, negative } = mesh;
     // Use actual occupied lattice sites. A solver can dilate a specimen or
     // cut stencil apertures before meshing, independently of the text mask.
@@ -66,7 +66,9 @@
       const mean = key => touching.reduce((sum, node) => sum + node[key], 0) / touching.length;
       return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy"), broken };
     };
-    return { grid, nodes, bonds: state.bonds.map(bond => ({
+    const members = negative ? state.bonds : state.bonds.filter(bond =>
+      slotAt(nodes[bond.ia].x) != null && slotAt(nodes[bond.ib].x) != null);
+    return { grid, nodes, bonds: members.map(bond => ({
       a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985
     })) };
   }
@@ -139,7 +141,7 @@
     const { mask, w, h, geometry } = env;
     let grid, lattice;
     if (geometry.mesh) {
-      lattice = latticeDomain(geometry.mesh);
+      lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
     } else if (geometry.grid) {
       const { columns, rows } = geometry.grid;
@@ -168,13 +170,74 @@
         return { x: (before.x + 2 * p.x + after.x) / 4, y: (before.y + 2 * p.y + after.y) / 4, dx: 0, dy: 0 };
       }));
     }
-    const loops = boundaries.map(points => describe(points, mask.slotAt));
+    const loops = boundaries.map(points => describe(points, mask.slotAt)).filter(loop => loop.slot != null);
     if (geometry.plateDisplacement) {
       for (const loop of loops) {
         for (const p of loop.points) Object.assign(p, geometry.plateDisplacement(loop.slot, p.x, p.y));
       }
     }
-    return { loops, lattice };
+    return { loops, lattice, edgeWidth: geometry.edgeWidth || Math.max(1, Math.min(1.7, h / 710)) };
+  }
+
+  function rgb(hex) {
+    return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  }
+
+  function blendColor(a, b, t) {
+    return a.map((channel, i) => mix(channel, b[i], t));
+  }
+
+  const luma = color => 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+  const cssColor = color => `rgb(${color.map(Math.round).join(",")})`;
+
+  // Sample the rendered material along its own boundary once per endpoint.
+  // The local peak finds fine struts and walls. A per-glyph median rejects
+  // isolated highlights, arrows and cracks. Only the numeral bounds are read.
+  function sampleBoundaryColors(shape, layers, w, h, palette, displaced) {
+    const ink = rgb(palette.ink);
+    const fallback = blendColor(ink, rgb(palette.cyanDim), 0.32);
+    const sites = shape.loops.flatMap(loop => loop.points.map(p => ({
+      slot: loop.slot, x: Math.round(p.x + (displaced ? p.dx : 0)), y: Math.round(p.y + (displaced ? p.dy : 0))
+    })));
+    if (!sites.length) return new Map();
+    const radius = Math.max(2, Math.min(5, Math.round(h / 300)));
+    const left = Math.max(0, Math.min(...sites.map(p => p.x)) - radius);
+    const top = Math.max(0, Math.min(...sites.map(p => p.y)) - radius);
+    const right = Math.min(w, Math.max(...sites.map(p => p.x)) + radius + 1);
+    const bottom = Math.min(h, Math.max(...sites.map(p => p.y)) + radius + 1);
+    const sw = Math.max(1, right - left), sh = Math.max(1, bottom - top);
+    const region = document.createElement("canvas");
+    region.width = sw;
+    region.height = sh;
+    const read = region.getContext("2d", { willReadFrequently: true });
+    for (const layer of layers) read.drawImage(layer, -left, -top, w, h);
+    const pixels = read.getImageData(0, 0, sw, sh).data;
+    const samples = new Map();
+    for (const site of sites) {
+      if (!samples.has(site.slot)) samples.set(site.slot, []);
+      let best = -1, peak = 0;
+      for (let y = Math.max(0, site.y - top - radius); y <= Math.min(sh - 1, site.y - top + radius); y++) {
+        for (let x = Math.max(0, site.x - left - radius); x <= Math.min(sw - 1, site.x - left + radius); x++) {
+          const i = (y * sw + x) * 4;
+          const level = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+          if (level > peak) { peak = level; best = i; }
+        }
+      }
+      if (best >= 0) samples.get(site.slot).push({ peak, color: Array.from(pixels.subarray(best, best + 3)) });
+    }
+    const tones = new Map();
+    for (const [slot, values] of samples) {
+      values.sort((a, b) => a.peak - b.peak);
+      const sample = values[Math.floor(values.length * 0.55)];
+      // Unlit obstacles still need a quiet silhouette. Bright material can be
+      // followed without reproducing a specular highlight as an entire rim.
+      const contrast = sample ? sample.peak - luma(ink) : 0;
+      const tone = contrast > 3
+        ? blendColor(ink, sample.color, Math.min(0.86, 84 / contrast))
+        : fallback;
+      tones.set(slot, tone);
+    }
+    return tones;
   }
 
   function arcSamples(points, count) {
@@ -228,7 +291,7 @@
       const from = a ? arcSamples(a.points, count) : Array(count).fill(anchor(b, source.loops));
       const to = b ? arcSamples(b.points, count) : Array(count).fill(anchor(a, target.loops));
       const offset = a && b ? closestPhase(from, to) : 0;
-      pairs.push({ from, to: to.slice(offset).concat(to.slice(0, offset)) });
+      pairs.push({ slot: (a || b).slot, from, to: to.slice(offset).concat(to.slice(0, offset)) });
     }
     const candidates = [];
     for (const a of source.loops) for (const b of target.loops) {
@@ -265,8 +328,8 @@
         }
         ctx.lineTo(b.x, b.y);
       }
-      ctx.strokeStyle = failed ? colors.orange : colors.cyan;
-      ctx.globalAlpha = opacity * (failed ? 0.75 : 0.46);
+      ctx.strokeStyle = colors;
+      ctx.globalAlpha = opacity * (failed ? 0.92 : 0.74);
       ctx.stroke();
     }
   }
@@ -295,40 +358,47 @@
     const depart = Core.smoothstep(0, 1150, elapsed);
     const recover = Core.smoothstep(900, 2750, elapsed);
     const morph = Core.smoothstep(2800, revealMs, elapsed);
-    const reveal = Core.smoothstep(revealMs, durationMs, elapsed);
     ctx.save();
+    // The entire opaque outline layer will be composited over the live scene
+    // with one opacity. Intersecting contours cannot add light to the reveal.
     ctx.fillStyle = colors.ink;
-    ctx.globalAlpha = 1 - reveal;
+    ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
+    const sourceColors = state.sourceColors;
+    const tones = [...sourceColors.values()];
+    const latticeTone = tones.length
+      ? [0, 1, 2].map(i => tones.reduce((sum, tone) => sum + tone[i], 0) / tones.length)
+      : blendColor(rgb(colors.ink), rgb(colors.cyanDim), 0.32);
+    recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
+    ctx.lineWidth = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    ctx.lineJoin = "round";
+    ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
+    for (const [slot, curves] of state.byDigit) {
+      const a = sourceColors.get(slot) || state.targetColors.get(slot);
+      const b = state.targetColors.get(slot) || a;
+      ctx.strokeStyle = cssColor(blendColor(a, b, morph));
+      if (morph === 0) contours(ctx, curves.source, 1 - recover);
+      else if (morph === 1) contours(ctx, curves.target, 0);
+      else {
+        ctx.beginPath();
+        for (const { from, to } of curves.pairs) {
+          for (let i = 0; i < from.length; i++) {
+            const x = mix(from[i].x, to[i].x, morph), y = mix(from[i].y, to[i].y, morph);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+        }
+        ctx.stroke();
+      }
+    }
     if (depart < 1) {
       ctx.globalAlpha = 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
-    }
-    recoverLattice(ctx, state.source.lattice, recover, depart * (1 - Core.smoothstep(1850, 2780, elapsed)), colors);
-    ctx.lineWidth = Math.max(1.25, Math.min(2.4, h / 500));
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = colors.paper;
-    const skin = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
-    ctx.globalAlpha = depart * skin * (1 - reveal) * 0.85;
-    if (morph === 0) {
-      contours(ctx, state.source.loops, 1 - recover);
-    } else if (morph === 1) {
-      contours(ctx, state.target.loops, 0);
-    } else {
-      ctx.beginPath();
-      for (const { from, to } of state.pairs) {
-        for (let i = 0; i < from.length; i++) {
-          const x = mix(from[i].x, to[i].x, morph), y = mix(from[i].y, to[i].y, morph);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.closePath();
-      }
-      ctx.stroke();
     }
     ctx.restore();
     return elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
   }
 
-  return { capture, correspond, paint, revealMs, durationMs };
+  return { capture, correspond, sampleBoundaryColors, paint, revealMs, durationMs };
 });

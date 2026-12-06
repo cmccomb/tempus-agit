@@ -11,6 +11,7 @@
   const transitionCanvas = document.getElementById("transition");
   const transitionCtx = transitionCanvas.getContext("2d", { alpha: true, desynchronized: true });
   const stage = document.getElementById("stage");
+  const clockFont = getComputedStyle(document.documentElement).getPropertyValue("--clock-font").trim();
   const clock = document.getElementById("clock");
   const modeName = document.getElementById("mode-name");
   const telemetry = document.getElementById("telemetry");
@@ -84,11 +85,16 @@
     frame(frameTime);
     requestAnimationFrame(animate);
   }
-  requestAnimationFrame(animate);
-  window.setInterval(() => {
-    const now = performance.now();
-    if (now - lastFrame > 250) frame(now);
-  }, 100);
+  // Give the first simulation frame the same glyphs as the on-screen clock.
+  document.fonts.load(`400 1em ${clockFont}`, "0123456789").catch(error => {
+    console.warn("Tempus Round could not load. Using the fallback clock font.", error);
+  }).then(() => {
+    requestAnimationFrame(animate);
+    window.setInterval(() => {
+      const now = performance.now();
+      if (now - lastFrame > 250) frame(now);
+    }, 100);
+  });
 
   function loadSettings() {
     try {
@@ -273,8 +279,10 @@
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
-    const text = Core.formatClock(date, settings.clockFormat);
-    const physicalText = Core.formatClock(date, "hhmm");
+    const machineText = Core.formatClock(date, settings.clockFormat);
+    const text = Core.formatDisplayClock(date, settings.clockFormat);
+    const physicalClock = Core.formatClock(date, "hhmm");
+    const physicalText = Core.formatDisplayClock(date, "hhmm");
     const nextContract = forcedMode
       ? `forced:${forcedMode}`
       : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
@@ -324,11 +332,12 @@
     const sceneTime = transitionState && (!transitionState.target || nowMs < transitionState.boundaryMs)
       ? transitionState.boundaryMs : nowMs;
     const experiment = Core.experimentState(sceneTime, progressOverride);
-    const sceneText = sceneTime === nowMs ? physicalText : Core.formatClock(new Date(sceneTime), "hhmm");
+    const sceneText = sceneTime === nowMs
+      ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
     if (text !== lastClockText) {
       clock.textContent = text;
-      clock.setAttribute("aria-label", `Current time ${text}`);
+      clock.setAttribute("aria-label", `Current time ${machineText}`);
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
     }
@@ -364,7 +373,10 @@
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
-    if (transitionState) renderTransition(scene, elapsed);
+    if (transitionState) {
+      renderTransition(scene, elapsed);
+      transitionCanvas.style.opacity = String(1 - entrance);
+    }
     const visibleMode = transitionState && elapsed < Transitions.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
@@ -380,8 +392,8 @@
     technicalReadout.style.opacity = detailsOpacity;
     telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
-    document.body.dataset.physicalClock = physicalText;
-    document.body.dataset.selectedMode = mode;
+    document.body.dataset.physicalClock = physicalClock;
+    document.body.dataset.selectedMode = selectedMode;
     document.body.dataset.selectionBucket = String(selectionBucket);
     document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
     document.body.dataset.enabledModes = settings.enabledModes.join(",");
@@ -393,8 +405,8 @@
       if (handler) {
         handler.postMessage({
           version: "0.8.0",
-          clock: text,
-          mode,
+          clock: machineText,
+          mode: selectedMode,
           width,
           height,
           experimentCadence: experiment.cadence
@@ -413,8 +425,10 @@
     const layer = snapshot.getContext("2d", { alpha: false });
     layer.drawImage(canvas, 0, 0);
     layer.drawImage(foreground, 0, 0);
+    const source = Transitions.capture(outgoing);
     transitionState = {
-      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source: Transitions.capture(outgoing)
+      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source,
+      sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
     document.body.classList.add("is-transitioning");
     document.body.dataset.transitionFrom = outgoing.mode;
@@ -424,7 +438,17 @@
   function renderTransition(scene, elapsed) {
     if (!transitionState.target) {
       transitionState.target = Transitions.capture(scene);
-      transitionState.pairs = Transitions.correspond(transitionState.source, transitionState.target);
+      const state = transitionState;
+      state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, false);
+      const pairs = Transitions.correspond(state.source, state.target);
+      state.byDigit = new Map();
+      for (const slot of new Set(pairs.map(pair => pair.slot))) {
+        state.byDigit.set(slot, {
+          source: state.source.loops.filter(loop => loop.slot === slot),
+          target: state.target.loops.filter(loop => loop.slot === slot),
+          pairs: pairs.filter(pair => pair.slot === slot)
+        });
+      }
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
@@ -442,6 +466,7 @@
   }
 
   function clearTransitionMetadata() {
+    transitionCanvas.style.opacity = "";
     document.body.classList.remove("is-transitioning");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;
@@ -497,7 +522,7 @@
     maskCtx.fillStyle = "#fff";
     maskCtx.textAlign = "center";
     maskCtx.textBaseline = "middle";
-    maskCtx.font = `700 ${fontSize}px "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace`;
+    maskCtx.font = `400 ${fontSize}px ${clockFont}`;
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
@@ -536,7 +561,7 @@
     };
 
     function points(step) {
-      const roundedStep = Math.max(5, Math.round(step));
+      const roundedStep = Math.max(3, Math.round(step));
       if (cache.has(roundedStep)) return cache.get(roundedStep);
       const result = [];
       let gy = 0;
@@ -557,12 +582,19 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
-    const pitch = maskCtx.measureText(text).width / text.length;
-    const textLeft = width / 2 - pitch * text.length / 2;
-    const slotAt = x => Core.clamp(Math.floor((x - textLeft) / pitch), 0, text.length - 1);
+    const textLeft = (width - maskCtx.measureText(text).width) / 2;
+    let leftEdge = textLeft;
+    let digitIndex = 0;
+    const slots = Array.from(text, (char, index) => {
+      const right = textLeft + maskCtx.measureText(text.slice(0, index + 1)).width;
+      const slot = { char, left: leftEdge, right, index: char === " " ? null : digitIndex++ };
+      leftEdge = right;
+      return slot;
+    });
+    const slotAt = x => (slots.find(slot => x < slot.right) || slots.at(-1)).index;
     maskCache = {
-      canvas: offscreen, bounds, points, contains, slotAt, text,
-      font: maskCtx.font, pitch, centerX: width * 0.5, baseline: height * 0.49
+      canvas: offscreen, bounds, points, contains, slotAt, slots, fontSize,
+      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;
     return maskCache;

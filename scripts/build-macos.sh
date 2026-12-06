@@ -9,7 +9,7 @@ mkdir -p "$build_dir"
 native_work="$(mktemp -d "$build_dir/.tempus-native.XXXXXX")"
 trap 'rm -rf "$native_work"' EXIT
 
-mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources/web/src"
+mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources/web/src" "$app_dir/Contents/Resources/web/fonts/tempus-round"
 
 for architecture in arm64 x86_64; do
   swiftc \
@@ -27,6 +27,7 @@ lipo -create \
 
 cp "$repo_dir/macos/Info.plist" "$app_dir/Contents/Info.plist"
 cp "$repo_dir/index.html" "$repo_dir/styles.css" "$app_dir/Contents/Resources/web/"
+cp "$repo_dir/fonts/tempus-round/TempusRound-Regular.ttf" "$app_dir/Contents/Resources/web/fonts/tempus-round/"
 cp "$repo_dir"/src/*.js "$app_dir/Contents/Resources/web/src/"
 
 codesign --force --deep --sign - "$app_dir" >/dev/null

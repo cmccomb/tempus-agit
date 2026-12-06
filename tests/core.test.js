@@ -20,6 +20,13 @@ test("formats HH:MM:SS with tabular padding", () => {
   assert.equal(Core.formatClock(date, "hhmmss"), "03:04:05");
 });
 
+test("formats visible clocks with a deliberate digit-group gap", () => {
+  const date = new Date(2026, 0, 2, 3, 4, 5);
+  assert.equal(Core.formatDisplayClock(date, "hhmm"), "03 04");
+  assert.equal(Core.formatDisplayClock(date, "hhmmss"), "03 04 05");
+  assert.equal(Core.formatClock(date, "hhmm"), "03:04");
+});
+
 test("defines exact physical experiment intervals", () => {
   assert.equal(Core.intervalMs("minute"), 60_000);
   assert.equal(Core.intervalMs("hour"), 3_600_000);

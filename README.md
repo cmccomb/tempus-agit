@@ -16,7 +16,7 @@ A physical clock in which numerals become solved fields, domains, vessels, obsta
 
 </div>
 
-### Seventeen experiments from v0.8.0, in motion
+### The v0.8.0 experiments, in motion
 
 <p align="center">
   <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing all 17 solver-driven Tempus Agit simulation modes">
@@ -53,7 +53,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
 | Wave | high-resolution vibrating numeral membranes | acoustic wavefronts scattered by rigid numeral obstacles |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
-| Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets; the colon remains dry punctuation | top-to-bottom D2Q9 CFD around no-slip numerals |
+| Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Ray optics | — | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
@@ -92,14 +92,14 @@ Field diagnostics are selected by the governing state rather than added as gener
 
 ## Controls
 
-- **Clock:** `HH:MM` or compact `HH:MM:SS` in the header.
+- **Clock:** `HH MM` or compact `HH MM SS` in the header, with an intentional gap instead of punctuation.
 - **Selection:** enable any subset of modes and choose a positive whole number of minutes between reproducible automatic changes. One enabled mode behaves as fixed.
 - **Experiment:** always one complete minute.
 - **Color:** Mineral, Oxide, or Nocturne; each palette preserves cool/low and warm/high physical values.
 - **View:** restrained museum presentation or technical annotations.
 - **Keyboard:** `S` or `⌘,` opens settings and `F` enters fullscreen.
 
-The optional seconds display does not change the simulated `HH:MM` geometry or restart the solver.
+The optional seconds display does not change the simulated `HH MM` geometry or restart the solver.
 
 ## Run
 
@@ -130,6 +130,10 @@ Useful deterministic URLs include:
 ?format=seconds
 ?start=2026-01-01T12:34:00&rate=7.5
 ```
+
+## Clock font
+
+[Tempus Round](fonts/tempus-round/README.md) supplies the clock readout and simulation geometry. Edit the cutter paths there to update the font for both the browser and macOS builds.
 
 ## macOS display app
 

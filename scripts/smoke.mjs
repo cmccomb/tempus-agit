@@ -22,7 +22,7 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "COLON: STATIC PUNCTUATION",
+  internalflow: "FOUR DIGIT PIPES",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magnetism: "RANDOM-FIELD ISING MAGNET",
@@ -69,7 +69,7 @@ try {
       readout: document.querySelector("#technical-readout")?.textContent,
       playbackReady: document.body.dataset.playbackReady
     }));
-    if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
+    if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
@@ -80,12 +80,36 @@ try {
     const shape = await page.evaluate(() => new Promise(resolve => {
       const draw = window.ChronoSimulations.draw;
       window.ChronoSimulations.draw = (activeMode, env) => {
+        const poses = new Map();
+        const strokeText = env.ctx.strokeText;
+        if (activeMode === "pendulums" || activeMode === "springchain") {
+          env.ctx.strokeText = function (text, x, y, ...rest) {
+            if (/^[0-9]$/.test(text)) poses.set(env.mask.slotAt(x), this.getTransform());
+            return strokeText.call(this, text, x, y, ...rest);
+          };
+        }
         const readout = draw(activeMode, env);
+        env.ctx.strokeText = strokeText;
         window.ChronoSimulations.draw = draw;
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
+          platesAligned: !env.geometry.plateDisplacement || (poses.size === 4 && loops.every(loop => {
+            const p = loop.points[0];
+            const pose = poses.get(loop.slot);
+            if (!pose) return false;
+            const drawn = pose.transformPoint(new DOMPoint(p.x, p.y));
+            return Math.hypot(drawn.x / env.dpr - p.x - p.dx, drawn.y / env.dpr - p.y - p.dy) < 0.001;
+          })),
           slots: new Set(loops.map(loop => loop.slot)).size,
-          counters: loops.filter(loop => loop.slot === 4 && loop.hole).length,
+          counters: loops.filter(loop => loop.slot === 3 && loop.hole).length,
+          font: env.mask.font,
+          fontLoaded: Array.from(document.fonts).some(
+            face => face.family.replaceAll('"', '') === "Tempus Round" && face.status === "loaded"
+          ),
+          gapWidth: env.mask.slots[2].right - env.mask.slots[2].left,
+          digitWidth: env.mask.pitch,
+          separatorSlot: env.mask.slotAt(env.w * 0.5),
+          separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           mesh: Boolean(lattice),
           maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
@@ -93,7 +117,9 @@ try {
         return readout;
       };
     }));
-    if (shape.slots !== 5 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+    if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 0 || shape.separatorSlot !== null
+      || !shape.font.includes("Tempus Round") || !shape.fontLoaded || shape.gapWidth >= shape.digitWidth
+      || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }
   }
@@ -107,9 +133,9 @@ try {
   }
 
   await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
-  await page.waitForFunction(() => /^\d{2}:\d{2}:\d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
+  await page.waitForFunction(() => /^\d{2} \d{2} \d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
   const secondsClock = await page.locator("#clock").textContent();
-  if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  if (!/^\d{2} \d{2} \d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
   if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
   if (await page.locator("#selection-cadence").count()) {
@@ -121,12 +147,32 @@ try {
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
   const boundary = new Date(2026, 0, 1, 12, 1).getTime();
   const outgoing = await page.locator("#mode-name").textContent();
+  const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
   const fracture = /FRACTURE/.test(outgoing);
   const sequenceStart = fracture ? boundary : boundary - 4700;
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
   for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    if (expected === "morph") {
+      const contrast = await page.evaluate(() => {
+        const layer = document.getElementById("transition");
+        const pixels = layer.getContext("2d").getImageData(0, 0, layer.width, layer.height).data;
+        const luma = i => 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+        const background = luma(0);
+        let peak = background;
+        for (let i = 4; i < pixels.length; i += 4) peak = Math.max(peak, luma(i));
+        return peak - background;
+      });
+      if (contrast < 1 || contrast > 85) throw new Error(`Morph boundary contrast: ${contrast}`);
+    }
+    if (expected === "reveal") {
+      const opacity = await page.locator("#transition").evaluate(layer => Number(getComputedStyle(layer).opacity));
+      if (!(opacity > 0 && opacity < 1)) throw new Error(`Expected one fading outline layer, got opacity ${opacity}`);
+    }
+    if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
+      throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
+    }
     if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
       || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
       throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);

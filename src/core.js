@@ -202,6 +202,10 @@
     return format === "hhmmss" ? `${base}:${pad(date.getSeconds())}` : base;
   }
 
+  function formatDisplayClock(date, format) {
+    return formatClock(date, format).replaceAll(":", " ");
+  }
+
   function formatElapsed(milliseconds, cadence) {
     const seconds = Math.max(0, milliseconds / 1000);
     if (cadence === "minute") return `${Math.floor(seconds).toString().padStart(2, "0")} s`;
@@ -278,6 +282,7 @@
     rotationBoundaryMs,
     pickEnabledMode,
     formatClock,
+    formatDisplayClock,
     formatElapsed,
     cohesiveDamage,
     rcStepResponse,
