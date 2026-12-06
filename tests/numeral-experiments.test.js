@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+require("../src/core");
 const motion = require("../src/coupled-motion");
 const pendulums = require("../src/pendulums");
 const glass = require("../src/glass-optics");
@@ -109,7 +110,10 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   const gasLeft = () => [...left].reduce((n, id) => n + model.gas[id], 0);
   const before = gasLeft();
   foam.advanceFoam(model, 240);
-  assert.ok(model.area.filter((a) => a > 0).length < model.initial);
+  const afterTwentySeconds = model.area.filter(a => a > 0).length;
+  assert.ok(afterTwentySeconds <= 0.85 * model.initial);
+  foam.advanceFoam(model, 720);
+  assert.ok(model.area.filter(a => a > 0).length < afterTwentySeconds);
   assert.equal(
     model.area.reduce((n, a) => n + a, 0),
     grid.cells.length
@@ -120,7 +124,7 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   assert.ok(grid.cells.every((p, i) => left.has(model.labels[i]) === p.x < 26));
   const labels = model.labels.slice();
   foam.advanceFoam(model, 12);
-  foam.advanceFoam(model, 240);
+  foam.advanceFoam(model, 720);
   assert.deepEqual(model.labels, labels);
 });
 

@@ -1,12 +1,15 @@
 (function (root) {
   "use strict";
   const { materialGrid, generator } = root.GlyphMaterials;
+  const { clamp, smoothstep } = root.ChronoCore;
   const caches = new WeakMap();
   const ambient = 2.2;
   const filmEnergy = 0.85;
   const ring = [0, 4, 1, 5, 2, 6, 3, 7];
   const diagonal = 1 / Math.SQRT2;
-  const sweepsPerSecond = 4;
+  const sweepsPerSecond = 12;
+  const cellsPerBubble = 72;
+  const resolution = 38;
 
   // Each connected chamber gets its own bubbles. A seeded flood follows its walls.
   function initialPartition(grid, random) {
@@ -29,7 +32,7 @@
         }
       }
       const local = [];
-      const desired = Math.max(1, Math.round(component.length / 46));
+      const desired = Math.max(1, Math.round(component.length / cellsPerBubble));
       for (let k = 0; k < desired * 15 && local.length < desired; k++) {
         const j = component[Math.floor(random() * component.length)],
           p = grid.cells[j];
@@ -74,6 +77,7 @@
       random,
       labels,
       area,
+      startingAreas: [...area],
       gas,
       step: 0,
       initial: area.length,
@@ -94,7 +98,7 @@
         const a = labels[i],
           b = labels[j];
         if (a === b) continue;
-        const flow = 0.14 * (gas[a] / area[a] - gas[b] / area[b]);
+        const flow = 0.185 * (gas[a] / area[a] - gas[b] / area[b]);
         gasFlux[a] -= flow;
         gasFlux[b] += flow;
       }
@@ -129,7 +133,7 @@
       }
       const gasCost = vanishes ? 0 : -gas[a] * Math.log1p(-1 / area[a]) - gas[b] * Math.log1p(1 / area[b]);
       const energy = filmEnergy * change + gasCost;
-      if (energy > 0 && random() > Math.exp(-energy / 0.53)) continue;
+      if (energy > 0 && random() > Math.exp(-energy / 0.41)) continue;
       labels[i] = b;
       area[a]--;
       area[b]++;
@@ -175,8 +179,7 @@
   // along each film while retaining free ends and observed three-film junctions.
   function films(foam) {
     const { grid, labels } = foam;
-    const vertices = new Map(),
-      edges = [];
+    const vertices = new Map();
     const stride = grid.cols * 2 + 1;
     function vertex(c, r) {
       const key = r * stride + c;
@@ -186,7 +189,6 @@
     function edge(a, b) {
       a.links.push(b);
       b.links.push(a);
-      edges.push([a, b]);
     }
     for (let row = 0; row < grid.rows - 1; row++)
       for (let col = 0; col < grid.cols - 1; col++) {
@@ -215,7 +217,7 @@
           for (const v of crossing) edge(center, v);
         }
       }
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       for (const v of vertices.values()) {
         if (v.links.length !== 2) continue;
         v.nextX = 0.5 * v.x + 0.25 * (v.links[0].x + v.links[1].x);
@@ -232,45 +234,156 @@
         Object.assign(v, balanceJunction(v, v.links));
       }
     const path = new Path2D();
-    for (const [a, b] of edges) {
-      path.moveTo(grid.left + a.x * grid.cell, grid.top + a.y * grid.cell);
-      path.lineTo(grid.left + b.x * grid.cell, grid.top + b.y * grid.cell);
+    const x = (col) => grid.left + col * grid.cell;
+    const y = (row) => grid.top + row * grid.cell;
+    for (const vertex of vertices.values()) {
+      const { links } = vertex;
+      if (links.length === 2) {
+        const [a, b] = links;
+        path.moveTo(x((vertex.x + a.x) / 2), y((vertex.y + a.y) / 2));
+        path.quadraticCurveTo(x(vertex.x), y(vertex.y), x((vertex.x + b.x) / 2), y((vertex.y + b.y) / 2));
+      } else {
+        for (const other of links) {
+          path.moveTo(x(vertex.x), y(vertex.y));
+          path.lineTo(x((vertex.x + other.x) / 2), y((vertex.y + other.y) / 2));
+        }
+      }
     }
     return path;
   }
 
+  function makeLayers(grid) {
+    const cells = document.createElement("canvas");
+    cells.width = grid.cols;
+    cells.height = grid.rows;
+    const cellsContext = cells.getContext("2d");
+    const pixels = cellsContext.createImageData(cells.width, cells.height);
+    const makeLayer = () => {
+      const layer = document.createElement("canvas");
+      layer.width = Math.ceil(grid.cols * grid.cell);
+      layer.height = Math.ceil(grid.rows * grid.cell);
+      return layer.getContext("2d");
+    };
+    return {
+      cellsContext,
+      pixels,
+      layers: [makeLayer(), makeLayer()],
+      mix: makeLayer(),
+      tick: -1,
+      canBlend: false
+    };
+  }
+
+  function colorChannels(hex) {
+    return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  }
+
+  function paintLayer(foam, view, mask, colors) {
+    const { grid, labels, area, startingAreas } = foam;
+    const { cellsContext, pixels } = view;
+    const [cyan, violet, blue, orange] = [colors.cyan, colors.violet, colors.blue, colors.orange].map(
+      colorChannels
+    );
+    const faces = area.map((current, bubble) => {
+      const proportion = current / startingAreas[bubble];
+      const warmth = 1 - smoothstep(0.18, 0.72, proportion);
+      const cool = [cyan, violet, blue][bubble % 3];
+      const tint = cool.map((channel, i) => channel + 0.84 * warmth * (orange[i] - channel));
+      return { tint, warmth, lightMin: Infinity, lightMax: -Infinity };
+    });
+    for (const [i, { row, col }] of grid.cells.entries()) {
+      const phase = faces[labels[i]],
+        light = col - row * 0.68;
+      phase.lightMin = Math.min(phase.lightMin, light);
+      phase.lightMax = Math.max(phase.lightMax, light);
+    }
+    for (const [i, { row, col }] of grid.cells.entries()) {
+      const offset = 4 * (row * grid.cols + col);
+      const { tint, warmth, lightMin, lightMax } = faces[labels[i]];
+      const light = (col - row * 0.68 - lightMin) / Math.max(1, lightMax - lightMin);
+      const sheen = Math.sin(Math.PI * (0.08 + 0.89 * light));
+      pixels.data.set(tint, offset);
+      pixels.data[offset + 3] = Math.round(23 + 89 * sheen + 64 * warmth);
+    }
+    cellsContext.putImageData(pixels, 0, 0);
+
+    const layer = view.layers[0];
+    const x = grid.left - grid.cell / 2,
+      y = grid.top - grid.cell / 2;
+    layer.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+    layer.save();
+    layer.translate(-x, -y);
+    layer.drawImage(cellsContext.canvas, x, y, grid.cols * grid.cell, grid.rows * grid.cell);
+    const path = films(foam);
+    layer.lineCap = "round";
+    layer.lineJoin = "round";
+    layer.strokeStyle = colors.paper;
+    layer.globalAlpha = 0.16;
+    layer.lineWidth = Math.max(2.6, grid.cell * 0.94);
+    layer.stroke(path);
+    layer.globalAlpha = 0.83;
+    layer.lineWidth = Math.max(1.15, grid.cell * 0.41);
+    layer.stroke(path);
+    layer.globalAlpha = 1;
+    layer.globalCompositeOperation = "destination-in";
+    layer.drawImage(mask.canvas, 0, 0);
+    layer.restore();
+  }
+
   function draw({ ctx, mask, seed, progress }, colors) {
     const geo = root.CoupledMotion.glyphGeometry(mask);
-    let foam = caches.get(mask);
-    if (!foam || foam.seed !== seed) {
-      foam = newFoam(materialGrid(mask, geo.pitch, 33), seed);
-      caches.set(mask, foam);
+    let instance = caches.get(mask);
+    if (!instance || instance.foam.seed !== seed) {
+      const grid = materialGrid(mask, geo.pitch, resolution);
+      instance = { foam: newFoam(grid, seed), view: makeLayers(grid) };
+      caches.set(mask, instance);
     }
-    const tick = Math.floor(progress * 60 * sweepsPerSecond);
-    if (tick !== foam.renderedStep) {
+    const { foam, view } = instance;
+    const sample = progress * 60 * sweepsPerSecond;
+    const tick = Math.floor(sample);
+    if (tick !== view.tick || view.palette !== colors.cyan) {
+      view.canBlend = tick === view.tick + 1 && view.palette === colors.cyan;
+      view.layers.reverse();
       advanceFoam(foam, tick);
-      foam.path = films(foam);
-      foam.renderedStep = tick;
+      paintLayer(foam, view, mask, colors);
+      view.tick = tick;
+      view.palette = colors.cyan;
+    }
+    const { grid } = foam;
+    const x = grid.left - grid.cell / 2,
+      y = grid.top - grid.cell / 2;
+    const opacity = root.CoupledMotion.apparatusOpacity(progress);
+    const blend = view.canBlend ? clamp((sample - tick) * 1.4) : 1;
+    // Blend premultiplied snapshots so unchanged films keep the same brightness.
+    let surface = view.layers[0].canvas;
+    if (blend < 1) {
+      const mix = view.mix;
+      mix.clearRect(0, 0, mix.canvas.width, mix.canvas.height);
+      mix.save();
+      mix.globalCompositeOperation = "lighter";
+      mix.globalAlpha = 1 - blend;
+      mix.drawImage(view.layers[1].canvas, 0, 0);
+      mix.globalAlpha = blend;
+      mix.drawImage(surface, 0, 0);
+      mix.restore();
+      surface = mix.canvas;
     }
     ctx.save();
-    const opacity = root.CoupledMotion.apparatusOpacity(progress);
-    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, opacity * 0.43);
     ctx.globalAlpha = opacity;
-    ctx.strokeStyle = colors.paper;
-    ctx.lineCap = "round";
-    ctx.lineWidth = Math.max(1.65, geo.pitch * 0.013);
-    ctx.stroke(foam.path);
+    ctx.drawImage(surface, x, y);
+    ctx.globalAlpha = 1;
+    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, 0);
     ctx.restore();
     const count = foam.area.filter((a) => a > 0).length;
     return {
       values: {
         bubbles: count,
         initial: foam.initial,
-        area: foam.grid.cells.length,
-        gas: foam.gas.reduce((s, n) => s + n, 0),
+        area: grid.cells.length,
+        gas: foam.gas.reduce((sum, n) => sum + n, 0),
         initialGas: foam.initialGas
       },
-      readout: `2D LATTICE FOAM · LINE TENSION AND GAS EXCHANGE\n${count} OF ${foam.initial} BUBBLES · SEALED NUMERAL CHAMBERS · ISOTHERMAL GAS`
+      readout: `2D LATTICE FOAM · LINE TENSION AND GAS EXCHANGE\n${count} OF ${foam.initial} BUBBLES · WARM TINT SHOWS LOSS OF BUBBLE AREA`
     };
   }
   root.NumeralFoam = { newFoam, advanceFoam, balanceJunction, draw };

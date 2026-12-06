@@ -485,7 +485,10 @@
       label = "DISCHARGED";
       measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
     }
-    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
+    const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
+    phaseLabel.textContent = foam
+      ? `BUBBLES ${foam.bubbles} / ${foam.initial}`
+      : `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;
