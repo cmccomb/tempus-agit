@@ -70,6 +70,8 @@ try {
     || internalFlow.portFluxBasis !== "single-state density-weighted section flux rho*u_y"
     || internalFlow.globalMassConservationVerified !== false
     || internalFlow.boundaryScheme !== "halfway-bounce-back"
+    || internalFlow.manifoldHeaderProtrusionCells?.length !== 2
+    || internalFlow.manifoldHeaderProtrusionCells.some(count => count !== 0)
     || internalFlow.manifoldCornerCount < 16
     || internalFlow.manifoldRoundedCellCount < 8
     || !resolvedNarrowerBores(internalFlow.branchInletWidthsCells, internalFlow.inletLocalStrokeWidthsCells)
