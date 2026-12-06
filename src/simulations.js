@@ -4001,14 +4001,24 @@
     fixtureCtx.save();
     fixtureCtx.strokeStyle = rgba(COLORS.orange, 0.52);
     fixtureCtx.lineWidth = 1.15;
-    for (const constraint of state.constraints) {
-      const topY = constraint.top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.top.length) - 9;
-      const bottomY = constraint.bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, constraint.bottom.length) + 9;
-      line(fixtureCtx, constraint.component.left - 3, topY, constraint.component.right + 3, topY);
-      line(fixtureCtx, constraint.component.left - 3, bottomY, constraint.component.right + 3, bottomY);
-      const extension = 23 + progress * 34;
-      arrow(fixtureCtx, constraint.component.cx, topY - 3, constraint.component.cx, topY - extension, 7);
-      arrow(fixtureCtx, constraint.component.cx, bottomY + 3, constraint.component.cx, bottomY + extension, 7);
+    const grips = state.constraints.map(({ top, bottom, component }) => ({
+      component,
+      topY: top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, top.length) - 9,
+      bottomY: bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, bottom.length) + 9
+    }));
+    const fullExtension = 23 + progress * 34;
+    // Keep the opposing load marks equally long on short displays, clear
+    // of the footer. This scales the arrows, not the applied tensile load.
+    const compact = !mask.negativeSpace && (h <= 420 || w <= 720);
+    const footer = h <= 420 ? 96 : 116;
+    const extension = compact ? Math.max(9, Math.min(fullExtension,
+      ...grips.map(({ topY, bottomY }) => Math.min(topY - 25, h - footer - bottomY)))) : fullExtension;
+    const headSize = Math.min(7, (extension - 3) * 0.45);
+    for (const { component, topY, bottomY } of grips) {
+      line(fixtureCtx, component.left - 3, topY, component.right + 3, topY);
+      line(fixtureCtx, component.left - 3, bottomY, component.right + 3, bottomY);
+      arrow(fixtureCtx, component.cx, topY - 3, component.cx, topY - extension, headSize);
+      arrow(fixtureCtx, component.cx, bottomY + 3, component.cx, bottomY + extension, headSize);
     }
     fixtureCtx.restore();
 

@@ -174,7 +174,7 @@
   }
 
   const chains = new WeakMap();
-  function drawChain({ ctx, mask, progress, geometry: sceneGeometry }, colors) {
+  function drawChain({ ctx, mask, w, progress, geometry: sceneGeometry }, colors) {
     const geometry = glyphGeometry(mask);
     const { glyphs: digits, pitch, bounds } = geometry;
     if (!chains.has(mask)) chains.set(mask, newChain(digits.map((g) => g.mass)));
@@ -184,8 +184,11 @@
     const railY = bounds.bottom + pitch * 0.38;
     const supportY = railY - pitch * 0.115;
     const scale = pitch * 0.98;
-    const mount = digits[0].cx - pitch * 1.02;
-    const stop = digits[3].cx + pitch * 0.94;
+    // Fit the fixed end hardware inside the display. The driven rod and
+    // spring endpoints still follow the solved displacements.
+    const margin = Math.max(10, pitch * 0.08);
+    const mount = Math.max(digits[0].cx - pitch * 1.02, margin + pitch * 0.27);
+    const stop = Math.min(digits[3].cx + pitch * 0.94, w - margin - pitch * 0.12);
     const positions = digits.map((g, i) => g.cx + state.x[i] * scale);
     if (sceneGeometry) {
       const offsets = state.x.map((x) => x * scale);
