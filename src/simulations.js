@@ -2025,101 +2025,29 @@
     return `D2Q9 LATTICE–BOLTZMANN · TOP → BOTTOM · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
-  function roundedManifold(active, columns, rows, cellWidth, cellHeight, headerRows) {
-    const sharp = active.slice();
+  function manifoldWalls(active, columns, rows, cellWidth, cellHeight) {
+    // The solver mask also supplies the field clip and every face we draw.
+    // The top inlet and bottom outlet remain open at the viewport edges.
     const fluidPath = new Path2D();
-    const horizontal = new Map();
-    const vertical = new Map();
-    const vertex = (x, y) => y * (columns + 1) + x;
+    const horizontal = [];
+    const vertical = [];
     for (let y = 0; y < rows; y += 1) {
       let run = -1;
       for (let x = 0; x <= columns; x += 1) {
         const cell = y * columns + x;
-        if (x === columns || !sharp[cell]) {
+        if (x === columns || !active[cell]) {
           if (run >= 0) fluidPath.rect(run * cellWidth, y * cellHeight, (x - run) * cellWidth, cellHeight);
           run = -1;
           continue;
         }
         if (run < 0) run = x;
-        if (y > 0 && !sharp[cell - columns]) horizontal.set(vertex(x, y), { start: x, end: x + 1, axis: y, cell });
-        if (y + 1 < rows && !sharp[cell + columns]) horizontal.set(vertex(x, y + 1), { start: x, end: x + 1, axis: y + 1, cell });
-        if (x > 0 && !sharp[cell - 1]) vertical.set(vertex(x, y), { start: y, end: y + 1, axis: x, cell });
-        if (x + 1 < columns && !sharp[cell + 1]) vertical.set(vertex(x + 1, y), { start: y, end: y + 1, axis: x + 1, cell });
+        if (y > 0 && !active[cell - columns]) horizontal.push({ start: x, axis: y, cell });
+        if (y + 1 < rows && !active[cell + columns]) horizontal.push({ start: x, axis: y + 1, cell });
+        if (x > 0 && !active[cell - 1]) vertical.push({ start: y, axis: x, cell });
+        if (x + 1 < columns && !active[cell + 1]) vertical.push({ start: y, axis: x + 1, cell });
       }
     }
-
-    const runToward = (edgeAt, start, direction) => {
-      let length = 0;
-      while (length < 5 && edgeAt(start + direction * length - Number(direction < 0))) length += 1;
-      return length;
-    };
-    const trim = (edgeAt, start, direction, radius) => {
-      for (let i = 0; i < Math.ceil(radius); i += 1) {
-        const edge = edgeAt(start + direction * i - Number(direction < 0));
-        if (direction > 0) edge.start = Math.max(edge.start, start + radius);
-        else edge.end = Math.min(edge.end, start - radius);
-      }
-    };
-    const arcs = [];
-    let changedCells = 0;
-    const quadrants = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
-    const tangent = 4 * (Math.sqrt(2) - 1) / 3;
-    for (const row of headerRows) {
-      for (let y = row - 2; y <= row + 3; y += 1) {
-        for (let x = 1; x < columns; x += 1) {
-          const cells = [(y - 1) * columns + x - 1, (y - 1) * columns + x,
-            y * columns + x, y * columns + x - 1];
-          const wet = cells.map(cell => sharp[cell]);
-          const count = wet.reduce((sum, value) => sum + value, 0);
-          if (count !== 1 && count !== 3) continue;
-          const convex = count === 1;
-          const odd = wet.indexOf(Number(convex));
-          const [sx, sy] = quadrants[odd];
-          const horizontalAt = i => horizontal.get(vertex(i, y));
-          const verticalAt = i => vertical.get(vertex(x, i));
-          const radius = Math.min(2.3, runToward(horizontalAt, x, sx) / 2, runToward(verticalAt, y, sy) / 2);
-          if (radius < 1) continue;
-          trim(horizontalAt, x, sx, radius);
-          trim(verticalAt, y, sy, radius);
-
-          // Rasterize this same fillet at the lattice cell centers. The
-          // unchanged halfway bounce-back scheme sees the rasterized walls.
-          for (let j = 0; j + 0.5 < radius; j += 1) {
-            for (let i = 0; i + 0.5 < radius; i += 1) {
-              if (Math.hypot(radius - i - 0.5, radius - j - 0.5) <= radius) continue;
-              const cell = (y + sy * j - Number(sy < 0)) * columns + x + sx * i - Number(sx < 0);
-              const value = Number(!convex);
-              if (active[cell] !== value) changedCells += 1;
-              active[cell] = value;
-            }
-          }
-
-          // A tangent quarter-circle in lattice coordinates, rendered at
-          // the same dimensions as the field. Opposite winding subtracts
-          // a convex corner from the row rectangles or adds a concave one.
-          const px = x * cellWidth;
-          const py = y * cellHeight;
-          const dx = sx * radius * cellWidth;
-          const dy = sy * radius * cellHeight;
-          const arcTo = path => path.bezierCurveTo(px + dx * (1 - tangent), py, px, py + dy * (1 - tangent), px, py + dy);
-          const wall = new Path2D();
-          wall.moveTo(px + dx, py);
-          arcTo(wall);
-          const tangentCell = horizontalAt(x + sx * (Math.ceil(radius) - 1) - Number(sx < 0)).cell;
-          arcs.push({ wall, cell: tangentCell });
-          fluidPath.moveTo(px, py);
-          if ((sx * sy > 0) !== convex) {
-            fluidPath.lineTo(px + dx, py);
-            arcTo(fluidPath);
-          } else {
-            fluidPath.lineTo(px, py + dy);
-            fluidPath.bezierCurveTo(px, py + dy * (1 - tangent), px + dx * (1 - tangent), py, px + dx, py);
-          }
-          fluidPath.closePath();
-        }
-      }
-    }
-    return { fluidPath, horizontal, vertical, arcs, changedCells };
+    return { fluidPath, horizontal, vertical };
   }
 
   let internalFlowCache = null;
@@ -2298,7 +2226,7 @@
         inlet[x] = 1;
         outlet[(rows - 1) * columns + x] = 1;
       }
-      const wall = roundedManifold(grid.active, columns, rows, w / columns, h / rows, [supplyRow, returnRow]);
+      const wall = manifoldWalls(grid.active, columns, rows, w / columns, h / rows);
       const headerProtrusionCells = [[supplyRow, supplyHeader], [returnRow, returnHeader]].map(([row, bounds]) => {
         let count = 0;
         for (let y = row - 2; y <= row + 2; y++) {
@@ -2457,18 +2385,14 @@
       COLORS.cyan,
       0.36 + Core.clamp(Math.hypot(state.velocityX[cell], state.velocityY[cell]) / 0.065) * 0.34
     );
-    const strokeEdge = (edge, horizontal) => {
-      if (edge.end <= edge.start) return;
-      ctx.strokeStyle = wallColor(edge.cell);
-      if (horizontal) line(ctx, edge.start * cellWidth, edge.axis * cellHeight, edge.end * cellWidth, edge.axis * cellHeight);
-      else line(ctx, edge.axis * cellWidth, edge.start * cellHeight, edge.axis * cellWidth, edge.end * cellHeight);
-    };
     ctx.lineWidth = wallLineWidth;
-    for (const edge of wall.horizontal.values()) strokeEdge(edge, true);
-    for (const edge of wall.vertical.values()) strokeEdge(edge, false);
-    for (const arc of wall.arcs) {
-      ctx.strokeStyle = wallColor(arc.cell);
-      ctx.stroke(arc.wall);
+    for (const { start, axis, cell } of wall.horizontal) {
+      ctx.strokeStyle = wallColor(cell);
+      line(ctx, start * cellWidth, axis * cellHeight, (start + 1) * cellWidth, axis * cellHeight);
+    }
+    for (const { start, axis, cell } of wall.vertical) {
+      ctx.strokeStyle = wallColor(cell);
+      line(ctx, axis * cellWidth, start * cellHeight, axis * cellWidth, (start + 1) * cellHeight);
     }
 
     ctx.fillStyle = rgba(COLORS.paper, 0.13);
@@ -2661,8 +2585,7 @@
       globalMassConservationVerified: false,
       manifoldHeaderExtents: [state.manifold.supplyHeader, state.manifold.returnHeader],
       manifoldHeaderProtrusionCells: state.manifold.headerProtrusionCells,
-      manifoldCornerCount: wall.arcs.length,
-      manifoldRoundedCellCount: wall.changedCells,
+      manifoldCornerStyle: "square-grid",
       boundaryScheme: "halfway-bounce-back",
       punctuationCellCount,
       punctuationFluidOverlap,

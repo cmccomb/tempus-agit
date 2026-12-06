@@ -72,8 +72,7 @@ try {
     || internalFlow.boundaryScheme !== "halfway-bounce-back"
     || internalFlow.manifoldHeaderProtrusionCells?.length !== 2
     || internalFlow.manifoldHeaderProtrusionCells.some(count => count !== 0)
-    || internalFlow.manifoldCornerCount < 16
-    || internalFlow.manifoldRoundedCellCount < 8
+    || internalFlow.manifoldCornerStyle !== "square-grid"
     || !resolvedNarrowerBores(internalFlow.branchInletWidthsCells, internalFlow.inletLocalStrokeWidthsCells)
     || !resolvedNarrowerBores(internalFlow.branchOutletWidthsCells, internalFlow.outletLocalStrokeWidthsCells)
     || internalFlow.punctuationCellCount !== 0
