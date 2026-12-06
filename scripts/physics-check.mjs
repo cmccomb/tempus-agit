@@ -32,6 +32,8 @@ try {
     return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
   };
 
+  const resolvedNarrowerBores = (bores, strokes) => bores.length === 4 && strokes.length === 4
+    && bores.every((bore, index) => bore >= 2 && bore <= 3 && bore < strokes[index]);
   const internalFlow = await visit("internalflow", 1);
   if (internalFlow?.pipeCount !== 4
     || internalFlow.edgeConnectedPipeCount !== 1
@@ -54,6 +56,8 @@ try {
     || internalFlow.boundaryScheme !== "halfway-bounce-back"
     || internalFlow.manifoldCornerCount < 16
     || internalFlow.manifoldRoundedCellCount < 8
+    || !resolvedNarrowerBores(internalFlow.branchInletWidthsCells, internalFlow.inletLocalStrokeWidthsCells)
+    || !resolvedNarrowerBores(internalFlow.branchOutletWidthsCells, internalFlow.outletLocalStrokeWidthsCells)
     || internalFlow.punctuationCellCount !== 0
     || internalFlow.punctuationFluidOverlap !== 0
     || internalFlow.separatorRendered !== false) {
@@ -63,6 +67,8 @@ try {
   const loopedInternalFlow = await visit("internalflow", 1, "08:08");
   if (loopedInternalFlow?.networkComponentCount !== 1
     || loopedInternalFlow.pipeCount !== 4
+    || !resolvedNarrowerBores(loopedInternalFlow.branchInletWidthsCells, loopedInternalFlow.inletLocalStrokeWidthsCells)
+    || !resolvedNarrowerBores(loopedInternalFlow.branchOutletWidthsCells, loopedInternalFlow.outletLocalStrokeWidthsCells)
     || loopedInternalFlow.geodesicConnectionDistancesCells.some((distance) => distance < 20)
     || loopedInternalFlow.branchInletMassFluxes.some((flux) => flux <= 0.005)
     || loopedInternalFlow.branchOutletMassFluxes.some((flux) => flux <= 0.005)
