@@ -145,10 +145,10 @@
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (geometry.grid) {
+    } else if (geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
-      if (!geometry.wall) cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
+      cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
         ? Float32Array.from(grid.active, (active, index) => active ? geometry.shiftX(index) : 0)
         : null };
       if (geometry.shiftX) {
@@ -184,9 +184,13 @@
     const particles = geometry.particles?.filter(p => p.active !== false).map(p => ({
       x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent
     }));
+    const continuum = geometry.continuum || (env.mode?.startsWith("soft") && Boolean(geometry.plateDisplacement));
+    // The continuum exposes the aperture skin, which bounds a void.
+    const plate = continuum && env.mode.startsWith("softvoid") && geometry.plate
+      ? { ...geometry.plate, filled: false } : geometry.plate;
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
-      wall: geometry.wall, plate: geometry.plate,
+      wall: geometry.wall, plate, continuum,
       edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
@@ -430,14 +434,23 @@
       const members = new Map();
       for (const [end, mesh] of [["from", source.lattice], ["to", target.lattice]]) {
         for (const node of mesh.nodes) {
+          const fixed = state.fixedSlots?.has(node.slot);
+          if (fixed && end === "to") continue;
           if (!nodes.has(node.key)) nodes.set(node.key, {});
-          nodes.get(node.key)[end] = node;
+          const pair = nodes.get(node.key);
+          pair[end] = node;
+          if (fixed) pair.to = { ...node, dx: 0, dy: 0 };
         }
         for (const bond of mesh.bonds) {
-          const a = mesh.nodes[bond.a].key, b = mesh.nodes[bond.b].key;
+          const left = mesh.nodes[bond.a], right = mesh.nodes[bond.b];
+          const a = left.key, b = right.key;
+          const fixed = state.fixedSlots?.has(left.slot) && state.fixedSlots.has(right.slot);
+          if (end === "to" && (fixed || !nodes.has(a) || !nodes.has(b))) continue;
           const key = a < b ? a + "/" + b : b + "/" + a;
           if (!members.has(key)) members.set(key, { a, b });
-          members.get(key)[end] = bond;
+          const pair = members.get(key);
+          pair[end] = bond;
+          if (fixed) pair.to = { ...bond, failed: false };
         }
       }
       const rows = [...nodes.values()].map(pair => (pair.from || pair.to).y);
@@ -453,6 +466,76 @@
     }
     if (source.wall && target.wall) return state.particlePairs ? "walls-and-grains" : "walls";
     return state.particlePairs ? "particles" : "contours";
+  }
+
+  function representationOf(shape) {
+    if (shape.lattice) return "lattice";
+    if (shape.cells) return "cells";
+    if (shape.continuum) return "continuum";
+    if (shape.particleKind) return shape.wall ? "grain-wall" : "particles";
+    return "smooth";
+  }
+
+  function pairContours(state) {
+    const { source, target, fixedSlots } = state;
+    const targetLoops = fixedSlots ? [
+      ...target.loops.filter(loop => !fixedSlots.has(loop.slot)),
+      ...source.loops.filter(loop => fixedSlots.has(loop.slot)).map(loop => ({
+        ...loop, points: loop.points.map(point => ({ ...point, dx: 0, dy: 0 }))
+      }))
+    ] : target.loops;
+    const pairs = correspond(source, { loops: targetLoops });
+    state.byDigit = new Map();
+    for (const slot of new Set(pairs.map(pair => pair.slot))) {
+      state.byDigit.set(slot, {
+        source: state.source.loops.filter(loop => loop.slot === slot),
+        target: targetLoops.filter(loop => loop.slot === slot),
+        pairs: pairs.filter(pair => pair.slot === slot)
+      });
+    }
+  }
+
+  function preparePair(state) {
+    state.representation = prepare(state);
+    if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") pairContours(state);
+    return state;
+  }
+
+  function plan(state, captureNewDigits) {
+    const sourceFamily = representationOf(state.source);
+    const targetFamily = representationOf(state.target);
+    if (state.digits || sourceFamily === targetFamily || state.source.text === state.target.text) {
+      return preparePair(state);
+    }
+    // The bridge is a third geometry capture, on the incoming clock with
+    // the outgoing drawer. Neither endpoint's display image defines it.
+    const bridge = captureNewDigits();
+    if (!bridge || representationOf(bridge) !== sourceFamily || bridge.text !== state.target.text) {
+      return preparePair(state);
+    }
+    const fixedSlots = new Set([0, 1, 3, 4].flatMap((index, slot) =>
+      state.source.text[index] === bridge.text[index] ? [slot] : []));
+    const numerals = preparePair({
+      source: state.source, target: bridge, sourceColors: state.sourceColors, targetColors: state.sourceColors,
+      fixedSlots
+    });
+    const conversion = {
+      source: bridge, target: state.target, sourceColors: state.sourceColors, targetColors: state.targetColors
+    };
+    pairContours(conversion);
+    const leadIn = state.boundaryMs - state.startMs;
+    const numeralEnd = leadIn || 3350;
+    const numeralStart = numeralEnd - 1700;
+    state.revealMs = leadIn ? 5700 : 5000;
+    state.representation = "cross-domain";
+    state.cross = {
+      sourceFamily, targetFamily, bridge, numerals, conversion,
+      numeralStart, numeralEnd, conversionStart: numeralEnd + 240, reveal: state.revealMs,
+      arrival: preparePair({
+        source: state.target, target: state.target, sourceColors: state.targetColors, targetColors: state.targetColors
+      })
+    };
+    return state;
   }
 
   function paintMesh(ctx, state, morph, recover, erosion, build, colors) {
@@ -575,19 +658,61 @@
     ctx.stroke();
   }
 
+  function paintNative(ctx, state, elapsed, colors, morph, recover, front) {
+    // Leave the intersection visible on its own before assembly begins.
+    const erosion = Core.clamp(front / 0.45);
+    const build = Core.clamp((front - 0.55) / 0.45);
+    if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
+    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, erosion, build, colors);
+    else {
+      if (state.representation !== "particles") paintContours(ctx, state, elapsed, colors, morph, recover);
+      if (state.particlePairs) paintParticles(ctx, state, morph, colors);
+    }
+  }
+
+  function quietEndpoint(ctx, pair, w, h, colors) {
+    const layer = document.createElement("canvas");
+    layer.width = ctx.canvas.width;
+    layer.height = ctx.canvas.height;
+    const paint = layer.getContext("2d", { alpha: false });
+    paint.setTransform(ctx.getTransform());
+    paint.fillStyle = colors.ink;
+    paint.fillRect(0, 0, w, h);
+    paintNative(paint, pair, revealMs, colors, 1, 1, 1);
+    return layer;
+  }
+
+  function paintCross(ctx, cross, elapsed, w, h, colors) {
+    const { numeralStart, numeralEnd, conversionStart, reveal } = cross;
+    if (elapsed < conversionStart) {
+      const progress = Core.clamp((elapsed - numeralStart) / (numeralEnd - numeralStart));
+      const recover = Core.smoothstep(900, Math.min(2750, numeralStart - 40), elapsed);
+      paintNative(ctx, cross.numerals, elapsed, colors, Core.smoothstep(0, 1, progress), recover, progress);
+      return elapsed >= numeralEnd ? "registered" : elapsed >= numeralStart ? "numerals" : "";
+    }
+    const progress = Core.smoothstep(conversionStart, reveal, elapsed);
+    cross.bridgeLayer ??= quietEndpoint(ctx, cross.numerals, w, h, colors);
+    cross.arrivalLayer ??= quietEndpoint(ctx, cross.arrival, w, h, colors);
+    // The contours here already refer to the same four digits. Opaque ink
+    // behind each quiet layer keeps overlap from adding light at the edges.
+    paintContours(ctx, cross.conversion, revealMs, colors, progress, 1);
+    ctx.globalAlpha = Core.smoothstep(0.45, 1, progress);
+    ctx.drawImage(cross.arrivalLayer, 0, 0, w, h);
+    ctx.globalAlpha = 1 - Core.smoothstep(0, 0.55, progress);
+    ctx.drawImage(cross.bridgeLayer, 0, 0, w, h);
+    return "representation";
+  }
+
   function paint(ctx, state, elapsed, w, h, colors) {
     const local = state.digits;
     const depart = local ? 1 : Core.smoothstep(0, 1150, elapsed);
     const progressive = state.cellMorph || state.meshMorph;
-    const morphStart = local ? 120 : progressive ? 2350 : 2800;
-    const morphEnd = local ? digitMorphMs : revealMs;
+    const morphStart = local ? 120 : state.cross ? state.cross.numeralStart : progressive ? 2350 : 2800;
+    const morphEnd = local ? digitMorphMs : state.revealMs ?? revealMs;
     const recover = local ? Core.smoothstep(0, progressive ? morphStart : 360, elapsed)
       : Core.smoothstep(900, morphStart - 50, elapsed);
     const morph = Core.smoothstep(morphStart, morphEnd, elapsed);
     const front = Core.clamp((elapsed - morphStart) / (morphEnd - morphStart));
-    // Leave the intersection visible on its own before assembly begins.
-    const erosion = Core.clamp(front / 0.45);
-    const build = Core.clamp((front - 0.55) / 0.45);
     ctx.save();
     if (local) {
       ctx.beginPath();
@@ -599,19 +724,15 @@
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
-    if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
-    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, erosion, build, colors);
-    else {
-      if (state.representation !== "particles") paintContours(ctx, state, elapsed, colors, morph, recover);
-      if (state.particlePairs) paintParticles(ctx, state, morph, colors);
-    }
+    if (state.cross) state.stage = paintCross(ctx, state.cross, elapsed, w, h, colors);
+    else paintNative(ctx, state, elapsed, colors, morph, recover, front);
     if (depart < 1) {
       ctx.globalAlpha = 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
     ctx.restore();
     return local ? (elapsed < digitMorphMs ? "morph" : "reveal")
-      : elapsed < 1150 ? "withdraw" : elapsed < morphStart ? "recover" : elapsed < revealMs ? "morph" : "reveal";
+      : elapsed < 1150 ? "withdraw" : elapsed < morphStart ? "recover" : elapsed < morphEnd ? "morph" : "reveal";
   }
 
   function paintContours(ctx, state, elapsed, colors, morph, recover) {
@@ -654,6 +775,6 @@
     }
   }
 
-  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, paint,
+  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
     revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

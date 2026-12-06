@@ -210,7 +210,7 @@ try {
   const fracture = /FRACTURE/.test(outgoing);
   const sequenceStart = fracture ? boundary : boundary - 4700;
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
-  for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
+  for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({ ...document.body.dataset }));
     if (expected === "morph") {
