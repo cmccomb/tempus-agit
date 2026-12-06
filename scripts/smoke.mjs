@@ -33,7 +33,7 @@ const solverSignatures = {
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
   granular: "2D HARD-DISK DEM",
   granularflow: "EXTERNAL 2D HARD-DISK DEM",
-  electrostatics: "DISTRIBUTED NUMERAL ELECTRODES"
+  electrostatics: "DIRICHLET LAPLACE FIELD"
 };
 const errors = [];
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });

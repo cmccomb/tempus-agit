@@ -625,7 +625,31 @@
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
       }
     }
+    let boundaryEdgeCount = 0;
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      for (let x = 1; x < state.columns - 1; x += 1) {
+        const cell = y * state.columns + x;
+        if (!state.solid[cell]) continue;
+        for (const neighbor of [cell - 1, cell + 1, cell - state.columns, cell + state.columns]) {
+          if (!state.solid[neighbor]) boundaryEdgeCount += 1;
+        }
+      }
+    }
+    drawGridBoundary(
+      ctx,
+      state.solid,
+      state.columns,
+      state.rows,
+      cellWidth,
+      cellHeight,
+      () => rgba(COLORS.paper, 0.34)
+    );
     ctx.restore();
+    simulationTelemetry.wavescattering = {
+      solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
+      boundaryEdgeCount,
+      filledFontOverlay: false
+    };
     return `FDTD ACOUSTIC WAVE SCATTERING · RIGID NUMERAL OBSTACLES\nGRID ${state.columns}×${state.rows} · TWO RICKER PULSES · t ${(progress * 60).toFixed(1)} s · |p|max ${maximum.toExponential(2)}`;
   }
 
@@ -2153,28 +2177,48 @@
     return state;
   }
 
-  function drawSupports(ctx, components, globalBounds, load) {
+  function drawStructuralFixtures(ctx, state, renderX, renderY, load) {
     ctx.save();
-    ctx.strokeStyle = rgba(COLORS.paper, 0.34);
-    ctx.fillStyle = rgba(COLORS.paper, 0.1);
-    ctx.lineWidth = 1;
-    for (const component of components) {
-      if (component.height < globalBounds.height * 0.34) continue;
-      const y = component.bottom + 22;
-      const supportWidth = Core.clamp(component.width * 0.32, 13, 26);
-      ctx.beginPath();
-      ctx.moveTo(component.cx, y - 12);
-      ctx.lineTo(component.cx - supportWidth, y + 6);
-      ctx.lineTo(component.cx + supportWidth, y + 6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      line(ctx, component.cx - supportWidth - 6, y + 8, component.cx + supportWidth + 6, y + 8);
-      line(ctx, component.left - 4, component.top - 8, component.right + 4, component.top - 8);
-      ctx.strokeStyle = rgba(COLORS.orange, 0.52);
-      const arrowLength = 30 + load * 34;
-      arrow(ctx, component.cx, component.top - arrowLength, component.cx, component.top - 10, 7);
-      ctx.strokeStyle = rgba(COLORS.paper, 0.34);
+    ctx.lineWidth = 0.9;
+    for (const constraint of state.constraints) {
+      if (!constraint.top.length || !constraint.bottom.length) continue;
+      const topStride = Math.max(1, Math.ceil(constraint.top.length / 16));
+      const bottomStride = Math.max(1, Math.ceil(constraint.bottom.length / 18));
+      const topXs = constraint.top.map(renderX);
+      const topY = Math.min(...constraint.top.map(renderY));
+      ctx.strokeStyle = rgba(COLORS.paper, 0.28);
+      line(ctx, Math.min(...topXs) - 4, topY - 4, Math.max(...topXs) + 4, topY - 4);
+      ctx.strokeStyle = rgba(COLORS.orange, 0.5 + load * 0.28);
+      const arrowLength = 18 + load * 22;
+      for (let cursor = 0; cursor < constraint.top.length; cursor += topStride) {
+        const index = constraint.top[cursor];
+        const x = renderX(index);
+        const y = renderY(index);
+        arrow(ctx, x, y - arrowLength, x, y - 1.5, 5.2);
+      }
+
+      const bottomXs = constraint.bottom.map(renderX);
+      const bottomYs = constraint.bottom.map(renderY);
+      const bearingY = Math.max(...bottomYs) + 6;
+      const bearingLeft = Math.min(...bottomXs) - 5;
+      const bearingRight = Math.max(...bottomXs) + 5;
+      ctx.strokeStyle = rgba(COLORS.cyan, 0.56);
+      for (let cursor = 0; cursor < constraint.bottom.length; cursor += bottomStride) {
+        const index = constraint.bottom[cursor];
+        const x = renderX(index);
+        const y = renderY(index);
+        line(ctx, x, y + 1.5, x, bearingY);
+        ctx.beginPath();
+        ctx.moveTo(x, bearingY);
+        ctx.lineTo(x - 4.5, bearingY + 6);
+        ctx.lineTo(x + 4.5, bearingY + 6);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      line(ctx, bearingLeft, bearingY + 7.5, bearingRight, bearingY + 7.5);
+      for (let x = bearingLeft + 2; x < bearingRight; x += 8) {
+        line(ctx, x, bearingY + 8, x - 5, bearingY + 13);
+      }
     }
     ctx.restore();
   }
@@ -2222,17 +2266,17 @@
     prepareScene(env, "structural");
 
     ctx.save();
-    ctx.lineWidth = Math.max(0.7, Math.min(w, h) / 1050);
+    ctx.lineWidth = Math.max(0.82, Math.min(w, h) / 980);
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       const normalized = Core.clamp(Math.abs(bond.strain) / Math.max(0.006, state.maximumStrain * 0.72));
       const color = bond.strain < 0 ? COLORS.cyan : COLORS.orange;
-      const baseAlpha = mask.negativeSpace ? 0.18 : 0.13;
-      const stressAlpha = mask.negativeSpace ? 0.58 : 0.42;
+      const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
+      const stressAlpha = mask.negativeSpace ? 0.54 : 0.46;
       ctx.strokeStyle = bond.strut
-        ? mixColor(COLORS.paper, color, normalized, 0.28 + normalized * 0.42)
+        ? mixColor(COLORS.paper, color, normalized, 0.38 + normalized * 0.38)
         : mixColor(COLORS.cyanDim, color, normalized, baseAlpha + normalized * stressAlpha);
-      ctx.lineWidth = bond.strut ? 0.68 : Math.max(0.7, Math.min(w, h) / 1050);
+      ctx.lineWidth = bond.strut ? 0.78 : Math.max(0.82, Math.min(w, h) / 980);
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
       if (index % 17 === 0) {
         ctx.strokeStyle = rgba(COLORS.paper, 0.045);
@@ -2252,13 +2296,7 @@
     }
     ctx.restore();
     if (mask.negativeSpace) drawDistributedCompressionLoads(highlightCtx, state, renderX, renderY, progress);
-    else drawSupports(highlightCtx, state.loadedComponents, bounds, progress);
-
-    ctx.save();
-    ctx.strokeStyle = rgba(COLORS.paper, 0.16);
-    ctx.setLineDash([5, 8]);
-    ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
-    ctx.restore();
+    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, progress);
     if (mask.negativeSpace) {
       let islandMovement = 0;
       for (let index = 0; index < state.mesh.points.length; index += 1) {
@@ -2279,7 +2317,18 @@
         reactionPerTopJointN: state.reactionN / Math.max(
           1,
           state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0)
-        )
+        ),
+        decorativeBoundingBox: false
+      };
+    } else {
+      const loadJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0);
+      const supportJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.bottom.length, 0);
+      simulationTelemetry.structural = {
+        loadedSpanCount: state.constraints.length,
+        loadJointCount,
+        supportJointCount,
+        reactionPerLoadJointN: state.reactionN / Math.max(1, loadJointCount),
+        decorativeBoundingBox: false
       };
     }
     return `GEOMETRICALLY NONLINEAR NUMERAL TRUSS · DEFORMATION ×${deformationScale.toFixed(1)} · Δ/H ${(state.endStrain * 100).toFixed(2)} %\nREACTION ${(state.reactionN / 1000).toFixed(1)} kN · |ε|max ${(state.maximumStrain * 100).toFixed(2)} %`;
@@ -3288,129 +3337,147 @@
     return `EXTERNAL 2D HARD-DISK DEM · NUMERAL COLLISION OBSTACLES\n${state.activeCount}/${state.particles.length} RELEASED · e 0.18 · μ 0.44 · DEPOSITED ${state.depositedCount}`;
   }
 
+  let electrostaticCache = null;
+
+  function electrostaticState(mask, seed, w, h) {
+    const columns = 160;
+    const rows = Math.max(72, Math.round(columns * h / w));
+    const key = `${seed}:${w}:${h}:${columns}:${rows}`;
+    if (electrostaticCache?.key === key) return electrostaticCache;
+    const grid = buildMaskGrid(mask, w, h, columns, rows);
+    const solid = grid.active;
+    const potential = new Float32Array(solid.length);
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        const cell = y * columns + x;
+        potential[cell] = solid[cell] ? 0 : 1;
+      }
+    }
+    const relaxation = 1.72;
+    let solverIterations = 0;
+    for (let iteration = 0; iteration < 900; iteration += 1) {
+      let maximumDelta = 0;
+      for (let y = 1; y < rows - 1; y += 1) {
+        for (let x = 1; x < columns - 1; x += 1) {
+          const cell = y * columns + x;
+          if (solid[cell]) continue;
+          const target = 0.25 * (
+            potential[cell - 1] + potential[cell + 1]
+            + potential[cell - columns] + potential[cell + columns]
+          );
+          const updated = potential[cell] + relaxation * (target - potential[cell]);
+          maximumDelta = Math.max(maximumDelta, Math.abs(updated - potential[cell]));
+          potential[cell] = updated;
+        }
+      }
+      solverIterations = iteration + 1;
+      if (iteration > 180 && maximumDelta < 1e-6) break;
+    }
+    const fieldX = new Float32Array(solid.length);
+    const fieldY = new Float32Array(solid.length);
+    let maximumFieldGradient = 0;
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        const cell = y * columns + x;
+        if (solid[cell]) continue;
+        const left = x > 0 ? potential[cell - 1] : 1;
+        const right = x < columns - 1 ? potential[cell + 1] : 1;
+        const above = y > 0 ? potential[cell - columns] : 1;
+        const below = y < rows - 1 ? potential[cell + columns] : 1;
+        fieldX[cell] = -(right - left) * 0.5;
+        fieldY[cell] = -(below - above) * 0.5;
+        maximumFieldGradient = Math.max(maximumFieldGradient, Math.hypot(fieldX[cell], fieldY[cell]));
+      }
+    }
+    electrostaticCache = {
+      key,
+      columns,
+      rows,
+      solid,
+      potential,
+      fieldX,
+      fieldY,
+      maximumFieldGradient,
+      solverIterations
+    };
+    return electrostaticCache;
+  }
+
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
-    const bounds = mask.bounds;
-    const elapsedSeconds = progress * 60;
-    const chargingTimeConstantSeconds = 0.18;
-    const charge = Core.rcStepResponse(elapsedSeconds, chargingTimeConstantSeconds);
+    const state = electrostaticState(mask, seed, w, h);
+    const drive = Core.smoothstep(0.02, 0.72, progress);
+    const appliedVoltage = 120 * drive;
+    const cellWidth = w / state.columns;
+    const cellHeight = h / state.rows;
     prepareScene(env, "electrostatics");
-    const sampled = mask.points(Math.max(15, Math.round(Math.min(w, h) / 52)));
-    const stride = Math.max(1, Math.ceil(sampled.length / 96));
-    const electrodes = sampled.filter((_, index) => index % stride === 0).slice(0, 96);
-    const positiveCount = Math.max(1, electrodes.filter((point) => point.x < bounds.cx).length);
-    const negativeCount = Math.max(1, electrodes.length - positiveCount);
-    const fieldCharges = electrodes.map((point) => ({
-      x: point.x,
-      y: point.y,
-      q: point.x < bounds.cx ? 1 / positiveCount : -1 / negativeCount
-    }));
-    // A scalar potential keeps the ambient perturbation curl-free. Its stable
-    // mean direction carries a small traveling transverse ripple, avoiding the
-    // unphysical rotating-vector appearance of independent x/y oscillators.
-    const ambientPhase = seeded(seed, 0, "ambient-field-phase") * TAU;
-    const meanAngle = Math.PI / 2 + (seeded(seed, 1, "ambient-field-angle") - 0.5) * 0.22;
-    const meanDirection = { x: Math.cos(meanAngle), y: Math.sin(meanAngle) };
-    const transverseDirection = { x: -meanDirection.y, y: meanDirection.x };
-    const ambientStrength = 1.55e-5;
-    const rippleRatio = 0.035;
-    const waveNumber = TAU / (Math.max(w, h) * 1.35);
-    const wavePhase = ambientPhase - TAU * 0.025 * elapsedSeconds;
-    const ambientCoordinates = (x, y) => {
-      const dx = x - bounds.cx;
-      const dy = y - bounds.cy;
-      return {
-        along: dx * meanDirection.x + dy * meanDirection.y,
-        transverse: dx * transverseDirection.x + dy * transverseDirection.y
-      };
-    };
-    const ambientPotential = (x, y) => {
-      const coordinates = ambientCoordinates(x, y);
-      return -ambientStrength * coordinates.along
-        + rippleRatio * ambientStrength * coordinates.transverse
-          * Math.sin(waveNumber * coordinates.along + wavePhase);
-    };
-    const ambientFieldAt = (x, y) => {
-      const coordinates = ambientCoordinates(x, y);
-      const localPhase = waveNumber * coordinates.along + wavePhase;
-      const along = ambientStrength * (
-        1 - rippleRatio * coordinates.transverse * waveNumber * Math.cos(localPhase)
-      );
-      const transverse = -rippleRatio * ambientStrength * Math.sin(localPhase);
-      return {
-        x: meanDirection.x * along + transverseDirection.x * transverse,
-        y: meanDirection.y * along + transverseDirection.y * transverse
-      };
-    };
-    const positiveSources = fieldCharges.filter((point) => point.q > 0);
+
+    const seeds = [];
+    for (let index = 0; index < 14; index += 1) {
+      const x = (index + 0.5) / 14 * w;
+      seeds.push({ x, y: cellHeight * 1.5 });
+      seeds.push({ x, y: h - cellHeight * 1.5 });
+    }
+    for (let index = 0; index < 8; index += 1) {
+      const y = (index + 0.5) / 8 * h;
+      seeds.push({ x: cellWidth * 1.5, y });
+      seeds.push({ x: w - cellWidth * 1.5, y });
+    }
+
     ctx.save();
-    const lineCount = Math.min(28, positiveSources.length);
-    for (let index = 0; index < lineCount; index += 1) {
-      const source = positiveSources[Math.floor(index / lineCount * positiveSources.length)];
-      const angle = seeded(seed, index, "field-angle") * TAU;
-      let x = source.x + Math.cos(angle) * 7;
-      let y = source.y + Math.sin(angle) * 7;
-      ctx.strokeStyle = index % 4 === 0
-        ? rgba(COLORS.orange, charge * 0.38)
-        : rgba(COLORS.cyan, charge * 0.27);
-      ctx.lineWidth = 0.95;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      for (let step = 0; step < 230; step += 1) {
-        const electrodeField = Core.electricField(x, y, fieldCharges);
-        const ambientField = ambientFieldAt(x, y);
-        const field = {
-          x: electrodeField.x + ambientField.x,
-          y: electrodeField.y + ambientField.y
-        };
-        field.magnitude = Math.hypot(field.x, field.y);
-        if (field.magnitude < 1e-12) break;
-        x += field.x / field.magnitude * 6;
-        y += field.y / field.magnitude * 6;
-        ctx.lineTo(x, y);
-        if (fieldCharges.some((point) => point.q < 0 && Math.hypot(x - point.x, y - point.y) < 7)) break;
-        if (x < -20 || x > w + 20 || y < -20 || y > h + 20) break;
-      }
-      ctx.stroke();
+    if (drive > 0) {
+      drawIntegralCurves(
+        ctx,
+        seeds,
+        (x, y) => sampleScalarFlux(
+          state,
+          state.potential,
+          x,
+          y,
+          w,
+          h,
+          (cell) => !state.solid[cell],
+          () => true
+        ),
+        {
+          width: w,
+          height: h,
+          stepSize: 3.8,
+          maximumSteps: 420,
+          minimumMagnitude: 1e-5,
+          minimumPoints: 5,
+          lineWidth: 0.9,
+          strokeStyle: (index) => index % 5 === 0
+            ? rgba(COLORS.paper, drive * 0.36)
+            : rgba(COLORS.cyan, drive * 0.29)
+        }
+      );
     }
-
-    const metersPerPixel = 0.24 / w;
-    const coulombConstant = 8.9875517923e9;
-    const totalPhysicalChargeC = 1e-9 * charge;
-    const ambientFieldScale = coulombConstant * 1e-9 / (metersPerPixel * metersPerPixel);
-    const ambientField = ambientFieldAt(bounds.cx, bounds.cy);
-    const ambientFieldPhysical = {
-      x: ambientField.x * ambientFieldScale,
-      y: ambientField.y * ambientFieldScale
-    };
-    const ambientMagnitude = Math.hypot(ambientFieldPhysical.x, ambientFieldPhysical.y);
-    let maximumPotential = 0;
-    const displayPoints = mask.points(Math.max(8, Math.round(Math.min(w, h) / 105)));
-    for (const point of displayPoints) {
-      let potential = 0;
-      for (const electrode of fieldCharges) {
-        const radiusM = Math.max(0.0025, Math.hypot(point.x - electrode.x, point.y - electrode.y) * metersPerPixel);
-        potential += coulombConstant * totalPhysicalChargeC * electrode.q / radiusM;
-      }
-      potential += ambientPotential(point.x, point.y) * ambientFieldScale * metersPerPixel;
-      maximumPotential = Math.max(maximumPotential, Math.abs(potential));
-      const normalized = Core.clamp(Math.abs(potential) / 90);
-      ctx.fillStyle = potential >= 0
-        ? rgba(COLORS.orange, charge * 0.16 + normalized * 0.72)
-        : rgba(COLORS.cyan, charge * 0.16 + normalized * 0.72);
-      ctx.beginPath();
-      ctx.arc(point.x, point.y, 1.1 + normalized * 1.8, 0, TAU);
-      ctx.fill();
-    }
-
-    for (const electrode of fieldCharges) {
-      ctx.fillStyle = rgba(electrode.q > 0 ? COLORS.orange : COLORS.cyan, charge * 0.52);
-      ctx.beginPath();
-      ctx.arc(electrode.x, electrode.y, 1.8, 0, TAU);
-      ctx.fill();
-    }
+    drawGridBoundary(
+      ctx,
+      state.solid,
+      state.columns,
+      state.rows,
+      cellWidth,
+      cellHeight,
+      () => rgba(COLORS.paper, 0.06 + drive * 0.34)
+    );
     ctx.restore();
-    return `DISTRIBUTED NUMERAL ELECTRODES · RC STEP τ ${chargingTimeConstantSeconds.toFixed(2)} s\nq ±${(totalPhysicalChargeC * 1e9).toFixed(2)} nC · |max V| ${maximumPotential.toFixed(1)} V · CURL-FREE RIPPLE |Eext| ${(ambientMagnitude / 1000).toFixed(1)} kV/m`;
+
+    const metersPerCell = 0.24 / state.columns;
+    const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage / metersPerCell;
+    simulationTelemetry.electrostatics = {
+      driveScale: drive,
+      appliedVoltage,
+      conductorPotentialV: 0,
+      boundaryPotentialV: appliedVoltage,
+      maximumFieldVPerM,
+      visibleFieldLineCount: drive > 0 ? seeds.length : 0,
+      rippleAmplitude: 0,
+      fixedSpatialNormalization: true,
+      solverIterations: state.solverIterations
+    };
+    return `DIRICHLET LAPLACE FIELD · GROUNDED NUMERAL CONDUCTORS · SURROUNDING BOUNDARY ${appliedVoltage.toFixed(1)} V\n|E|max ${(maximumFieldVPerM / 1000).toFixed(1)} kV/m · ${drive > 0 ? seeds.length : 0} INWARD FIELD LINES · SOR ${state.solverIterations} ITERATIONS`;
   }
 
   const DRAWERS = Object.freeze({
