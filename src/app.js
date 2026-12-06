@@ -27,6 +27,7 @@
   const viewSelect = document.getElementById("view-mode");
 
   const params = new URLSearchParams(window.location.search);
+  const interpolate = params.get("interpolate") !== "0";
   const STORAGE_KEY = "tempus-agit:v0.7:settings";
   const LEGACY_STORAGE_KEY = "chronophysics:v0.6:settings";
   const modeLabels = Object.fromEntries(Object.entries(Simulations.META).map(([key, value]) => [key, value.name]));
@@ -297,6 +298,7 @@
       seed,
       mode,
       cadence: settings.selectionCadence,
+      interpolate,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);

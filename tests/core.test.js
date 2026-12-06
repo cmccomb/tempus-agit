@@ -130,3 +130,10 @@ test("settings validation safely repairs unknown values", () => {
     view: "noisy"
   }), Core.DEFAULTS);
 });
+
+test("presentation time brackets continuous solver samples without moving either endpoint", () => {
+  assert.deepEqual(Core.presentationSample(0, 600), { lower: 0, upper: 0, fraction: 0 });
+  assert.deepEqual(Core.presentationSample(1, 600), { lower: 600, upper: 600, fraction: 0 });
+  assert.deepEqual(Core.presentationSample(0.125, 10), { lower: 1, upper: 2, fraction: 0.25 });
+  assert.deepEqual(Core.presentationSample(0.125, 10, false), { lower: 1, upper: 1, fraction: 0 });
+});

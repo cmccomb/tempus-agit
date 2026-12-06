@@ -38,6 +38,15 @@
     return Math.max(low, Math.min(high, value));
   }
 
+  // Adjacent samples bracketing this presentation time. The stepped view
+  // uses the same source time for direct motion comparisons.
+  function presentationSample(progress, steps, interpolate = true) {
+    const position = clamp(progress) * steps;
+    const lower = Math.floor(position);
+    const fraction = interpolate ? position - lower : 0;
+    return { lower, upper: fraction > 0 ? lower + 1 : lower, fraction };
+  }
+
   function smoothstep(edge0, edge1, value) {
     const t = clamp((value - edge0) / (edge1 - edge0));
     return t * t * (3 - 2 * t);
@@ -187,6 +196,7 @@
     DEFAULTS,
     CADENCES,
     clamp,
+    presentationSample,
     smoothstep,
     hashString,
     random01,

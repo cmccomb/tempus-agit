@@ -454,7 +454,7 @@
 
   let waveCache = null;
 
-  function waveState(mask, w, h, seed, progress) {
+  function waveState(mask, w, h, seed, progress, interpolate) {
     const key = `${seed}:${w}:${h}`;
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
       const columns = 320;
@@ -478,11 +478,14 @@
           source[index] = 0.82 + 0.18 * Math.sin(x / grid.columns * TAU * 5);
         }
       }
-      waveCache = { key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0 };
+      waveCache = {
+        key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0,
+        interpolated: new Float32Array(current.length)
+      };
     }
 
-    const targetStep = Math.floor(Core.clamp(progress) * waveCache.totalSteps);
-    while (waveCache.step < targetStep) {
+    const sample = Core.presentationSample(progress, waveCache.totalSteps, interpolate);
+    while (waveCache.step < sample.upper) {
       const next = new Float32Array(waveCache.current.length);
       const nextStep = waveCache.step + 1;
       const firstTime = (nextStep - 55) / 13;
@@ -510,6 +513,14 @@
       waveCache.current = next;
       waveCache.step += 1;
     }
+    waveCache.display = waveCache.current;
+    if (sample.fraction > 0) {
+      const { previous, current, interpolated } = waveCache;
+      for (let cell = 0; cell < current.length; cell++) {
+        interpolated[cell] = lerp(previous[cell], current[cell], sample.fraction);
+      }
+      waveCache.display = interpolated;
+    }
     waveCache.progress = progress;
     return waveCache;
   }
@@ -517,25 +528,25 @@
   function drawWave(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wave");
-    const state = waveState(mask, w, h, seed, progress);
+    const state = waveState(mask, w, h, seed, progress, env.interpolate);
     if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let energy = 0;
     let maximumDisplacement = 0;
-    for (let index = 0; index < state.current.length; index += 1) {
+    for (let index = 0; index < state.display.length; index += 1) {
       if (!state.active[index]) continue;
-      energy += state.current[index] * state.current[index];
-      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[index]));
+      energy += state.display[index] * state.display[index];
+      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.display[index]));
     }
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.active[index]) continue;
-        const displacement = state.current[index];
-        const east = domainNeighbor(state.current, state.active, state.columns, state.rows, x + 1, y, displacement, true);
-        const south = domainNeighbor(state.current, state.active, state.columns, state.rows, x, y + 1, displacement, true);
+        const displacement = state.display[index];
+        const east = domainNeighbor(state.display, state.active, state.columns, state.rows, x + 1, y, displacement, true);
+        const south = domainNeighbor(state.display, state.active, state.columns, state.rows, x, y + 1, displacement, true);
         const gradient = Math.hypot(east - displacement, south - displacement);
         const scale = Math.max(0.018, maximumDisplacement * 0.72);
         const normalized = Core.clamp(Math.abs(displacement) / scale);
@@ -1119,7 +1130,7 @@
     prepareScene(env, "orbital");
     const state = numeralGravityState(mask, w, h, seed);
     if (env.geometry) env.geometry.pitch = state.sourcePitch;
-    const targetStep = Math.min(state.steps, Math.floor(progress * state.steps));
+    const sample = Core.presentationSample(progress, state.steps, env.interpolate);
     let energySum = 0;
     ctx.save();
     const fieldCellWidth = w / state.fieldColumns;
@@ -1151,25 +1162,27 @@
     for (const mass of state.masses) ctx.fillRect(mass.x - 1.25, mass.y - 1.25, 2.5, 2.5);
     for (let index = 0; index < state.bodies.length; index += 1) {
       const trajectory = state.bodies[index];
-      const body = trajectory[targetStep];
-      energySum += body.energy;
+      const a = trajectory[sample.lower], b = trajectory[sample.upper];
+      const x = lerp(a.x, b.x, sample.fraction), y = lerp(a.y, b.y, sample.fraction);
+      energySum += lerp(a.energy, b.energy, sample.fraction);
       ctx.strokeStyle = index % 4 === 0 ? rgba(COLORS.orange, 0.32) : rgba(COLORS.cyan, 0.25);
       ctx.lineWidth = 0.95;
       ctx.beginPath();
-      const start = Math.max(0, targetStep - 145);
-      for (let step = start; step <= targetStep; step += 1) {
+      const start = Math.max(0, sample.lower - 145);
+      for (let step = start; step <= sample.lower; step += 1) {
         const point = trajectory[step];
         if (step === start) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
       }
+      ctx.lineTo(x, y);
       ctx.stroke();
       ctx.fillStyle = index % 4 === 0 ? COLORS.orange : COLORS.cyan;
       ctx.globalAlpha = 0.9;
       ctx.beginPath();
-      ctx.arc(body.x, body.y, 2.2 + (index % 4) * 0.65, 0, TAU);
+      ctx.arc(x, y, 2.2 + (index % 4) * 0.65, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
-    return `COLLISIONLESS VELOCITY–VERLET IN FIXED NUMERAL GRAVITY\n${state.bodies.length} TEST PARTICLES · t ${(targetStep * state.dt).toFixed(1)} s · ⟨SPECIFIC ENERGY⟩ ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
+    return `COLLISIONLESS VELOCITY–VERLET IN FIXED NUMERAL GRAVITY\n${state.bodies.length} TEST PARTICLES · t ${((sample.lower + sample.fraction) * state.dt).toFixed(1)} s · ⟨SPECIFIC ENERGY⟩ ${(energySum / state.bodies.length).toExponential(2)} px²/s²`;
   }
 
   const LBM_EX = [0, 1, 0, -1, 0, 1, -1, -1, 1];
