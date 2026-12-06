@@ -28,7 +28,7 @@ A physical clock in which numerals become solved fields, domains, vessels, obsta
 
 [Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.9.0/Tempus-Agit-0.9.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
 
-Tempus Agit starts full screen. Press Escape to close Settings or leave full screen. Open Settings with Command-, and quit with Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
+Tempus Agit starts full screen. Press Escape to close Settings or leave full screen. Open Settings with Command-, and quit with Command-Q. Each launch enables the full simulation catalog. Checkbox changes apply for that session, and the app remembers the color scheme and rotation interval. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
 ## The premise
 

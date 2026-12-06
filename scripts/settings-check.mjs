@@ -32,8 +32,11 @@ try {
   }
 
   const options = await page.locator('input[name="enabled-mode"]').evaluateAll(inputs => inputs.map(input => input.value));
-  if (options.length !== Catalog.MODES.length || options.join(",") !== Catalog.MODES.join(",")) {
-    throw new Error(`Expected ${Catalog.MODES.length} selectable modes in catalog order: ${options.join(",")}`);
+  const enabledChoices = () => page.locator('input[name="enabled-mode"]:checked')
+    .evaluateAll(inputs => inputs.map(input => input.value).join(","));
+  const fullCatalog = Catalog.MODES.join(",");
+  if (options.join(",") !== fullCatalog || await enabledChoices() !== fullCatalog) {
+    throw new Error(`Expected all ${Catalog.MODES.length} selectable modes to be checked on a clean launch`);
   }
   await page.selectOption("#color-scheme", "oxide");
   await page.locator("#rotation-minutes").fill("2");
@@ -55,20 +58,6 @@ try {
   if (applied.scheme !== "oxide" || applied.bodyScheme !== "oxide"
       || applied.ink !== "#0c0908" || applied.paper !== "#eee7de" || applied.rotation !== "2") {
     throw new Error(`Scheme or dwell did not reach the renderer: ${JSON.stringify(applied)}`);
-  }
-
-  await page.reload({ waitUntil: "networkidle" });
-  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
-  const persisted = await page.evaluate(() => ({
-    scheme: document.documentElement.dataset.colorScheme,
-    rotation: document.body.dataset.rotationMinutes,
-    enabled: document.body.dataset.enabledModes,
-    stored: JSON.parse(localStorage.getItem("tempus-agit:v0.8:settings") || "null")
-  }));
-  if (persisted.scheme !== "oxide" || persisted.rotation !== "2"
-      || persisted.enabled !== "thermal,electrostatics"
-      || persisted.stored?.rotationMinutes !== 2) {
-    throw new Error(`Settings did not persist across launch: ${JSON.stringify(persisted)}`);
   }
 
   const times = [
@@ -119,38 +108,30 @@ try {
     throw new Error("Settings cannot be reached in the compact landscape viewport");
   }
 
-  const removedModes = ["orbital", "magnetism", "waveguide"];
-  const removedModeSettings = [
-    ...removedModes.map(mode => ({
-      key: "chronophysics:v0.6:settings",
-      urlMode: mode,
-      saved: { selectionCadence: "fixed", fixedMode: mode },
-      enabled: ["structural"],
-      rotation: "1"
-    })),
-    ...[...removedModes.map(mode => [mode]), ["orbital", "magnetism"], removedModes].map(modes => ({
-      key: "tempus-agit:v0.8:settings",
-      urlMode: modes.at(-1),
-      saved: { enabledModes: modes, rotationMinutes: 3 },
-      enabled: Catalog.MODES,
-      rotation: "3"
-    })),
-    {
-      key: "tempus-agit:v0.8:settings",
-      urlMode: "waveguide",
-      saved: { enabledModes: ["waveguide", "orbital", "optics", "magneticfield", "magnetism", "thermal"], rotationMinutes: 3 },
-      enabled: ["thermal", "optics", "magneticfield"],
-      rotation: "3"
-    },
-    {
-      key: "tempus-agit:v0.8:settings",
-      urlMode: "magnetism",
-      saved: { enabledModes: ["softvoidcompression", "magnetism", "optics", "waveguide", "orbital"], rotationMinutes: 4 },
-      enabled: ["optics", "softvoidcompression"],
-      rotation: "4"
-    }
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const relaunched = await page.evaluate(() => ({
+    scheme: document.documentElement.dataset.colorScheme,
+    rotation: document.body.dataset.rotationMinutes,
+    enabled: document.body.dataset.enabledModes,
+    stored: JSON.parse(localStorage.getItem("tempus-agit:v0.8:settings") || "null")
+  }));
+  if (relaunched.scheme !== "oxide" || relaunched.rotation !== "2"
+      || relaunched.enabled !== fullCatalog || await enabledChoices() !== fullCatalog
+      || relaunched.stored?.rotationMinutes !== 2 || relaunched.stored?.colorScheme !== "oxide"
+      || Object.hasOwn(relaunched.stored, "enabledModes")) {
+    throw new Error(`Relaunch did not restore the full catalog while preserving palette and interval: ${JSON.stringify(relaunched)}`);
+  }
+
+  const stalePreferences = [
+    { key: "chronophysics:v0.6:settings", urlMode: "orbital", scheme: "oxide", rotation: "1",
+      saved: { selectionCadence: "fixed", fixedMode: "orbital", colorScheme: "oxide" } },
+    { key: "tempus-agit:v0.7:settings", urlMode: "waveguide", scheme: "nocturne", rotation: "4",
+      saved: { enabledModes: ["thermal"], rotationMinutes: 4, colorScheme: "nocturne" } },
+    { key: "tempus-agit:v0.8:settings", urlMode: "magnetism", scheme: "oxide", rotation: "3",
+      saved: { enabledModes: ["orbital", "magnetism", "optics"], rotationMinutes: 3, colorScheme: "oxide" } }
   ];
-  for (const { key, urlMode, saved, enabled, rotation } of removedModeSettings) {
+  for (const { key, urlMode, saved, scheme, rotation } of stalePreferences) {
     await page.evaluate(({ storageKey, settings }) => {
       localStorage.clear();
       localStorage.setItem(storageKey, JSON.stringify(settings));
@@ -158,14 +139,14 @@ try {
     await page.goto(`${origin}/?ui=1&p=0&mode=${urlMode}&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     const state = await page.evaluate(() => ({
-      options: [...document.querySelectorAll('input[name="enabled-mode"]')].map(input => input.value),
       enabled: document.body.dataset.enabledModes,
       selected: document.body.dataset.selectedMode,
-      rotation: document.body.dataset.rotationMinutes
+      rotation: document.body.dataset.rotationMinutes,
+      scheme: document.body.dataset.colorScheme
     }));
-    if (state.options.join(",") !== Catalog.MODES.join(",") || removedModes.some(mode => state.options.includes(mode))
-        || state.enabled !== enabled.join(",") || !enabled.includes(state.selected) || state.rotation !== rotation) {
-      throw new Error(`Saved selection with a removed mode did not recover: ${JSON.stringify({ saved, state })}`);
+    if (state.enabled !== fullCatalog || await enabledChoices() !== fullCatalog
+        || !Catalog.MODES.includes(state.selected) || state.rotation !== rotation || state.scheme !== scheme) {
+      throw new Error(`Stale preferences did not restore the full catalog while preserving appearance and timing: ${JSON.stringify({ saved, state })}`);
     }
   }
 
@@ -184,7 +165,7 @@ try {
       || !await page.locator("#simulation-legend").isVisible()
       || await page.getAttribute("body", "data-color-scheme") !== "oxide"
       || await page.getAttribute("body", "data-rotation-minutes") !== "3"
-      || await page.getAttribute("body", "data-enabled-modes") !== "seismic,softseismic") {
+      || await page.getAttribute("body", "data-enabled-modes") !== fullCatalog) {
     throw new Error("Legacy View and seconds values changed the current display or discarded valid saved choices");
   }
   if (await page.locator("#fullscreen-hint").isVisible()) throw new Error("Escape hint appeared in a window");
@@ -198,7 +179,7 @@ try {
   if (!await page.locator("#simulation-legend").isVisible()) throw new Error("Escape interrupted playback");
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log("Tempus Agit settings passed: persistence, palettes, enabled-mode filtering, removed-mode recovery, and multi-minute rotation");
+  console.log("Tempus Agit settings passed: full catalog on launch, persistent palettes and intervals, session filtering, legacy recovery, and multi-minute rotation");
 } finally {
   server.kill("SIGTERM");
 }

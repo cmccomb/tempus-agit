@@ -232,18 +232,24 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  const selectForSession = (enabled, minutes) => page.evaluate(({ enabled, minutes }) => {
+    for (const checkbox of document.querySelectorAll('input[name="enabled-mode"]')) {
+      checkbox.checked = enabled.includes(checkbox.value);
+    }
+    const interval = document.getElementById("rotation-minutes");
+    interval.value = String(minutes);
+    interval.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { enabled, minutes });
+
   // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
-  await page.evaluate(() => {
-    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
-      enabledModes: ["structural", "electrostatics"]
-    }));
-  });
   let boundary = new Date(2026, 0, 1, 12, 1).getTime();
   while (Core.pickEnabledMode(boundary - 1, 1, ["structural", "electrostatics"]) !== "structural") {
     boundary += 60_000;
   }
   const transitionStart = encodeURIComponent(new Date(boundary - 10_000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=${transitionStart}`, { waitUntil: "networkidle" });
+  await selectForSession(["structural", "electrostatics"], 1);
+  await page.waitForFunction(() => document.body.dataset.selectedMode === "structural");
   const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
   const sequenceStart = boundary - 4700;
   await page.evaluate(() => {
@@ -331,15 +337,10 @@ try {
     }
   }
 
-  await page.evaluate(() => {
-    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
-      enabledModes: ["thermal"],
-      rotationMinutes: 3
-    }));
-  });
   const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  await selectForSession(["thermal"], 3);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
   const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);

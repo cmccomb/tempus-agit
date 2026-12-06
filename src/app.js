@@ -105,14 +105,15 @@
         || localStorage.getItem(PREVIOUS_STORAGE_KEY)
         || localStorage.getItem(LEGACY_STORAGE_KEY)
         || "{}";
-      return Core.sanitizeSettings(JSON.parse(stored));
+      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.MODES });
     } catch (_) {
       return Core.sanitizeSettings(Core.DEFAULTS);
     }
   }
 
   function saveSettings() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    const { colorScheme, rotationMinutes } = settings;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes }));
   }
 
   function applyQueryOverrides() {
