@@ -3850,6 +3850,19 @@
     let renderedCrackBonds = new Set();
     let maximumRenderedCrackOpening = 0;
     if (mask.negativeSpace) {
+      // The scene canvas is opaque. Cut the holes in the plate layer so the
+      // actual scene shows through, including where the cuts meet its edges.
+      let material = ctx;
+      let plateLayer;
+      if (connectivity.failedBonds.length) {
+        plateLayer = state.fracturePlateLayer ??= document.createElement("canvas");
+        if (plateLayer.width !== ctx.canvas.width) plateLayer.width = ctx.canvas.width;
+        if (plateLayer.height !== ctx.canvas.height) plateLayer.height = ctx.canvas.height;
+        material = plateLayer.getContext("2d");
+        material.resetTransform();
+        material.clearRect(0, 0, plateLayer.width, plateLayer.height);
+        material.setTransform(ctx.getTransform());
+      }
       for (const face of state.faces) {
         // Failed cohesive edges become actual free surfaces. Each adjoining
         // material face retracts from the failed edge; an isolated break makes
@@ -3864,18 +3877,24 @@
         // Color is current tensile strain, not stored damage. Once a ligament
         // unloads it returns to the material tone; the open free surfaces are
         // the only crack mark.
-        ctx.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, stress, 0.22 + stress * 0.14);
-        ctx.beginPath();
+        material.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, stress, 0.22 + stress * 0.14);
+        material.beginPath();
         face.indices.forEach((index, faceIndex) => {
-          if (faceIndex === 0) ctx.moveTo(renderX(index), renderY(index));
-          else ctx.lineTo(renderX(index), renderY(index));
+          if (faceIndex === 0) material.moveTo(renderX(index), renderY(index));
+          else material.lineTo(renderX(index), renderY(index));
         });
-        ctx.closePath();
-        ctx.fill();
+        material.closePath();
+        material.fill();
       }
-      const erased = eraseFailedCohesiveOpenings(ctx, state, renderX, renderY);
-      renderedCrackBonds = erased.renderedBonds;
-      maximumRenderedCrackOpening = erased.maximumOpening;
+      if (plateLayer) {
+        const erased = eraseFailedCohesiveOpenings(material, state, renderX, renderY);
+        renderedCrackBonds = erased.renderedBonds;
+        maximumRenderedCrackOpening = erased.maximumOpening;
+        ctx.save();
+        ctx.resetTransform();
+        ctx.drawImage(plateLayer, 0, 0);
+        ctx.restore();
+      }
     }
     let damageSum = 0;
     let loadedBonds = 0;
