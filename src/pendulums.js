@@ -6,32 +6,46 @@
   const caches = new WeakMap();
 
   function newChain(glyphs, pitch) {
-    // Choose each suspension distance for the same small-angle natural period.
-    const radius = glyphs.map(g => g.radius2 / (pitch * pitch));
-    const length = Math.max(1.32, 2 * Math.sqrt(Math.max(...radius)) + 0.04);
+    const axialRadius2 = glyphs.map(g => g.radius2 / (pitch * pitch));
+    const nominalLength = Math.max(1.32, 2 * Math.sqrt(Math.max(...axialRadius2)) + 0.04);
+    const centerY = glyphs.reduce((sum, g) => sum + g.y / pitch, 0) / glyphs.length;
+    const meanRadius2 = axialRadius2.reduce((sum, radius2) => sum + radius2, 0) / glyphs.length;
+    const nominalDistance = (nominalLength + Math.sqrt(nominalLength ** 2 - 4 * meanRadius2)) / 2;
+    const railY = centerY - nominalDistance;
+    const springY = railY + 0.25;
     const bodies = glyphs.map((g, i) => {
-      const d = (length + Math.sqrt(length * length - 4 * radius[i])) / 2;
-      return { g, d, inertia: g.mass * (radius[i] + d * d), px: g.x / pitch, py: g.y / pitch - d };
+      // Each plate pivots above its real centroid on the same fixed rail.
+      // Parallel-axis inertia and the gravity moment use its own distance.
+      const d = g.y / pitch - railY;
+      const inertia = g.mass * (axialRadius2[i] + d * d);
+      const natural = Math.sqrt(g.mass * gravity * d / inertia);
+      return { g, d, inertia, natural, px: g.x / pitch, py: railY, lever: springY - railY };
     });
-    const springY = Math.max(...bodies.map(p => p.py)) + 0.25;
-    for (const body of bodies) body.lever = springY - body.py;
-    const natural = Math.sqrt(gravity / length);
     const split = Math.PI / 16;
     const rests = bodies.slice(1).map((b, i) => b.px - bodies[i].px);
     const referenceRest = Math.min(...rests);
     const links = rests.map((rest, i) => {
-      const mobility = [bodies[i], bodies[i + 1]].reduce((sum, p) => sum + p.lever ** 2 / p.inertia, 0);
-      const k = ((natural + split) ** 2 - natural ** 2) / mobility * referenceRest / rest;
+      const adjacent = [bodies[i], bodies[i + 1]];
+      const mobility = adjacent.reduce((sum, p) => sum + p.lever ** 2 / p.inertia, 0);
+      const reference = (adjacent[0].natural + adjacent[1].natural) / 2;
+      const k = ((reference + split) ** 2 - reference ** 2) / mobility * referenceRest / rest;
       return { a: i, b: i + 1, rest, k };
     });
     const gap = Math.max(0.05, Math.min(...glyphs.slice(1).map((g, i) => (g.minX - glyphs[i].maxX) / pitch)));
-    const swing = Math.min(0.135, gap / (Math.SQRT2 * (length + 0.6)));
-    const initialVelocity = bodies.map((_, i) => i === 0 ? natural * swing : 0);
-    return { bodies, links, initialVelocity, theta: bodies.map(() => 0), v: [...initialVelocity], torque: bodies.map(() => 0), step: 0 };
+    const longest = Math.max(...bodies.map(body => body.d));
+    const swing = Math.min(0.135, gap / (Math.SQRT2 * (longest + 0.6)));
+    const initialVelocity = bodies.map((body, i) => i === 0 ? body.natural * swing : 0);
+    return { bodies, links, railY, springY, initialVelocity, theta: bodies.map(() => 0), v: [...initialVelocity], torque: bodies.map(() => 0), step: 0 };
   }
 
   function joint(body, angle) {
     return { x: body.px + body.lever * Math.sin(angle), y: body.py + body.lever * Math.cos(angle) };
+  }
+
+  function rotatedPoint(body, x, y, unit, angle) {
+    const rx = x - body.px * unit, ry = y - body.py * unit;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return { x: body.px * unit + c * rx + s * ry, y: body.py * unit - s * rx + c * ry };
   }
 
   function energy(chain) {
@@ -136,6 +150,15 @@
     advance(chain, t);
     const points = chain.bodies.map((p, i) => joint(p, chain.theta[i]));
     ctx.save();
+    const railY = chain.railY * unit;
+    const margin = unit * 0.16;
+    ctx.globalAlpha = 0.32 + opacity * 0.36;
+    ctx.strokeStyle = colors.cyanDim;
+    ctx.lineWidth = Math.max(0.9, unit * 0.008);
+    ctx.beginPath();
+    ctx.moveTo(chain.bodies[0].px * unit - margin, railY);
+    ctx.lineTo(chain.bodies.at(-1).px * unit + margin, railY);
+    ctx.stroke();
     ctx.globalAlpha = opacity;
     ctx.lineWidth = Math.max(1.2, unit * 0.012);
     for (const { a, b } of chain.links) {
@@ -148,7 +171,10 @@
       spring(ctx, 0, Math.hypot(dx, dy) * unit, 0, unit * 0.024);
       ctx.restore();
     }
+    const centers = chain.bodies.map((body, i) =>
+      rotatedPoint(body, body.g.x, body.g.y, unit, chain.theta[i]));
     chain.bodies.forEach((body, i) => {
+      ctx.globalAlpha = opacity;
       const x = body.px * unit,
         y = body.py * unit;
       ctx.save();
@@ -168,25 +194,55 @@
       ctx.globalAlpha = 1;
       plate(ctx, geo, body.g, colors, opacity * 0.65);
       ctx.restore();
+      ctx.globalAlpha = 1;
       ctx.fillStyle = colors.paper;
       ctx.beginPath();
       ctx.arc(x, y, Math.max(1.7, unit * 0.014), 0, 2 * Math.PI);
       ctx.fill();
+      // The marker sits at the mass centroid, which can lie inside a counter.
+      const center = centers[i];
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, Math.max(2.3, unit * 0.014), 0, 2 * Math.PI);
+      ctx.fillStyle = colors.ink;
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.95, unit * 0.005);
+      ctx.strokeStyle = colors.paper;
+      ctx.stroke();
     });
+    if (t < 2) {
+      const first = chain.bodies[0];
+      const tip = first.g.minX - unit * 0.06;
+      const y = first.g.y;
+      const size = Math.max(3, unit * 0.026);
+      ctx.globalAlpha = Math.min(1, (2 - t) / 1.15);
+      ctx.strokeStyle = colors.orange;
+      ctx.lineWidth = Math.max(1.2, unit * 0.009);
+      ctx.beginPath();
+      ctx.moveTo(tip - unit * 0.2, y);
+      ctx.lineTo(tip, y);
+      ctx.moveTo(tip - size, y - size * 0.65);
+      ctx.lineTo(tip, y);
+      ctx.lineTo(tip - size, y + size * 0.65);
+      ctx.stroke();
+    }
     ctx.restore();
     const angles = [...chain.theta];
     if (sceneGeometry) {
       const { bodies } = chain;
       sceneGeometry.plateDisplacement = (i, x, y) => {
-        const rx = x - bodies[i].px * unit,
-          ry = y - bodies[i].py * unit;
-        const c = Math.cos(angles[i]),
-          s = Math.sin(angles[i]);
-        return { dx: (c - 1) * rx + s * ry, dy: -s * rx + (c - 1) * ry };
+        const point = rotatedPoint(bodies[i], x, y, unit, angles[i]);
+        return { dx: point.x - x, dy: point.y - y };
       };
     }
     return {
-      values: { angles, angularVelocity: [...chain.v], links: chain.links.map(({ a, b }) => [a + 1, b + 1]) },
+      values: {
+        angles, angularVelocity: [...chain.v], links: chain.links.map(({ a, b }) => [a + 1, b + 1]),
+        pivotY: chain.bodies.map(body => body.py * unit), springRestY: chain.springY * unit,
+        joints: points.map(({ x, y }) => ({ x: x * unit, y: y * unit })), centers,
+        uncoupledPeriodSeconds: chain.bodies.map(body => 2 * Math.PI / body.natural),
+        initialVelocity: [...chain.initialVelocity], impulseVisible: t < 2, modelEnergy: energy(chain)
+      },
       readout: `COUPLED PHYSICAL PENDULUMS · FOUR-PLATE CHAIN · THREE SPRINGS\n${t >= 47 ? "DAMPED RETURN" : "ENERGY EXCHANGE"} · ANGLES ${angles
         .map(x => ((x * 180) / Math.PI).toFixed(1) + "°")
         .join(" / ")}`
