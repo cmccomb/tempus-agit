@@ -161,7 +161,23 @@ try {
   if (movingPairs < 2 || first !== await foamFrame(19.064)) {
     throw new Error("Foam films must move within a solver step and replay consistently after seeking");
   }
-  console.log("foam: substep film motion and reproducible seek");
+  async function foamTelemetry(seconds) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+    return page.evaluate(() => window.ChronoSimulations.getTelemetry("foam"));
+  }
+
+  const settledFoam = await foamTelemetry(58);
+  const rupture = settledFoam.ruptureEvents.find(event => event.filmLength >= 5);
+  if (!rupture) throw new Error("Dense foam must produce a visible shared-film rupture");
+  const eventSeconds = rupture.step / 12;
+  const beforeRupture = await foamTelemetry(eventSeconds - 0.02);
+  const afterRupture = await foamTelemetry(eventSeconds + 0.02);
+  if (afterRupture.ruptures <= beforeRupture.ruptures || afterRupture.bubbles >= beforeRupture.bubbles
+    || afterRupture.visibleBubbles !== afterRupture.bubbles || beforeRupture.visibleBubbles !== beforeRupture.bubbles
+    || Math.abs(afterRupture.gas - beforeRupture.gas) > 1e-8) {
+    throw new Error("Foam must keep the bubbles visible until an abrupt, gas-conserving merge");
+  }
+  console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
 
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");

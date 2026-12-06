@@ -1,7 +1,7 @@
 (function (root) {
   "use strict";
   const { materialGrid, generator } = root.GlyphMaterials;
-  const { clamp, presentationSample, smoothstep } = root.ChronoCore;
+  const { clamp, presentationSample, random01, smoothstep } = root.ChronoCore;
   const caches = new WeakMap();
   const ambient = 2.2;
   const filmEnergy = 0.85;
@@ -11,14 +11,17 @@
   const stepsPerMinute = 60 * sweepsPerSecond;
   const timeWeights = [1, 2, 3, 4, 3, 2, 1];
   const cellsPerBubble = 72;
-  const resolution = 38;
+  const resolution = 46;
 
   // Each connected chamber gets its own bubbles. A seeded flood follows its walls.
   function initialPartition(grid, random) {
     const count = grid.cells.length,
       labels = new Int32Array(count).fill(-1);
-    const visited = new Uint8Array(count),
-      seeds = [];
+    const visited = new Uint8Array(count);
+    const chamberOfSite = new Int32Array(count);
+    const chamberOfBubble = [];
+    const seeds = [];
+    let chambers = 0;
     for (let i = 0; i < count; i++) {
       if (visited[i]) continue;
       const component = [i];
@@ -46,7 +49,12 @@
         )
           local.push(j);
       }
-      seeds.push(...local);
+      for (const site of component) chamberOfSite[site] = chambers;
+      for (const site of local) {
+        seeds.push(site);
+        chamberOfBubble.push(chambers);
+      }
+      chambers++;
     }
     const queue = [...seeds],
       area = seeds.map(() => 0);
@@ -65,20 +73,23 @@
         }
       }
     }
-    return { labels, area };
+    return { labels, area, chamberOfSite, chamberOfBubble, chambers };
   }
 
   function newFoam(grid, seed) {
     const random = generator(seed),
-      { labels, area } = initialPartition(grid, random);
+      partition = initialPartition(grid, random);
+    const { area, chambers } = partition;
     // Amounts are nRT in lattice units. Laplace overpressure seeds gas exchange.
     const gas = area.map((a) => ambient * a + filmEnergy * Math.sqrt(Math.PI * a));
     return {
       grid,
       seed,
       random,
-      labels,
-      area,
+      ...partition,
+      epochs: new Uint32Array(chambers),
+      contacts: new Map(),
+      ruptures: [],
       startingAreas: [...area],
       gas,
       step: 0,
@@ -88,8 +99,64 @@
     };
   }
 
+  function ruptureFilms(foam) {
+    const { area, labels, gas, initial, contacts, chamberOfBubble, epochs } = foam;
+    for (const [key, contact] of contacts) {
+      if (contact.length === 0) {
+        contacts.delete(key);
+        continue;
+      }
+      const a = Math.floor(key / initial),
+        b = key % initial;
+      if (area[a] < 10 || area[b] < 10 || contact.length < 3) continue;
+      // Reduced drainage model. For lubrication flow in a thin film,
+      // inverse thickness squared grows with capillary pressure / length².
+      const capillaryPressure =
+        0.5 * (Math.sqrt(cellsPerBubble / area[a]) + Math.sqrt(cellsPerBubble / area[b]));
+      contact.drained +=
+        (0.044 / sweepsPerSecond) *
+        capillaryPressure *
+        clamp(cellsPerBubble / (contact.length * contact.length), 0.52, 1.7);
+      if (contact.drained < contact.threshold) continue;
+
+      const survivor = area[a] >= area[b] ? a : b;
+      const removed = survivor === a ? b : a;
+      const mergedArea = area[a] + area[b];
+      const mergedGas = gas[a] + gas[b];
+      for (let i = 0; i < labels.length; i++) {
+        if (labels[i] === removed) labels[i] = survivor;
+      }
+      area[survivor] = mergedArea;
+      gas[survivor] = mergedGas;
+      area[removed] = 0;
+      gas[removed] = 0;
+      epochs[chamberOfBubble[survivor]]++;
+      foam.ruptures.push({
+        step: foam.step + 1,
+        survivor,
+        removed,
+        filmLength: contact.length,
+        x: contact.x / contact.length,
+        y: contact.y / contact.length,
+        mergedArea,
+        mergedGas
+      });
+      // Interfaces newly made by the merged bubble start with fresh liquid films.
+      for (const id of [a, b]) {
+        for (let neighbor = 0; neighbor < initial; neighbor++) {
+          contacts.delete(Math.min(id, neighbor) * initial + Math.max(id, neighbor));
+        }
+      }
+    }
+  }
+
   function sweep(foam) {
-    const { grid, random, labels, gas, area, gasFlux } = foam;
+    const { grid, random, labels, gas, area, gasFlux, contacts, initial } = foam;
+    for (const contact of contacts.values()) {
+      contact.length = 0;
+      contact.x = 0;
+      contact.y = 0;
+    }
     const { neighbors, cells } = grid;
     // Gas transport across shared film segments, equal and opposite on both sides.
     gasFlux.fill(0);
@@ -100,11 +167,25 @@
         const a = labels[i],
           b = labels[j];
         if (a === b) continue;
+        const key = Math.min(a, b) * initial + Math.max(a, b);
+        // A fraction of the films start thin enough to fail during the minute.
+        const susceptibility = random01(foam.seed ^ Math.imul(key + 1, 11373493));
+        if (susceptibility < 0.17) {
+          let contact = contacts.get(key);
+          if (!contact) {
+            contact = { drained: 0, threshold: 0.47 + (1.55 * susceptibility) / 0.17, length: 0, x: 0, y: 0 };
+            contacts.set(key, contact);
+          }
+          contact.length++;
+          contact.x += (cells[i].x + cells[j].x) * 0.5;
+          contact.y += (cells[i].y + cells[j].y) * 0.5;
+        }
         const flow = 0.185 * (gas[a] / area[a] - gas[b] / area[b]);
         gasFlux[a] -= flow;
         gasFlux[b] += flow;
       }
     for (let a = 0; a < gas.length; a++) gas[a] += gasFlux[a];
+    ruptureFilms(foam);
 
     // Relax interfaces using lattice surface energy and isothermal gas compression.
     for (let k = 0; k < cells.length; k++) {
@@ -135,7 +216,7 @@
       }
       const gasCost = vanishes ? 0 : -gas[a] * Math.log1p(-1 / area[a]) - gas[b] * Math.log1p(1 / area[b]);
       const energy = filmEnergy * change + gasCost;
-      if (energy > 0 && random() > Math.exp(-energy / 0.41)) continue;
+      if (energy > 0 && random() > Math.exp(-energy / 0.34)) continue;
       labels[i] = b;
       area[a]--;
       area[b]++;
@@ -143,6 +224,7 @@
       if (vanishes) {
         gas[b] += gas[a];
         gas[a] = 0;
+        foam.epochs[foam.chamberOfBubble[a]]++;
       }
     }
   }
@@ -185,6 +267,7 @@
 
   function filmNetwork(grid, quads, labels, weights, bubbles) {
     const vertices = new Map();
+    const extraJunctions = [];
     const stride = grid.cols * 2 + 1;
     function vertex(c, r, x, y) {
       const key = r * stride + c;
@@ -218,34 +301,66 @@
       }
       if (crossing.length === 2) connect(crossing[0], crossing[1]);
       else if (crossing.length === 1) {
-        connect(vertex(2 * quad.col + 1, 2 * quad.row + 1, quad.col + 0.5, quad.row + 0.5), crossing[0]);
-      } else if (crossing.length > 2) {
+        const end = quad.wall ?? { x: quad.col + 0.5, y: quad.row + 0.5 };
+        connect(vertex(2 * quad.col + 1, 2 * quad.row + 1, end.x, end.y), crossing[0]);
+      } else if (crossing.length === 4) {
+        const [a, b, c, d] = quad.corners.map((site) => labels[site]);
+        if (a === c && b === d) {
+          // Pick a connection using the interpolated phase at the square center.
+          const margin = quad.corners.reduce(
+            (sum, site) => sum + weights[site * bubbles + a] - weights[site * bubbles + b],
+            0
+          );
+          const k = margin >= 0 ? 0 : 1;
+          connect(crossing[k], crossing[k + 1]);
+          connect(crossing[k + 2], crossing[(k + 3) % 4]);
+        } else {
+          // Two nearby three-film junctions resolve the four edge crossings.
+          const distance = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+          const [p, q, r, s] = crossing;
+          const k = distance(p, q) + distance(r, s) <= distance(q, r) + distance(s, p) ? 0 : 1;
+          const mid = (index) => {
+            const a = crossing[index],
+              b = crossing[(index + 1) % 4];
+            return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, links: [] };
+          };
+          const left = mid(k),
+            right = mid(k + 2);
+          extraJunctions.push(left, right);
+          connect(left, crossing[k]);
+          connect(left, crossing[k + 1]);
+          connect(right, crossing[k + 2]);
+          connect(right, crossing[(k + 3) % 4]);
+          connect(left, right);
+        }
+      } else if (crossing.length === 3) {
         const x = crossing.reduce((sum, v) => sum + v.x, 0) / crossing.length;
         const y = crossing.reduce((sum, v) => sum + v.y, 0) / crossing.length;
         const center = vertex(2 * quad.col + 1, 2 * quad.row + 1, x, y);
         for (const v of crossing) connect(center, v);
       }
     }
+    const nodes = [...vertices.values(), ...extraJunctions];
     for (let pass = 0; pass < 2; pass++) {
-      for (const v of vertices.values()) {
+      for (const v of nodes) {
         if (v.links.length !== 2) continue;
         v.nextX = 0.5 * v.x + 0.25 * (v.links[0].x + v.links[1].x);
         v.nextY = 0.5 * v.y + 0.25 * (v.links[0].y + v.links[1].y);
       }
-      for (const v of vertices.values())
+      for (const v of nodes)
         if (v.links.length === 2) {
           v.x = v.nextX;
           v.y = v.nextY;
         }
     }
-    for (const v of vertices.values())
+    for (const v of nodes)
       if (v.links.length === 3) {
         Object.assign(v, balanceJunction(v, v.links));
       }
     const path = new Path2D();
     const x = (col) => grid.left + col * grid.cell;
     const y = (row) => grid.top + row * grid.cell;
-    for (const vertex of vertices.values()) {
+    for (const vertex of nodes) {
       const { links } = vertex;
       if (links.length === 2) {
         const [a, b] = links;
@@ -281,7 +396,17 @@
             b = corners[(side + 1) % 4];
           if (a >= 0 && b >= 0) edges.push([a, b]);
         }
-        if (edges.length) quads.push({ row, col, edges });
+        if (edges.length) {
+          const voidCorner = corners.indexOf(-1);
+          const wall =
+            voidCorner < 0
+              ? null
+              : {
+                  x: col + (voidCorner === 1 || voidCorner === 2 ? 1 : 0),
+                  y: row + (voidCorner >= 2 ? 1 : 0)
+                };
+          quads.push({ row, col, edges, wall, corners });
+        }
       }
     }
 
@@ -321,7 +446,8 @@
       fields: [-1, -1].map((tick) => ({ tick, weights: new Float32Array(size) })),
       weights: new Float32Array(size),
       labels: new Int32Array(labels.length),
-      runners: new Int32Array(labels.length)
+      anchors: new Int32Array(initial),
+      anchorWeights: new Float32Array(initial)
     };
   }
 
@@ -335,11 +461,23 @@
     const sum = timeWeights.reduce((total, weight) => total + weight, 0);
     function field(tick, weights) {
       weights.fill(0);
+      // Clamp the time filter independently in each chamber at an extinction
+      // or rupture. The new topology enters on the solver step of the event.
+      const epoch = view.samples.get(tick).epochs;
+      const limits = Array.from(epoch, (generation, chamber) => {
+        let low = tick,
+          high = tick;
+        while (low > first && view.samples.get(low - 1).epochs[chamber] === generation) low--;
+        while (high < last && view.samples.get(high + 1).epochs[chamber] === generation) high++;
+        return [low, high];
+      });
       for (let j = 0; j < timeWeights.length; j++) {
-        const index = clamp(tick - radius + j, 0, stepsPerMinute);
-        const { labels } = view.samples.get(index);
+        const sources = limits.map(
+          ([low, high]) => view.samples.get(clamp(tick - radius + j, low, high)).labels
+        );
         const weight = timeWeights[j] / sum;
-        for (let i = 0; i < labels.length; i++) {
+        for (let i = 0; i < foam.labels.length; i++) {
+          const labels = sources[foam.chamberOfSite[i]];
           const offset = i * foam.initial;
           for (const [site, scale] of view.stencil[i]) weights[offset + labels[site]] += weight * scale;
         }
@@ -350,6 +488,9 @@
       advanceFoam(foam, tick);
       view.samples.set(tick, {
         labels: foam.labels.slice(),
+        epochs: foam.epochs.slice(),
+        ruptures: foam.ruptures.length,
+        eventHistory: foam.ruptures,
         area: foam.area.slice(),
         count: foam.area.filter((a) => a > 0).length,
         gas: foam.gas.reduce((acc, n) => acc + n, 0)
@@ -363,31 +504,48 @@
     }
   }
 
-  function interpolateFilms(view, bubbles, lower, upper, fraction) {
+  function interpolateFilms(foam, view, lower, upper, fraction) {
+    const bubbles = foam.initial;
+    const before = view.samples.get(lower),
+      after = view.samples.get(upper);
+    const mix = Array.from(before.epochs, (epoch, chamber) =>
+      epoch === after.epochs[chamber] ? fraction : 0
+    );
+    view.anchors.fill(-1);
+    view.anchorWeights.fill(-1);
     const left = view.fields.find((field) => field.tick === lower).weights;
     const right = view.fields.find((field) => field.tick === upper).weights;
     for (let i = 0; i < view.labels.length; i++) {
       let best = -1,
-        next = -1,
-        bestWeight = -1,
-        nextWeight = -1;
+        bestWeight = -1;
       const offset = i * bubbles;
+      const blend = mix[foam.chamberOfSite[i]];
       for (let bubble = 0; bubble < bubbles; bubble++) {
         const k = offset + bubble;
-        const weight = left[k] + fraction * (right[k] - left[k]);
+        const weight = left[k] + blend * (right[k] - left[k]);
         view.weights[k] = weight;
         if (weight > bestWeight) {
-          next = best;
-          nextWeight = bestWeight;
           best = bubble;
           bestWeight = weight;
-        } else if (weight > nextWeight) {
-          next = bubble;
-          nextWeight = weight;
         }
       }
       view.labels[i] = best;
-      view.runners[i] = next;
+      const active = before.labels[i];
+      const activeWeight = view.weights[offset + active];
+      if (activeWeight > view.anchorWeights[active]) {
+        view.anchorWeights[active] = activeWeight;
+        view.anchors[active] = i;
+      }
+    }
+    // The filter can otherwise erase a narrow bubble before it is gone.
+    // Keep its strongest actual site to close the last surrounding films.
+    for (let bubble = 0; bubble < bubbles; bubble++) {
+      const anchor = view.anchors[bubble];
+      if (anchor < 0 || view.labels[anchor] === bubble) continue;
+      const offset = anchor * bubbles;
+      const previous = view.labels[anchor];
+      view.weights[offset + bubble] = view.weights[offset + previous] + 0.06;
+      view.labels[anchor] = bubble;
     }
   }
 
@@ -401,10 +559,12 @@
     const [cyan, violet, blue, orange] = [colors.cyan, colors.violet, colors.blue, colors.orange].map(
       colorChannels
     );
-    const before = view.samples.get(lower).area,
-      after = view.samples.get(upper).area;
-    const faces = before.map((area, bubble) => {
-      const proportion = (area + fraction * (after[bubble] - area)) / startingAreas[bubble];
+    const before = view.samples.get(lower),
+      after = view.samples.get(upper);
+    const faces = before.area.map((area, bubble) => {
+      const chamber = foam.chamberOfBubble[bubble];
+      const blend = before.epochs[chamber] === after.epochs[chamber] ? fraction : 0;
+      const proportion = (area + blend * (after.area[bubble] - area)) / startingAreas[bubble];
       const warmth = 1 - smoothstep(0.18, 0.72, proportion);
       const cool = [cyan, violet, blue][bubble % 3];
       return { warmth, tint: cool.map((channel, i) => channel + 0.84 * warmth * (orange[i] - channel)) };
@@ -417,17 +577,9 @@
     }
     for (const [i, { row, col }] of grid.cells.entries()) {
       const offset = 4 * (row * grid.cols + col);
-      const phase = view.labels[i],
-        runner = view.runners[i];
-      const { tint } = faces[phase];
-      const opacity = faceOpacity(phase, i);
-      const weight = i * foam.initial;
-      const margin = view.weights[weight + phase] - view.weights[weight + runner];
-      const mix = runner < 0 ? 0 : 0.5 * (1 - smoothstep(0, 0.4, margin));
-      for (let j = 0; j < 3; j++) {
-        pixels.data[offset + j] = tint[j] + mix * ((faces[runner]?.tint[j] ?? tint[j]) - tint[j]);
-      }
-      pixels.data[offset + 3] = mix ? opacity + mix * (faceOpacity(runner, i) - opacity) : opacity;
+      const phase = view.labels[i];
+      pixels.data.set(faces[phase].tint, offset);
+      pixels.data[offset + 3] = faceOpacity(phase, i);
     }
     cellsContext.putImageData(pixels, 0, 0);
 
@@ -444,7 +596,7 @@
     layer.globalAlpha = 0.16;
     layer.lineWidth = Math.max(2.6, grid.cell * 0.94);
     layer.stroke(path);
-    layer.globalAlpha = 0.83;
+    layer.globalAlpha = 0.94;
     layer.lineWidth = Math.max(1.15, grid.cell * 0.41);
     layer.stroke(path);
     layer.globalAlpha = 1;
@@ -466,7 +618,7 @@
     const { lower, upper, fraction } = presentationSample(progress, stepsPerMinute, interpolate);
     if (lower !== view.lower || fraction !== view.fraction || view.palette !== colors.cyan) {
       sampleView(foam, view, lower, upper);
-      interpolateFilms(view, foam.initial, lower, upper, fraction);
+      interpolateFilms(foam, view, lower, upper, fraction);
       paintLayer(foam, view, mask, colors, lower, upper, fraction);
       view.lower = lower;
       view.fraction = fraction;
@@ -479,16 +631,19 @@
     ctx.globalAlpha = 1;
     for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, 0);
     ctx.restore();
-    const { count, gas } = view.samples.get(lower);
+    const { count, gas, ruptures, eventHistory } = view.samples.get(lower);
     return {
       values: {
         bubbles: count,
+        visibleBubbles: new Set(view.labels).size,
+        ruptures,
+        ruptureEvents: eventHistory.slice(0, ruptures),
         initial: foam.initial,
         area: grid.cells.length,
         gas,
         initialGas: foam.initialGas
       },
-      readout: `2D LATTICE FOAM · LINE TENSION AND GAS EXCHANGE\n${count} OF ${foam.initial} BUBBLES · WARM TINT SHOWS LOSS OF BUBBLE AREA`
+      readout: `2D LATTICE FOAM · LINE TENSION AND GAS EXCHANGE\n${count} OF ${foam.initial} BUBBLES · ${ruptures} FILM RUPTURES`
     };
   }
   root.NumeralFoam = { newFoam, advanceFoam, balanceJunction, draw };
