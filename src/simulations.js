@@ -3664,6 +3664,7 @@
   }
 
   let electrostaticCache = null;
+  const electrostaticModelWidthM = 0.24;
 
   function electrostaticState(mask, seed, w, h) {
     const columns = 160;
@@ -3679,53 +3680,13 @@
         potential[cell] = solid[cell] ? 0 : 1;
       }
     }
-    const relaxation = 1.72;
-    let solverIterations = 0;
-    for (let iteration = 0; iteration < 900; iteration += 1) {
-      let maximumDelta = 0;
-      for (let y = 1; y < rows - 1; y += 1) {
-        for (let x = 1; x < columns - 1; x += 1) {
-          const cell = y * columns + x;
-          if (solid[cell]) continue;
-          const target = 0.25 * (
-            potential[cell - 1] + potential[cell + 1]
-            + potential[cell - columns] + potential[cell + columns]
-          );
-          const updated = potential[cell] + relaxation * (target - potential[cell]);
-          maximumDelta = Math.max(maximumDelta, Math.abs(updated - potential[cell]));
-          potential[cell] = updated;
-        }
-      }
-      solverIterations = iteration + 1;
-      if (iteration > 180 && maximumDelta < 1e-6) break;
-    }
-    const fieldX = new Float32Array(solid.length);
-    const fieldY = new Float32Array(solid.length);
-    let maximumFieldGradient = 0;
-    for (let y = 0; y < rows; y += 1) {
-      for (let x = 0; x < columns; x += 1) {
-        const cell = y * columns + x;
-        if (solid[cell]) continue;
-        const left = x > 0 ? potential[cell - 1] : 1;
-        const right = x < columns - 1 ? potential[cell + 1] : 1;
-        const above = y > 0 ? potential[cell - columns] : 1;
-        const below = y < rows - 1 ? potential[cell + columns] : 1;
-        fieldX[cell] = -(right - left) * 0.5;
-        fieldY[cell] = -(below - above) * 0.5;
-        maximumFieldGradient = Math.max(maximumFieldGradient, Math.hypot(fieldX[cell], fieldY[cell]));
-      }
-    }
-    electrostaticCache = {
-      key,
-      columns,
-      rows,
-      solid,
-      potential,
-      fieldX,
-      fieldY,
-      maximumFieldGradient,
-      solverIterations
-    };
+    // One physical scale maps both screen axes. Rectangular grid cells can
+    // result from the minimum row count on wide viewports.
+    const metersPerPixel = electrostaticModelWidthM / w;
+    const dx = metersPerPixel * w / columns;
+    const dy = metersPerPixel * h / rows;
+    const field = Core.solveElectrostaticField({ columns, rows, solid, potential, dx, dy });
+    electrostaticCache = { key, columns, rows, solid, dx, dy, ...field };
     return electrostaticCache;
   }
 
@@ -3778,6 +3739,32 @@
     return state.fieldLayer;
   }
 
+  function sampleElectrostaticVector(state, x, y, w, h) {
+    const gx = x * state.columns / w - 0.5;
+    const gy = y * state.rows / h - 0.5;
+    const column = Math.floor(gx);
+    const row = Math.floor(gy);
+    const tx = gx - column;
+    const ty = gy - row;
+    let fieldX = 0;
+    let fieldY = 0;
+    let weightSum = 0;
+    for (let oy = 0; oy <= 1; oy++) {
+      for (let ox = 0; ox <= 1; ox++) {
+        const cx = column + ox;
+        const cy = row + oy;
+        if (cx < 0 || cy < 0 || cx >= state.columns || cy >= state.rows) continue;
+        const cell = cy * state.columns + cx;
+        if (state.solid[cell]) continue;
+        const weight = (ox ? tx : 1 - tx) * (oy ? ty : 1 - ty);
+        weightSum += weight;
+        fieldX += state.fieldX[cell] * weight;
+        fieldY += state.fieldY[cell] * weight;
+      }
+    }
+    return weightSum > 1e-6 ? { x: fieldX / weightSum, y: fieldY / weightSum } : null;
+  }
+
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = electrostaticState(mask, seed, w, h);
@@ -3814,22 +3801,13 @@
       drawIntegralCurves(
         ctx,
         seeds,
-        (x, y) => sampleScalarFlux(
-          state,
-          state.potential,
-          x,
-          y,
-          w,
-          h,
-          (cell) => !state.solid[cell],
-          () => true
-        ),
+        (x, y) => sampleElectrostaticVector(state, x, y, w, h),
         {
           width: w,
           height: h,
           stepSize: 3.8,
           maximumSteps: 420,
-          minimumMagnitude: 1e-5,
+          minimumMagnitude: 1e-5 / Math.max(state.dx, state.dy),
           minimumPoints: 5,
           lineWidth: 0.9,
           strokeStyle: (index) => index % 5 === 0
@@ -3849,20 +3827,22 @@
     );
     ctx.restore();
 
-    const metersPerCell = 0.24 / state.columns;
-    const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage / metersPerCell;
+    const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage;
     simulationTelemetry.electrostatics = {
       driveScale: drive,
       appliedVoltage,
       conductorPotentialV: 0,
       boundaryPotentialV: appliedVoltage,
       maximumFieldVPerM,
+      cellWidthM: state.dx,
+      cellHeightM: state.dy,
+      modelWidthM: electrostaticModelWidthM,
       visibleFieldLineCount: drive > 0 ? seeds.length : 0,
       rippleAmplitude: 0,
       fixedSpatialNormalization: true,
       solverIterations: state.solverIterations
     };
-    return `DIRICHLET LAPLACE FIELD · GROUNDED NUMERAL CONDUCTORS · SURROUNDING BOUNDARY ${appliedVoltage.toFixed(1)} V\n|E|max ${(maximumFieldVPerM / 1000).toFixed(1)} kV/m · ${drive > 0 ? seeds.length : 0} INWARD FIELD LINES · SOR ${state.solverIterations} ITERATIONS`;
+    return `DIRICHLET LAPLACE FIELD · GROUNDED NUMERAL CONDUCTORS · SURROUNDING BOUNDARY ${appliedVoltage.toFixed(1)} V\n|E|max ${(maximumFieldVPerM / 1000).toFixed(1)} kV/m · ${drive > 0 ? seeds.length : 0} INWARD FIELD LINES · ${electrostaticModelWidthM} m MODEL WIDTH · SOR ${state.solverIterations} ITERATIONS`;
   }
 
   function experimentDrawer(solveAndDraw) {
