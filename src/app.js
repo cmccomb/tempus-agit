@@ -552,7 +552,10 @@
 
     const advance = maskCtx.measureText(text).width / text.length;
     const textLeft = width / 2 - advance * text.length / 2;
-    const slotAt = x => Core.clamp(Math.floor((x - textLeft) / advance), 0, text.length - 1);
+    const slotAt = x => {
+      const slot = Core.clamp(Math.floor((x - textLeft) / advance), 0, text.length - 1);
+      return /[0-9]/.test(text[slot]) ? slot : null;
+    };
     maskCache = { canvas: offscreen, bounds, points, contains, slotAt };
     currentMaskKey = key;
     return maskCache;

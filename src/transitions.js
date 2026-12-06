@@ -22,7 +22,7 @@
     return { columns, rows, active, cellWidth, cellHeight, originX, originY };
   }
 
-  function latticeDomain(mesh) {
+  function latticeDomain(mesh, slotAt) {
     const { state, renderX, renderY, step, negative } = mesh;
     // Use actual occupied lattice sites. A solver can dilate a specimen or
     // cut stencil apertures before meshing, independently of the text mask.
@@ -66,7 +66,9 @@
       const mean = key => touching.reduce((sum, node) => sum + node[key], 0) / touching.length;
       return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy"), broken };
     };
-    return { grid, nodes, bonds: state.bonds.map(bond => ({
+    const members = negative ? state.bonds : state.bonds.filter(bond =>
+      slotAt(nodes[bond.ia].x) != null && slotAt(nodes[bond.ib].x) != null);
+    return { grid, nodes, bonds: members.map(bond => ({
       a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985
     })) };
   }
@@ -139,7 +141,7 @@
     const { mask, w, h, geometry } = env;
     let grid, lattice;
     if (geometry.mesh) {
-      lattice = latticeDomain(geometry.mesh);
+      lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
     } else if (geometry.grid) {
       const { columns, rows } = geometry.grid;
@@ -168,7 +170,7 @@
         return { x: (before.x + 2 * p.x + after.x) / 4, y: (before.y + 2 * p.y + after.y) / 4, dx: 0, dy: 0 };
       }));
     }
-    const loops = boundaries.map(points => describe(points, mask.slotAt));
+    const loops = boundaries.map(points => describe(points, mask.slotAt)).filter(loop => loop.slot != null);
     return { loops, lattice };
   }
 

@@ -82,7 +82,7 @@ try {
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
           slots: new Set(loops.map(loop => loop.slot)).size,
-          counters: loops.filter(loop => loop.slot === 4 && loop.hole).length,
+          counters: loops.filter(loop => loop.slot === env.mask.slotAt(env.mask.bounds.right) && loop.hole).length,
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           mesh: Boolean(lattice),
           maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
@@ -90,7 +90,7 @@ try {
         return readout;
       };
     }));
-    if (shape.slots !== 5 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+    if (shape.slots !== 4 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }
   }

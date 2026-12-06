@@ -1,3 +1,4 @@
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -9,10 +10,26 @@ const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTP
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const fps = 30;
 
+const zone = "America/New_York";
+process.env.TZ = zone;
+const start = Date.parse("2026-01-01T00:00:00-05:00");
+
+function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
+  const interval = Core.rotationIntervalMs(rotationMinutes);
+  for (let boundary = start; boundary < start + 14 * 86400000; boundary += interval) {
+    if (!acceptClock(Core.formatClock(new Date(boundary)), Core.formatClock(new Date(boundary - 1)))) continue;
+    if (Core.pickEnabledMode(boundary - 1, rotationMinutes, enabledModes) === from
+      && Core.pickEnabledMode(boundary, rotationMinutes, enabledModes) === to) {
+      return { boundary, from, to, rotationMinutes, enabledModes };
+    }
+  }
+  throw new Error(`No scheduled ${from} → ${to} example found`);
+}
+
 const examples = [
-  ["00:59", "fracture", "thermal"],
-  ["07:58", "wave", "granular"],
-  ["13:00", "voidcompression", "fracture"]
+  findChange("fracture", "thermal", 1, Core.MODES, (_, before) => before.endsWith("8")),
+  findChange("wave", "granular", 1, Core.MODES, after => after.endsWith("8")),
+  findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
 ];
 
 await mkdir(output, { recursive: true });
@@ -20,9 +37,10 @@ const browser = await chromium.launch({ executablePath: chrome, headless: true }
 const target = path.join(output, "tempus-agit-minute-transitions-v070.mp4");
 const movie = [];
 try {
-  for (const [time, from, to] of examples) {
+  for (const { boundary, from, to, rotationMinutes, enabledModes } of examples) {
+    const time = Core.formatClock(new Date(boundary));
     const page = await browser.newPage({
-      timezoneId: "America/New_York", viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
+      timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
     });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -35,11 +53,21 @@ try {
 
     const before = from === "fracture" || from === "voidfracture" ? 1.5 : 6.2;
     const after = 10 - before;
-    const boundary = Date.parse(`2026-01-01T${time}:00-05:00`);
     const url = pathToFileURL(path.join(repo, "index.html"));
     url.search = new URLSearchParams({
-      cadence: "minute", format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
+      format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
     });
+    // Configure the actual settings controls and reload on the recorded
+    // clock. The two-minute rollover uses the same persisted policy as users.
+    if (rotationMinutes !== 1 || enabledModes !== Core.MODES) {
+      await page.goto(pathToFileURL(path.join(repo, "index.html")).href + "?mode=thermal&p=0");
+      await page.evaluate(() => window.__tempusOpenSettings());
+      await page.locator("#rotation-minutes").fill(String(rotationMinutes));
+      await page.locator("#rotation-minutes").blur();
+      for (const option of await page.locator('input[name="enabled-mode"]').all()) {
+        await option.setChecked(enabledModes.includes(await option.getAttribute("value")));
+      }
+    }
     await page.goto(url.href);
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
