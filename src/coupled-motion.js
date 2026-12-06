@@ -121,7 +121,7 @@
     return Math.max(0, Math.min(1, progress * 37.5, (1 - progress) * 37.5));
   }
 
-  function plate(ctx, geometry, glyph, colors, fillOpacity = 1) {
+  function plate(ctx, geometry, glyph, colors, fillOpacity = 1, outline = true) {
     ctx.font = geometry.font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -130,9 +130,11 @@
     ctx.globalAlpha = alpha * fillOpacity;
     ctx.fillText(glyph.char, glyph.cx, geometry.baseline);
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = colors.cyan;
-    ctx.lineWidth = Math.max(0.9, geometry.pitch * 0.009);
-    ctx.strokeText(glyph.char, glyph.cx, geometry.baseline);
+    if (outline) {
+      ctx.strokeStyle = colors.cyan;
+      ctx.lineWidth = Math.max(0.9, geometry.pitch * 0.009);
+      ctx.strokeText(glyph.char, glyph.cx, geometry.baseline);
+    }
   }
 
   function line(ctx, x1, y1, x2, y2) {
