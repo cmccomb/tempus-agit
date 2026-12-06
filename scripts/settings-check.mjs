@@ -32,8 +32,8 @@ try {
   }
 
   const options = await page.locator('input[name="enabled-mode"]').evaluateAll(inputs => inputs.map(input => input.value));
-  if (options.length !== 28 || options.join(",") !== Catalog.MODES.join(",")) {
-    throw new Error(`Expected 28 selectable modes in catalog order: ${options.join(",")}`);
+  if (options.length !== Catalog.MODES.length || options.join(",") !== Catalog.MODES.join(",")) {
+    throw new Error(`Expected ${Catalog.MODES.length} selectable modes in catalog order: ${options.join(",")}`);
   }
   await page.selectOption("#color-scheme", "oxide");
   await page.locator("#rotation-minutes").fill("2");
