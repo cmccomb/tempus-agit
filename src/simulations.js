@@ -2637,9 +2637,8 @@
           right: Math.max(...ledge.map((point) => point.x)),
           bottom: Math.max(...ledge.map((point) => point.y))
         }))
-        .filter((ledge) => ledge.right - ledge.left >= grainRadius * 2.6 || ledge.points.length >= 2)
         .sort((a, b) => (b.points.length + b.bottom / h) - (a.points.length + a.bottom / h));
-      const selectedLedges = viableLedges.slice(0, 8);
+      const selectedLedges = viableLedges;
       if (!selectedLedges.length) {
         selectedLedges.push({ points: component.points, left: component.left, right: component.right, bottom: component.bottom });
       }
