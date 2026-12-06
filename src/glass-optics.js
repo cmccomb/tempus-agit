@@ -172,7 +172,7 @@
     const light = Math.min(1, progress * 17, (1 - progress) * 17);
     const span = pitch * 1.05;
     const travel = 0.5 - 0.5 * Math.cos(2 * Math.PI * progress);
-    const center = geo.digits[0].cx + travel * (geo.digits[3].cx - geo.digits[0].cx);
+    const center = geo.glyphs[0].cx + travel * (geo.glyphs[3].cx - geo.glyphs[0].cx);
     let crossings = 0,
       reflections = 0;
     ctx.save();

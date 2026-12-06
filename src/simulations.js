@@ -1908,7 +1908,11 @@
   let fractureSolverCache = null;
 
   function createMechanicalSolver(mask, bounds, seed, w, h, kind) {
-    const step = Math.max(12, Math.round(Math.min(w, h) / 56));
+    const viewportStep = Math.max(12, Math.round(Math.min(w, h) / 56));
+    // Keep at least three samples across the font's 0.16 em cutter stroke.
+    const fontSize = (mask.voidMask ?? mask).fontSize;
+    const fontStep = fontSize ? Math.max(3, Math.round(fontSize / 23)) : viewportStep;
+    const step = Math.min(viewportStep, fontStep);
     const mesh = lattice(mask, step);
     const pointIndex = new Map();
     const primaryComponent = mesh.components.reduce((largest, component) => (
@@ -2550,7 +2554,7 @@
     const contains = (x, y) => x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom
       && !voidMask.contains(x, y);
     const points = (step) => {
-      const roundedStep = Math.max(5, Math.round(step));
+      const roundedStep = Math.max(3, Math.round(step));
       if (pointCache.has(roundedStep)) return pointCache.get(roundedStep);
       const result = [];
       let gy = 0;

@@ -130,6 +130,10 @@ Useful deterministic URLs include:
 ?start=2026-01-01T12:34:00&rate=7.5
 ```
 
+## Clock font
+
+[Tempus Round](fonts/tempus-round/README.md) supplies the clock readout and simulation geometry. Edit the cutter paths there to update the font for both the browser and macOS builds.
+
 ## macOS display app
 
 ```sh
