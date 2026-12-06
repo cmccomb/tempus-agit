@@ -47,7 +47,7 @@ test("the directional front fills separate numeral material without crossing gap
   assert.deepEqual(solve(grid, 752).labels, labels);
 });
 
-test("core-out cooling produces large core grains and a fine rim without replacing captured cells", () => {
+test("cold mold walls and counters freeze before stroke cores and retain fine chill grains", () => {
   const bounds = { left: 0, top: 0, width: 135, height: 95 };
   const grid = materialGrid(
     {
@@ -66,11 +66,19 @@ test("core-out cooling produces large core grains and a fine rim without replaci
   const columns = accepted.filter((site) => site.family === "columnar");
   const rim = accepted.filter((site) => site.family === "rim");
 
-  assert.ok(core.length > 3 && columns.length > 12 && rim.length > columns.length);
-  assert.ok(Math.min(...core.map((site) => site.birth)) < Math.min(...columns.map((site) => site.birth)));
-  assert.ok(Math.min(...columns.map((site) => site.birth)) < Math.min(...rim.map((site) => site.birth)));
-  assert.ok(core.every((site) => state.depth[site.site] < 0.3));
-  assert.ok(rim.every((site) => state.depth[site.site] >= 0.82));
+  assert.ok(core.length > 2 && columns.length > 12 && rim.length > columns.length);
+  const firstBirth = cohort => Math.min(...cohort.map(site => site.birth));
+  assert.ok(firstBirth(rim) < firstBirth(columns) && firstBirth(columns) < firstBirth(core));
+  assert.ok(core.every(site => state.depth[site.site] >= 0.65));
+  assert.ok(rim.every(site => state.depth[site.site] < 0.17));
+  const nearest = (x, y) => grid.cells.reduce((best, cell, i) =>
+    Math.hypot(cell.x - x, cell.y - y) < Math.hypot(grid.cells[best].x - x, grid.cells[best].y - y) ? i : best, 0);
+  for (const x of [0, 16]) {
+    const wall = nearest(x, 48), interior = nearest(8, 48);
+    assert.ok(state.liquidus[wall] < state.liquidus[interior]);
+    assert.ok(state.time[wall] + 3 < state.time[interior]);
+  }
+  assert.ok(state.depth[nearest(104, 48)] > state.depth[nearest(80, 48)]);
   for (const [i, site] of state.sites.entries()) {
     const thresholdTime = state.liquidus[site.site] + site.undercooling / 3;
     if (site.birth === undefined) {
@@ -87,7 +95,7 @@ test("core-out cooling produces large core grains and a fine rim without replaci
     const areas = cohort.map((site) => site.area).sort((a, b) => a - b);
     return areas[Math.floor(areas.length / 2)];
   };
-  assert.ok(medianArea(core) > medianArea(columns));
+  assert.ok(medianArea(core) > medianArea(rim));
   assert.ok(medianArea(columns) > medianArea(rim));
   assert.equal(
     accepted.reduce((sum, site) => sum + site.area, 0),
