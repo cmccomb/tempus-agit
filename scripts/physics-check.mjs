@@ -54,6 +54,31 @@ try {
   }
   console.log("reaction", JSON.stringify(reaction));
 
+  for (const clock of ["12:34", "08:06", "20:58"]) {
+    const reactionFieldRest = await visit("reactionfield", 0, clock);
+    const reactionFieldContact = await visit("reactionfield", 0.25, clock);
+    const reactionFieldLate = await visit("reactionfield", 0.92, clock);
+    const reactionFieldStates = [reactionFieldRest, reactionFieldContact, reactionFieldLate];
+    if (reactionFieldStates.some((state) => !state?.seedInConnectedExterior
+        || state.seedDistanceCells < 3 || state.seedDistanceCells > 7
+        || state.seedXNormalized < 0.25 || state.seedXNormalized > 0.75
+        || state.seedYNormalized < 0.25 || state.seedYNormalized > 0.75
+        || state.localizedSeedCellCount < 4 || state.localizedSeedCellCount > 24
+        || state.numeralObstacleCellCount <= 0
+        || state.exteriorCellCount <= state.numeralObstacleCellCount
+        || state.boundaryStimulusCount !== 0
+        || state.separatorObstacleCellCount !== 0
+        || state.filledFontOverlay !== false)
+      || reactionFieldRest.excitedCellCount !== 0
+      || reactionFieldRest.firstInteractionSeconds !== null
+      || reactionFieldContact.firstInteractionSeconds == null
+      || reactionFieldContact.firstInteractionSeconds > 10
+      || reactionFieldLate.excitedCellCount <= 0) {
+      throw new Error(`External reaction must use one local exterior seed and remain active at ${clock}: ${JSON.stringify({ reactionFieldRest, reactionFieldContact, reactionFieldLate })}`);
+    }
+    console.log(`reactionfield-${clock}`, JSON.stringify({ reactionFieldRest, reactionFieldContact, reactionFieldLate }));
+  }
+
   const waveScattering = await visit("wavescattering", 0.5, "12:08");
   if (waveScattering?.solidCellCount <= 0
     || waveScattering.boundaryEdgeCount <= 0
