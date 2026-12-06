@@ -10,19 +10,25 @@
 
 A physical clock in which numerals become solved fields, domains, vessels, obstacles, and structures.
 
-[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/download/v0.7.0/Tempus-Agit-0.7.0-macOS-universal.zip) · [Run locally](#run) · [Review the physics](#physics-not-effects) · [Build from source](#macos-display-app)
+[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/download/v0.8.0/Tempus-Agit-0.8.0-macOS-universal.zip) · [Run locally](#run) · [Review the physics](#physics-not-effects) · [Build from source](#macos-display-app)
+
+<img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts traveling through and scattering around the four numeral obstacles in Tempus Agit">
 
 </div>
 
-![Contact sheet showing all 17 Tempus Agit simulations](docs/media/tempus-agit-overview.png)
+### All seventeen experiments, in motion
+
+<p align="center">
+  <img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated labeled grid showing all 17 solver-driven Tempus Agit simulation modes">
+</p>
 
 ---
 
 ## Install on macOS
 
-[Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.7.0/Tempus-Agit-0.7.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
+[Download the universal Mac app](https://github.com/cmccomb/tempus-agit/releases/download/v0.8.0/Tempus-Agit-0.8.0-macOS-universal.zip), unzip it, and open **Tempus Agit**. The same bundle runs on Apple silicon and Intel Macs with macOS 13 or later. Because the public build is locally signed rather than notarized, macOS may require Control-click → **Open** on first launch.
 
-Tempus Agit fills the active display and leaves with Escape or Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
+Tempus Agit fills the active display. Open Settings with Command-,; close Settings with Escape; quit with Command-Q. It is currently a stand-alone display app rather than a ScreenSaverEngine plug-in.
 
 ## The premise
 
@@ -72,7 +78,7 @@ These are honest real-time, reduced-order experiments. They are appropriate for 
 
 ## Minute boundaries
 
-Experiments still reset on exact minute boundaries, but the screen no longer fades to black. A 1.45-second field handoff preserves the outgoing solved frame while staggered spatial bands reveal the incoming experiment beneath it. The same timing applies to every solver, including fixed-mode resets and changes between geometry categories.
+Experiments still reset on exact minute boundaries, but the screen no longer fades to black. For ordinary mode changes, the geometry-aware handoff begins during the final 4.7 seconds of the outgoing minute, selects the prepared mode at `:00`, and completes its reveal two seconds later. Fracture modes retain their final failed pose through the tick before recovering into the new geometry. A held mode resets its solver directly at the minute boundary.
 
 Electrostatics solves a 160-column Dirichlet problem with the numeral conductors held at ground while the surrounding boundary ramps from 0 to 120 V. Field lines are traced from the solved potential gradient; no decorative ripple or moving charge proxy is added.
 
@@ -81,10 +87,11 @@ Field diagnostics are selected by the governing state rather than added as gener
 ## Controls
 
 - **Clock:** `HH:MM` or compact `HH:MM:SS` in the header.
-- **Selection:** fixed, or reproducibly randomized each minute, hour, or day.
+- **Selection:** enable any subset of modes and choose a positive whole number of minutes between reproducible automatic changes. One enabled mode behaves as fixed.
 - **Experiment:** always one complete minute.
+- **Color:** Mineral, Oxide, or Nocturne; each palette preserves cool/low and warm/high physical values.
 - **View:** restrained museum presentation or technical annotations.
-- **Keyboard:** `S` opens settings, `F` enters fullscreen, and Space advances a fixed experiment.
+- **Keyboard:** `S` or `⌘,` opens settings and `F` enters fullscreen.
 
 The optional seconds display does not change the simulated `HH:MM` geometry or restart the solver.
 
@@ -114,7 +121,7 @@ Useful deterministic URLs include:
 ```text
 ?mode=internalflow&view=technical
 ?mode=voidfracture&p=0.75&view=technical
-?cadence=minute&format=seconds
+?format=seconds
 ?start=2026-01-01T12:34:00&rate=7.5
 ```
 
@@ -125,7 +132,7 @@ npm run build:mac
 open "build/Tempus Agit.app"
 ```
 
-The native wrapper uses WKWebView, fills the active display, and exits with Escape or Command-Q. It is a stand-alone display application rather than a ScreenSaverEngine plug-in.
+The native wrapper uses WKWebView, fills the active display, exposes a standard macOS Settings command, and exits with Command-Q. It is a stand-alone display application rather than a ScreenSaverEngine plug-in.
 
 ## Name
 
