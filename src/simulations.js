@@ -1052,7 +1052,7 @@
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
       }
     }
-    drawGridBoundary(
+    if (!env.geometry?.rim) drawGridBoundary(
       ctx,
       state.solid,
       state.columns,
@@ -1107,7 +1107,10 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wavescattering");
     const state = waveScatteringState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? COLORS.paper : null
+    });
     const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
     const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.wavescattering = {
@@ -1596,7 +1599,10 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "reactionfield");
     const state = reactionFieldState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? COLORS.cyan : null
+    });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let excitationSum = 0;
@@ -1627,7 +1633,7 @@
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
       }
     }
-    drawGridBoundary(
+    if (!env.sharedRim) drawGridBoundary(
       ctx,
       state.solid,
       state.columns,
