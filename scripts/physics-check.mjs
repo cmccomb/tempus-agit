@@ -510,6 +510,80 @@ try {
       throw new Error(`Compact numeral mesh failed at ${viewport.width}px: ${JSON.stringify({ cutout, solid })}`);
     }
   }
+
+  for (const [width, height, clock] of [[1280, 720, "08:08"], [2240, 1260, "12:48"], [640, 380, "14:01"]]) {
+    await page.setViewportSize({ width, height });
+    for (const mode of ["waterfill", "watertank"]) {
+      const start = new Date(2026, 0, 1, ...clock.split(":").map(Number), 0).getTime();
+      const url = new URL(`http://127.0.0.1:${port}/`);
+      url.search = new URLSearchParams({ mode, start: new Date(start).toISOString(), ui: "0" });
+      await page.goto(url.href, { waitUntil: "networkidle" });
+      const frames = await page.evaluate(async ({ start, mode }) => {
+        const api = window.ChronoSimulations;
+        const draw = api.draw;
+        let contrast;
+        api.draw = (selectedMode, scene) => {
+          const readout = draw(selectedMode, scene);
+          // The left-hand zero of 08 08 has an open counter. Sample at its
+          // center and in the ambient field, in the mode's actual coordinates.
+          const slot = scene.mask.slots[0];
+          if (scene.displayText === "08 08" && scene.progress > 0.97) {
+            const x = (slot.left + slot.right) / 2;
+            const y = (scene.mask.bounds.top + scene.mask.bounds.bottom) / 2;
+            const { dx, dy } = scene.geometry.plateDisplacement?.(0, x, y) || { dx: 0, dy: 0 };
+            const color = (px, py) => Array.from(scene.ctx.getImageData(
+              Math.floor(px * scene.dpr), Math.floor(py * scene.dpr), 1, 1).data).join(",");
+            contrast = { open: !scene.mask.contains(x, y), matchesField: color(x + dx, y + dy) === color(19, y + dy) };
+          }
+          return readout;
+        };
+        try {
+          const result = [];
+          for (let i = 0; i <= 120; i++) {
+            const seconds = Math.min(i / 2, 59.95);
+            await window.__chronoCaptureFrame(start + seconds * 1000);
+            result.push({ seconds, contrast, ...api.getTelemetry(mode) });
+          }
+          return result;
+        } finally {
+          api.draw = draw;
+        }
+      }, { start, mode });
+      const first = frames[0];
+      const last = frames.at(-1);
+      if (clock === "08:08" && (!last.contrast?.open || !last.contrast?.matchesField)) {
+        throw new Error(`${mode} flooded numeral material across an open counter: ${JSON.stringify(last.contrast)}`);
+      }
+      if (mode === "waterfill") {
+        if (first.amount !== 0 || frames[40].occupiedFraction < 0.30 || frames[40].occupiedFraction > 0.44
+            || last.perDigitFill.some(fraction => fraction < 0.97) || last.occupiedFraction < 0.95
+            || frames.some((f, i) => f.inletCount !== 4 || f.outsideAmount !== 0 || Math.abs(f.massResidual) > 1e-7
+              || (i && frames[i - 1].amount > f.amount + 1e-8))) {
+          throw new Error(`Water must progress through the four separate vented numeral vessels at ${width}px`);
+        }
+        console.log(`waterfill ${width}px, ${clock}: volume fraction ${first.occupiedFraction} → ${last.occupiedFraction}`);
+      } else {
+        if (first.volume !== 0 || first.bodies.some(b => !b.floorContact || b.risePx !== 0 || b.tension !== 0)
+            || last.bodies.some(b => b.floorContact || b.risePx < last.pitchPx * 0.14 || b.tension <= 0)
+            || frames[20].bodies.some(b => b.tension !== 0)
+            || last.surfacePx >= height * 0.22 || Math.abs(last.massResidual) > 1e-7
+            || frames.some((f, i) => Math.abs(f.massResidual) > 1e-7
+              || (i && frames[i - 1].volume > f.volume)
+              || f.bodies.some((b, slot) => !Number.isFinite(b.angle) || Math.abs(b.angle) > 0.24
+                || b.floorGapPx < -0.35 || b.tetherPx > b.limitPx + 0.02
+                || (b.tetherPx < b.limitPx - 0.08 && b.tension > 0)
+                || (slot && f.bodies[slot - 1].rightPx >= b.leftPx)))) {
+          throw new Error(`Tank fill, rigid-body bounds or unilateral tether failed at ${width}px, ${clock}`);
+        }
+        const motion = frames.flatMap(f => f.bodies).map(b => b.vyPitchPerS);
+        if (Math.min(...motion) > -0.015 || Math.max(...motion) < 0.002) {
+          throw new Error(`Tank needs an actual upward and return motion at ${width}px, ${clock}`);
+        }
+        console.log(`watertank ${width}px, ${clock}: surface ${first.surfacePx} → ${last.surfacePx}px; four taut tethers`);
+      }
+    }
+  }
+
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
 } finally {
