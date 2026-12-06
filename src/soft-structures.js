@@ -238,9 +238,11 @@
       direction[i] = residual[i] * inverse[i];
       norm += direction[i] * residual[i];
     }
-    const tolerance = Math.max(1e-13, norm * 1e-10);
+    const initialNorm = norm;
+    const tolerance = Math.max(1e-13, initialNorm * 1e-10);
+    const iterations = state.faceLoad ? 1800 : 380;
     let iteration = 0;
-    for (; iteration < 380 && norm > tolerance; iteration++) {
+    for (; iteration < iterations && norm > tolerance; iteration++) {
       multiply(state, direction, product);
       let curvature = 0;
       for (let i = 0; i < u.length; i++) curvature += direction[i] * product[i];
@@ -259,7 +261,7 @@
       if ((iteration & 15) === 15) yield;
     }
     state.iterations = iteration;
-    state.residualNorm = Math.sqrt(norm);
+    state.residualNorm = initialNorm > 0 ? Math.sqrt(norm / initialNorm) : 0;
   }
 
   function faceNodes(nodes, ids) {
