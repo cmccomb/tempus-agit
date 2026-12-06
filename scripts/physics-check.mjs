@@ -181,14 +181,15 @@ try {
 
   const warmMelt = await visit("solidification", 0.025, "12:48");
   const earlyGrains = await visit("solidification", 0.19, "12:48");
-  const fineGrains = await visit("solidification", 0.54, "12:48");
+  const middleGrains = await visit("solidification", 0.54, "12:48");
+  const fineGrains = await visit("solidification", 0.81, "12:48");
   const frozen = await visit("solidification", 0.94, "12:48");
-  if (warmMelt.solid !== 0 || earlyGrains.nuclei <= 0 || fineGrains.bulkNuclei <= earlyGrains.bulkNuclei
+  if (warmMelt.solid !== 0 || earlyGrains.nuclei <= 0 || earlyGrains.rimNuclei !== 0 || fineGrains.rimNuclei <= middleGrains.rimNuclei
     || fineGrains.deepestSolid > fineGrains.coolingFront || fineGrains.solidPercent <= earlyGrains.solidPercent
-    || frozen.solidPercent !== 100 || frozen.boundaryEdges <= fineGrains.boundaryEdges) {
+    || frozen.solidPercent !== 100 || frozen.boundaryEdges < fineGrains.boundaryEdges) {
     throw new Error("Solidification must form new fine grains in liquid behind the front and retain their boundaries");
   }
-  console.log("solidification: liquid start, increasing bulk nucleation, and persistent boundaries");
+  console.log("solidification: liquid start, center-first growth, fine rim, and persistent boundaries");
   for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     const cutout = await visit("voidcompression", 0.35, "06:48");

@@ -59,7 +59,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Ray optics | — | Refraction through solid glass digits and air-filled counters. A rotating beam maps ray density onto a receiver. |
 | Coupled pendulums | Two spring-coupled pairs of rigid numeral plates exchange energy. Their ink areas and radii of gyration determine mass and inertia. | — |
 | Magnetism | A zero-temperature random-field Ising lattice reverses in avalanches during a full applied-field cycle. | — |
-| Directional solidification | A prescribed top-down thermal gradient cools liquid numeral strokes. Early grains nucleate near the chill face. As the remaining liquid cools, bulk sites reach their heterogeneous nucleation thresholds and form finer grains between existing fronts. Grain boundaries persist after they meet. | — |
+| Directional solidification | A prescribed temperature field cools Tempus Round strokes from their cores outward. Sparse central nuclei grow into coarse grains, aligned growth forms the intermediate columns, and many small grains nucleate near the walls. Boundaries persist after impingement. | — |
 | Foam | A dense, sealed 2-D foam evolves through slow gas exchange and film relaxation. Thin films can rupture in one step and merge adjacent bubbles, while the numeral walls confine the gas. | — |
 | Actuated motion | Four glyph-mass carriages coupled by five parallel spring–damper links, driven at the left and anchored at the right. A frequency sweep gives way to free decay. | — |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
