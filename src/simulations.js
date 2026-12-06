@@ -468,7 +468,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermal");
     const state = thermalState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active, steadyEdge: true });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let meanTemperature = 0;
@@ -1550,7 +1550,7 @@
   function drawAerodynamics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     const state = aerodynamicsState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth, steadyEdge: true });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const kinematicViscosity = (0.518 - 0.5) / 3;
@@ -1579,7 +1579,7 @@
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.4, cellHeight + 0.4);
       }
     }
-    drawGridBoundary(
+    if (!env.edgeContinuity) drawGridBoundary(
       ctx,
       state.solid,
       state.columns,

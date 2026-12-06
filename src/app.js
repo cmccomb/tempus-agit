@@ -54,6 +54,7 @@
   let selectedMode = "";
   let lastScene = null;
   let transitionState = null;
+  let steadyEdge = null;
   let plannedSelection = null;
 
   const runtimeStart = performance.now();
@@ -234,6 +235,7 @@
     plannedSelection = null;
     endTransition();
     lastScene = null;
+    steadyEdge = null;
   }
 
   function resize() {
@@ -256,6 +258,7 @@
     clearTransitionMetadata();
     currentMaskKey = "";
     lastScene = null;
+    steadyEdge = null;
   }
 
   function virtualNow(frameTime) {
@@ -333,6 +336,7 @@
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
     const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
+    if (steadyEdge?.mode !== mode) steadyEdge = null;
     // Capture the incoming domain at its actual initial condition. During
     // pickup the solver advances on the same source clock as steady playback.
     const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
@@ -378,9 +382,11 @@
       selectionContract,
       interpolate,
       seek: manualNowMs !== null || progressOverride !== null,
+      edgeContinuity: steadyEdge,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
+    Transitions.paintSteadyEdge(scene, steadyEdge);
     if (transitionState) {
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
@@ -449,6 +455,7 @@
     }) : null;
     transitionState = {
       snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
+      edgeContinuity: digits ? steadyEdge : null,
       revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
       sourceColors: Transitions.sampleBoundaryColors(source, snapshot ? [snapshot] : [canvas, foreground],
@@ -467,6 +474,7 @@
       const state = transitionState;
       state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, true);
       Transitions.plan(state, () => captureNewDigits(scene, state));
+      steadyEdge = Transitions.prepareSteadyEdge(state, width, height, dpr, Simulations.COLORS) || steadyEdge;
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);

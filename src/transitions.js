@@ -191,6 +191,7 @@
     return {
       loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
       wall: geometry.wall, plate, continuum,
+      steadyEdge: geometry.steadyEdge,
       edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
@@ -260,7 +261,7 @@
       const b = state.targetColors.get(slot) || a;
       const tone = blendColor(a, b, morph);
       for (const border of [false, true]) {
-        ctx.fillStyle = cssColor(blendColor(ink, tone, border ? 0.62 : 0.23));
+        ctx.fillStyle = cssColor(blendColor(ink, tone, border && !state.edgeContinuity ? 0.62 : 0.23));
         ctx.beginPath();
         for (const cell of digits[slot]) {
           if (!active[cell.at] || cell.neighbors.some(next => !active[next]) !== border) continue;
@@ -269,7 +270,23 @@
         }
         ctx.fill();
       }
+      const rim = state.edgeContinuity?.tones.get(slot);
+      if (rim && !state.exactRim) {
+        ctx.strokeStyle = cssColor(rim);
+        ctx.lineWidth = state.edgeContinuity.width;
+        ctx.beginPath();
+        for (const { at, x, y, neighbors } of digits[slot]) {
+          if (!active[at]) continue;
+          const right = x + cellWidth, bottom = y + cellHeight;
+          if (!active[neighbors[0]]) { ctx.moveTo(x, y); ctx.lineTo(x, bottom); }
+          if (!active[neighbors[1]]) { ctx.moveTo(right, y); ctx.lineTo(right, bottom); }
+          if (!active[neighbors[2]]) { ctx.moveTo(x, y); ctx.lineTo(right, y); }
+          if (!active[neighbors[3]]) { ctx.moveTo(x, bottom); ctx.lineTo(right, bottom); }
+        }
+        ctx.stroke();
+      }
     }
+    if (state.exactRim) drawEdge(ctx, state.target, state.edgeContinuity.tones, state.edgeContinuity.width);
   }
 
   function rgb(hex) {
@@ -670,6 +687,142 @@
     }
   }
 
+  function drawEdge(ctx, shape, tones, width) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    for (const [slot, tone] of tones) {
+      ctx.strokeStyle = cssColor(tone);
+      contours(ctx, shape.loops.filter(loop => loop.slot === slot), 0);
+    }
+    ctx.restore();
+  }
+
+  // Raster coverage of the real strokes, including thin subpixel walls at
+  // the current display scale. Use the middle of each native edge segment
+  // so brighter joins do not set the entire numeral's exposure.
+  function edgeCoverage(shape, w, h, dpr) {
+    const layer = document.createElement("canvas");
+    layer.width = Math.round(w * dpr);
+    layer.height = Math.round(h * dpr);
+    const ctx = layer.getContext("2d", { willReadFrequently: true });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const tones = new Map([...new Set(shape.loops.map(loop => loop.slot))].map(slot => [slot, [255, 255, 255]]));
+    drawEdge(ctx, shape, tones, shape.edgeWidth);
+    const pixels = ctx.getImageData(0, 0, layer.width, layer.height).data;
+    const perDigit = new Map();
+    for (const loop of shape.loops) {
+      if (!perDigit.has(loop.slot)) perDigit.set(loop.slot, []);
+      const values = perDigit.get(loop.slot);
+      for (let index = 0; index < loop.points.length; index++) {
+        const a = loop.points[index], b = loop.points[(index + 1) % loop.points.length];
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        if (length < 1) continue;
+        const nx = (b.y - a.y) / length, ny = (a.x - b.x) / length;
+        const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+        let peak = 0;
+        for (let offset = -2; offset <= 2; offset++) {
+          const px = Math.round((x + nx * offset) * dpr), py = Math.round((y + ny * offset) * dpr);
+          peak = Math.max(peak, pixels[(py * layer.width + px) * 4 + 3] || 0);
+        }
+        values.push(peak / 255);
+      }
+    }
+    for (const [slot, values] of perDigit) {
+      values.sort((a, b) => a - b);
+      perDigit.set(slot, Math.max(0.25, values[Math.floor(values.length / 2)] || 0.5));
+    }
+    return perDigit;
+  }
+
+  function tintAtContrast(ink, tone, contrast) {
+    const scale = contrast / Math.max(1, luma(tone) - luma(ink));
+    return blendColor(ink, tone, scale).map(channel => Core.clamp(channel, 0, 255));
+  }
+
+  function prepareSteadyEdge(state, w, h, dpr, colors) {
+    const cross = state.cross;
+    if (!cross || !state.target.steadyEdge || cross.targetFamily !== "cells"
+      || !["smooth", "continuum"].includes(cross.sourceFamily)) return null;
+    const ink = rgb(colors.ink);
+    const sourceCoverage = edgeCoverage(cross.bridge, w, h, dpr);
+    const targetCoverage = edgeCoverage(state.target, w, h, dpr);
+    const source = state.sourceColors, target = state.targetColors;
+    const tones = new Map(), levels = new Map();
+    for (const [slot, coverage] of targetCoverage) {
+      const a = source.get(slot) || target.get(slot) || rgb(colors.cyanDim);
+      const b = target.get(slot) || a;
+      const contrast = (luma(a) - luma(ink)) * (sourceCoverage.get(slot) || 1);
+      levels.set(slot, contrast);
+      tones.set(slot, tintAtContrast(ink, b, contrast / coverage));
+    }
+    const anchor = { mode: state.toMode, width: state.target.edgeWidth, tones, levels, shape: state.target };
+    const ys = [...cross.bridge.loops, ...state.target.loops].flatMap(loop => loop.points.map(p => p.y));
+    cross.edgeContinuity = {
+      anchor, sourceCoverage, targetCoverage, source, target,
+      appearance: cross.bridge.plate?.filled ? 0.36 : 0,
+      top: Math.min(...ys), bottom: Math.max(...ys)
+    };
+    cross.arrival.edgeContinuity = anchor;
+    cross.arrival.exactRim = true;
+    return anchor;
+  }
+
+  function paintContinuousConversion(ctx, cross, progress, w, h, colors) {
+    const edge = cross.edgeContinuity;
+    if (progress === 1) {
+      paintNative(ctx, cross.arrival, revealMs, colors, 1, 1, 1);
+      return;
+    }
+    if (progress === 0) {
+      paintNative(ctx, cross.numerals, revealMs, colors, 1, 1, 1);
+      return;
+    }
+    const seam = 12;
+    const row = mix(edge.top - seam, edge.bottom + seam, progress);
+    const first = row - seam, last = row + seam;
+    cross.bridgeLayer ??= quietEndpoint(ctx, cross.numerals, w, h, colors);
+    cross.arrivalLayer ??= quietEndpoint(ctx, cross.arrival, w, h, colors);
+    for (const [y, end, layer] of [[0, first, cross.arrivalLayer], [last, h, cross.bridgeLayer]]) {
+      if (end <= y) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, y, w, end - y);
+      ctx.clip();
+      ctx.drawImage(layer, 0, 0, w, h);
+      ctx.restore();
+    }
+    const ink = rgb(colors.ink), tones = new Map();
+    for (const [slot, level] of edge.anchor.levels) {
+      const from = edge.source.get(slot) || edge.anchor.tones.get(slot);
+      const to = edge.target.get(slot) || from;
+      const coverage = mix(edge.sourceCoverage.get(slot) || 1, edge.targetCoverage.get(slot), 0.5);
+      tones.set(slot, tintAtContrast(ink, blendColor(from, to, 0.5), level / coverage));
+    }
+    // The two intact representations share a narrow moving strip where
+    // their corresponding outlines join. No whole numeral fades out.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, first, w, last - first);
+    ctx.clip();
+    paintContours(ctx, cross.conversion, revealMs, colors, 0.5, 1, {
+      tones,
+      fill: edge.appearance * 0.5,
+      progressAt: (a, b) => 1 - Core.smoothstep(first + 4, last - 4, (a.y + b.y) / 2)
+    });
+    ctx.restore();
+  }
+
+  function paintSteadyEdge(scene, anchor) {
+    if (!anchor || !scene.geometry.steadyEdge) return;
+    if (anchor.grid !== scene.geometry.active) {
+      anchor.grid = scene.geometry.active;
+      if (anchor.shape.cells.active !== anchor.grid) anchor.shape = capture(scene);
+    }
+    drawEdge(scene.fg, anchor.shape, anchor.tones, anchor.width);
+  }
+
   function quietEndpoint(ctx, pair, w, h, colors) {
     const layer = document.createElement("canvas");
     layer.width = ctx.canvas.width;
@@ -691,6 +844,10 @@
       return elapsed >= numeralEnd ? "registered" : elapsed >= numeralStart ? "numerals" : "";
     }
     const progress = Core.smoothstep(conversionStart, reveal, elapsed);
+    if (cross.edgeContinuity) {
+      paintContinuousConversion(ctx, cross, progress, w, h, colors);
+      return "representation";
+    }
     cross.bridgeLayer ??= quietEndpoint(ctx, cross.numerals, w, h, colors);
     cross.arrivalLayer ??= quietEndpoint(ctx, cross.arrival, w, h, colors);
     // The contours here already refer to the same four digits. Opaque ink
@@ -735,7 +892,7 @@
       : elapsed < 1150 ? "withdraw" : elapsed < morphStart ? "recover" : elapsed < morphEnd ? "morph" : "reveal";
   }
 
-  function paintContours(ctx, state, elapsed, colors, morph, recover) {
+  function paintContours(ctx, state, elapsed, colors, morph, recover, edge) {
     const sourceColors = state.sourceColors;
     const tones = [...sourceColors.values()];
     const latticeTone = tones.length
@@ -750,9 +907,9 @@
     for (const [slot, curves] of state.byDigit) {
       const a = sourceColors.get(slot) || state.targetColors.get(slot);
       const b = state.targetColors.get(slot) || a;
-      const tone = blendColor(a, b, morph);
+      const tone = edge?.tones.get(slot) || blendColor(a, b, morph);
       const plate = state.source.plate && state.target.plate;
-      const fill = plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph);
+      const fill = edge?.fill ?? (plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph));
       ctx.strokeStyle = cssColor(tone);
       if (fill) ctx.fillStyle = cssColor(blendColor(rgb(colors.ink), tone, fill));
       if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
@@ -762,8 +919,9 @@
         for (const { from, to } of curves.pairs) {
           for (let i = 0; i < from.length; i++) {
             const a = from[i], b = to[i];
-            const x = mix(a.x + (a.dx || 0) * (1 - recover), b.x + (b.dx || 0), morph);
-            const y = mix(a.y + (a.dy || 0) * (1 - recover), b.y + (b.dy || 0), morph);
+            const progress = edge?.progressAt ? edge.progressAt(a, b) : morph;
+            const x = mix(a.x + (a.dx || 0) * (1 - recover), b.x + (b.dx || 0), progress);
+            const y = mix(a.y + (a.dy || 0) * (1 - recover), b.y + (b.dy || 0), progress);
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
@@ -776,5 +934,6 @@
   }
 
   return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
+    prepareSteadyEdge, paintSteadyEdge,
     revealMs, durationMs, digitMorphMs, digitDurationMs };
 });
