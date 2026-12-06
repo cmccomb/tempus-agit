@@ -34,27 +34,30 @@ test("the driven chain transmits motion, loses energy after release, and replays
   assert.deepEqual(chain.x, original);
 });
 
-test("matched pendulums exchange energy through their spring and conserve it without damping", () => {
-  const plate = { x: 10, y: 30, mass: 0.7, radius2: 60, minX: 0, maxX: 20 };
-  const pair = pendulums.newPair(plate, { ...plate, x: 40, minX: 30, maxX: 50 }, 30);
-  const bodyEnergy = (i) => {
-    const p = pair.bodies[i];
-    return 0.5 * p.inertia * pair.v[i] ** 2 + p.g.mass * 9.81 * p.d * (1 - Math.cos(pair.theta[i]));
-  };
-  const total = () => {
-    const [a, b] = pair.bodies.map((p, i) => pendulums.joint(p, pair.theta[i]));
-    return bodyEnergy(0) + bodyEnergy(1) + 0.5 * pair.k * (Math.hypot(a.x - b.x, a.y - b.y) - pair.rest) ** 2;
-  };
-  const initial = total();
-  let transfer = 0,
-    drift = 0;
-  for (let n = 1; n <= 360; n++) {
-    pendulums.advance(pair, n / 10, false);
-    transfer = Math.max(transfer, bodyEnergy(1) / initial);
-    drift = Math.max(drift, Math.abs(total() / initial - 1));
+test("the pendulum chain transmits an hour-side impulse through the gap and preserves energy without damping", () => {
+  const plates = [10, 40, 83, 113].map(x => ({ x, y: 30, mass: 0.7, radius2: 60, minX: x - 10, maxX: x + 10 }));
+  const chain = pendulums.newChain(plates, 30);
+  const disconnected = pendulums.newChain(plates, 30);
+  disconnected.links.splice(1, 1);
+  assert.deepEqual(chain.links.map(({ a, b }) => [a + 1, b + 1]), [[1, 2], [2, 3], [3, 4]]);
+  assert.ok(chain.links[1].rest > chain.links[0].rest);
+  assert.equal(chain.v[2], 0);
+  assert.equal(chain.v[3], 0);
+  const initial = pendulums.energy(chain);
+  let farSwing = 0;
+  let drift = 0;
+  for (let n = 1; n <= 450; n++) {
+    pendulums.advance(chain, n / 10, false);
+    farSwing = Math.max(farSwing, Math.abs(chain.theta[3]));
+    drift = Math.max(drift, Math.abs(pendulums.energy(chain) / initial - 1));
   }
-  assert.ok(transfer > 0.95, String(transfer));
+  pendulums.advance(disconnected, 45, false);
+  assert.deepEqual(disconnected.theta.slice(2), [0, 0]);
+  assert.ok(farSwing > 0.035, String(farSwing));
   assert.ok(drift < 0.025, String(drift));
+  const damped = pendulums.newChain(plates, 30);
+  pendulums.advance(damped, 60);
+  assert.ok(pendulums.energy(damped) < initial * 0.01);
 });
 
 test("ray tracing through a parallel slab preserves direction and gives the Snell-law offset", () => {
