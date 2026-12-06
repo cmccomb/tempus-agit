@@ -1824,17 +1824,46 @@
       const channelForEndpoint = (cell, manifoldRow, pipeIndex, inletSide) => {
         const x = cell % columns;
         const y = Math.floor(cell / columns);
-        const halfWidth = 2;
-        markRectangle(
-          x - halfWidth,
-          x + halfWidth,
-          Math.min(y, manifoldRow),
-          Math.max(y, manifoldRow),
-          pipeIndex
-        );
+        const inward = inletSide ? 1 : -1;
+        // Fit a local inscribed circle within one small neighborhood of the
+        // endpoint. Measuring inward avoids sizing a bore from the single
+        // raster cell at a rounded tip or from the whole glyph width.
+        let radiusSquared = 0;
+        let centerX = x;
+        for (let depth = 1; depth <= 6; depth += 1) {
+          const cy = y + depth * inward;
+          for (let dx = -5; dx <= 5; dx += 1) {
+            if (dx * dx + depth * depth > 36) continue;
+            const cx = x + dx;
+            if (cx < 0 || cx >= columns || cy < 0 || cy >= rows
+                || componentForCell[cy * columns + cx] !== pipeIndex) continue;
+            let clearance = 6 ** 2;
+            for (let sy = cy - 6; sy <= cy + 6; sy += 1) {
+              for (let sx = cx - 6; sx <= cx + 6; sx += 1) {
+                if (sx >= 0 && sx < columns && sy >= 0 && sy < rows
+                    && componentForCell[sy * columns + sx] === pipeIndex) continue;
+                const a = Math.max(0, Math.abs(sx - cx) - 0.5);
+                const b = Math.max(0, Math.abs(sy - cy) - 0.5);
+                clearance = Math.min(clearance, a * a + b * b);
+              }
+            }
+            if (clearance > radiusSquared) {
+              radiusSquared = clearance;
+              centerX = cx;
+            }
+          }
+        }
+        const localStrokeWidth = 2 * Math.sqrt(radiusSquared);
+        // Keep at least two fluid cells across a branch. A single cell
+        // offers no independent interior and wall-adjacent flow samples.
+        const bore = Math.max(2, Math.min(3, Math.floor(0.72 * localStrokeWidth)));
+        const left = x - Number(bore === 3 || centerX < x);
+        const right = left + bore - 1;
+        markRectangle(left, right, Math.min(y, manifoldRow), Math.max(y, manifoldRow), pipeIndex);
         return {
-          left: x - halfWidth,
-          right: x + halfWidth,
+          left,
+          right,
+          localStrokeWidth,
           joinRow: y,
           manifoldRow,
           sectionRow: inletSide
@@ -1858,12 +1887,12 @@
         };
       });
       const branchLeft = Math.min(
-        ...pipes.map((pipe) => pipe.inletExtension.left),
-        ...pipes.map((pipe) => pipe.outletExtension.left)
+        ...pipes.map((pipe) => pipe.inletCell % columns - 2),
+        ...pipes.map((pipe) => pipe.outletCell % columns - 2)
       );
       const branchRight = Math.max(
-        ...pipes.map((pipe) => pipe.inletExtension.right),
-        ...pipes.map((pipe) => pipe.outletExtension.right)
+        ...pipes.map((pipe) => pipe.inletCell % columns + 2),
+        ...pipes.map((pipe) => pipe.outletCell % columns + 2)
       );
       markRectangle(branchLeft, branchRight, supplyRow - 2, supplyRow + 2);
       markRectangle(branchLeft, branchRight, returnRow - 2, returnRow + 2);
@@ -2094,7 +2123,7 @@
     const lowerReturnSeeds = [];
     for (const pipe of state.pipes) {
       const extension = pipe.outletExtension;
-      const seedCount = extension.right - extension.left >= 3 ? 2 : 1;
+      const seedCount = 2;
       for (let index = 0; index < seedCount; index += 1) {
         lowerReturnSeeds.push({
           x: lerp(
@@ -2210,6 +2239,10 @@
       geodesicConnectionDistancesCells: state.pipes
         .map((pipe) => pipe.geodesicConnectionDistanceCells),
       portFluxBasis: "single-state density-weighted section flux rho*u_y",
+      branchInletWidthsCells: state.pipes.map(({ inletExtension }) => inletExtension.right - inletExtension.left + 1),
+      branchOutletWidthsCells: state.pipes.map(({ outletExtension }) => outletExtension.right - outletExtension.left + 1),
+      inletLocalStrokeWidthsCells: state.pipes.map(({ inletExtension }) => inletExtension.localStrokeWidth),
+      outletLocalStrokeWidthsCells: state.pipes.map(({ outletExtension }) => outletExtension.localStrokeWidth),
       branchInletMassFluxes: branchInletSections.map((section) => section.massFlux),
       branchOutletMassFluxes: branchOutletSections.map((section) => section.massFlux),
       trunkSupplyMassFlux: supplySection.massFlux,
