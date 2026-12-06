@@ -75,6 +75,16 @@ try {
     throw new Error(`Two-minute rotation contract failed: ${selected.join(" → ")}`);
   }
 
+  // A backward wall-clock correction should immediately show the corrected time.
+  await page.evaluate(value => window.__chronoCaptureFrame(value), times[0] - 9_900);
+  const corrected = await page.evaluate(() => ({
+    mode: document.body.dataset.selectedMode,
+    transition: document.body.dataset.transitionFrom
+  }));
+  if (corrected.mode !== selected[0] || corrected.transition) {
+    throw new Error(`Backward clock correction rendered a future scene: ${JSON.stringify(corrected)}`);
+  }
+
   await page.evaluate(() => window.__tempusOpenSettings());
   const electrostatics = page.locator('input[name="enabled-mode"][value="electrostatics"]');
   await electrostatics.click();
@@ -177,6 +187,20 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.fullscreenElement && document.querySelector("#fullscreen-hint").hidden);
   if (!await page.locator("#simulation-legend").isVisible()) throw new Error("Escape interrupted playback");
+  const blockedStorage = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  blockedStorage.on("pageerror", error => errors.push(error.message));
+  await blockedStorage.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Storage disabled by policy", "SecurityError"); }
+    });
+  });
+  await blockedStorage.goto(`${origin}/?ui=1&p=0&mode=thermal`, { waitUntil: "networkidle" });
+  await blockedStorage.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  await blockedStorage.evaluate(() => window.__tempusOpenSettings());
+  await blockedStorage.selectOption("#color-scheme", "oxide");
+  const sessionScheme = await blockedStorage.locator("html").getAttribute("data-color-scheme");
+  if (sessionScheme !== "oxide") throw new Error("Blocked storage prevented a session palette change");
+  await blockedStorage.close();
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
   console.log("Tempus Agit settings passed: full catalog on launch, persistent palettes and intervals, session filtering, legacy recovery, and multi-minute rotation");
