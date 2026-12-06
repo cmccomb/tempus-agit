@@ -15,8 +15,8 @@
   const META = Object.freeze({
     thermal: { name: "THERMAL DIFFUSION", quantity: "TEMPERATURE", geometry: GEOMETRY.INTERNAL_DOMAIN },
     thermalfield: { name: "EXTERNAL THERMAL FIELD", quantity: "TEMPERATURE", geometry: GEOMETRY.EXTERNAL_FIELD },
-    wave: { name: "WAVE PROPAGATION", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    wavescattering: { name: "WAVE SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
+    wave: { name: "INTERNAL WAVES · DISTAL LAUNCH", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    wavescattering: { name: "EXTERNAL WAVES · TOP-DOWN SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     reactionfield: { name: "EXTERNAL REACTION FIELD", quantity: "EXCITATION", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },

@@ -734,7 +734,7 @@
     const scale = Math.max(0.018, maximumDisplacement * 0.72);
     env.legend = signedLegend("Wave displacement (model)", scale,
       [[0, rgba(COLORS.violet, 0.73)], [0.5, rgba(COLORS.cyan, 0.06)], [1, rgba(COLORS.cyan, 0.73)]],
-      "Steep wave fronts also brighten");
+      "Distal launch · steep fronts brighten");
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -854,7 +854,8 @@
     }
     const scale = Math.max(0.012, maximum * 0.7);
     env.legend = signedLegend("Acoustic pressure (model)", scale,
-      [[0, rgba(COLORS.violet, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.5)]]);
+      [[0, rgba(COLORS.violet, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.5)]],
+      "Top-down pulses · rigid numeral scatterers");
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
