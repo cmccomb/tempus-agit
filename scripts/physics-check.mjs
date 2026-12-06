@@ -79,14 +79,17 @@ try {
 
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
   if (voidCompression?.islandCount !== 0 || voidCompression.strutCount !== 0
-    || voidCompression.loadJointCount < 4 || voidCompression.reactionPerTopJointN <= 0) {
+    || voidCompression.topJointCount < 2 || voidCompression.bottomJointCount < 2) {
     throw new Error(`The open-counter plate must carry load without isolated centers or added struts: ${JSON.stringify(voidCompression)}`);
   }
-  if (voidCompression.boundaryControl !== "top-platen-displacement"
-    || voidCompression.prescribedTopJointCount < 2 || voidCompression.fixedBottomJointCount < 2
-    || voidCompression.prescribedTopJointCount + voidCompression.fixedBottomJointCount !== voidCompression.loadJointCount
-    || !(voidCompression.topReactionEstimateN > 0 && voidCompression.bottomReactionEstimateN < 0)) {
-    throw new Error(`Compression must report moving top joints and an opposing fixed support: ${JSON.stringify(voidCompression)}`);
+  if (voidCompression.boundaryControl !== "uniform-nominal-face-traction"
+    || !(voidCompression.topResultantN > 0 && voidCompression.shortening > 0)
+    || Math.abs(voidCompression.topResultantN + voidCompression.bottomResultantN) > 1e-8
+    || Math.abs(voidCompression.topBoundaryLength - voidCompression.bottomBoundaryLength) > 1e-8
+    || Math.abs(voidCompression.netMomentNpx) > 1e-4
+    || !(voidCompression.forceResidual < 1e-5
+      && voidCompression.stabilizationReactionN / voidCompression.topResultantN < 1e-5)) {
+    throw new Error(`Compression must equilibrate balanced uniform face traction: ${JSON.stringify(voidCompression)}`);
   }
   console.log("voidcompression", JSON.stringify(voidCompression));
 
