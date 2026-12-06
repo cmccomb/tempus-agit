@@ -367,7 +367,10 @@
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
-    if (transitionState) renderTransition(scene, elapsed);
+    if (transitionState) {
+      renderTransition(scene, elapsed);
+      transitionCanvas.style.opacity = String(1 - entrance);
+    }
     const visibleMode = transitionState && elapsed < Transitions.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
@@ -416,8 +419,10 @@
     const layer = snapshot.getContext("2d", { alpha: false });
     layer.drawImage(canvas, 0, 0);
     layer.drawImage(foreground, 0, 0);
+    const source = Transitions.capture(outgoing);
     transitionState = {
-      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source: Transitions.capture(outgoing)
+      snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source,
+      sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
     document.body.classList.add("is-transitioning");
     document.body.dataset.transitionFrom = outgoing.mode;
@@ -427,7 +432,17 @@
   function renderTransition(scene, elapsed) {
     if (!transitionState.target) {
       transitionState.target = Transitions.capture(scene);
-      transitionState.pairs = Transitions.correspond(transitionState.source, transitionState.target);
+      const state = transitionState;
+      state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, false);
+      const pairs = Transitions.correspond(state.source, state.target);
+      state.byDigit = new Map();
+      for (const slot of new Set(pairs.map(pair => pair.slot))) {
+        state.byDigit.set(slot, {
+          source: state.source.loops.filter(loop => loop.slot === slot),
+          target: state.target.loops.filter(loop => loop.slot === slot),
+          pairs: pairs.filter(pair => pair.slot === slot)
+        });
+      }
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
@@ -445,6 +460,7 @@
   }
 
   function clearTransitionMetadata() {
+    transitionCanvas.style.opacity = "";
     document.body.classList.remove("is-transitioning");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;

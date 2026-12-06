@@ -130,6 +130,22 @@ try {
   for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    if (expected === "morph") {
+      const contrast = await page.evaluate(() => {
+        const layer = document.getElementById("transition");
+        const pixels = layer.getContext("2d").getImageData(0, 0, layer.width, layer.height).data;
+        const luma = i => 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+        const background = luma(0);
+        let peak = background;
+        for (let i = 4; i < pixels.length; i += 4) peak = Math.max(peak, luma(i));
+        return peak - background;
+      });
+      if (contrast < 1 || contrast > 85) throw new Error(`Morph boundary contrast: ${contrast}`);
+    }
+    if (expected === "reveal") {
+      const opacity = await page.locator("#transition").evaluate(layer => Number(getComputedStyle(layer).opacity));
+      if (!(opacity > 0 && opacity < 1)) throw new Error(`Expected one fading outline layer, got opacity ${opacity}`);
+    }
     if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
       throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
     }
