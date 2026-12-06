@@ -3720,7 +3720,18 @@
     enforceMechanicalConstraints(state);
   }
 
-  function eraseFailedCohesiveOpenings(ctx, state, renderX, renderY) {
+  function fractureLayer(state, key, reference) {
+    const canvas = state[key] ??= document.createElement("canvas");
+    if (canvas.width !== reference.canvas.width) canvas.width = reference.canvas.width;
+    if (canvas.height !== reference.canvas.height) canvas.height = reference.canvas.height;
+    const paint = canvas.getContext("2d");
+    paint.resetTransform();
+    paint.clearRect(0, 0, canvas.width, canvas.height);
+    paint.setTransform(reference.getTransform());
+    return { canvas, paint };
+  }
+
+  function eraseFailedCohesiveOpenings(ctx, state, connectivity, renderX, renderY) {
     let maximumOpening = 0;
     const renderedBonds = new Set();
     const samples = [];
@@ -3765,34 +3776,66 @@
       y: bucket.y / bucket.samples.length
         + (seeded(state.key, key, "cohesive-surface-roughness") - 0.5) * state.gridStep * 0.16
     })).sort((left, right) => left.x - right.x);
-    ctx.save();
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.strokeStyle = "#000";
-    ctx.lineCap = "square";
-    ctx.lineJoin = "round";
+    // The deformed tear can overlap an intact ligament away from the
+    // reference crack plane. Exclude the solved grip-connected material
+    // from the tear wherever its surviving bonds cross the opening band.
+    const top = samples.reduce((min, sample) => Math.min(min, sample.y - sample.opening), Infinity);
+    const bottom = samples.reduce((max, sample) => Math.max(max, sample.y + sample.opening), -Infinity);
+    const ligaments = connectivity.gripConnected ? state.bonds.filter(bond => {
+      if (bond.strut || bond.damage >= 0.985) return false;
+      const root = connectivity.nodeRoots[bond.ia];
+      if (!connectivity.topComponentRoots.has(root) || !connectivity.bottomComponentRoots.has(root)) return false;
+      const a = renderY(bond.ia);
+      const b = renderY(bond.ib);
+      return Math.max(a, b) >= top && Math.min(a, b) <= bottom;
+    }) : [];
+    const cut = ligaments.length ? fractureLayer(state, "fractureCutLayer", ctx) : null;
+    const paint = cut ? cut.paint : ctx;
+    paint.save();
+    paint.globalCompositeOperation = cut ? "source-over" : "destination-out";
+    paint.strokeStyle = "#000";
+    paint.lineCap = "square";
+    paint.lineJoin = "round";
     for (let index = 0; index < path.length;) {
       let end = index + 1;
       while (end < path.length && path[end].x - path[end - 1].x <= state.gridStep * 1.55) end += 1;
       if (end - index === 1) {
         const sample = path[index].samples[0];
         const halfLength = state.gridStep * 0.46;
-        ctx.lineWidth = sample.opening;
-        ctx.beginPath();
-        ctx.moveTo(sample.x - sample.tangentX * halfLength, sample.y - sample.tangentY * halfLength);
-        ctx.lineTo(sample.x + sample.tangentX * halfLength, sample.y + sample.tangentY * halfLength);
-        ctx.stroke();
+        paint.lineWidth = sample.opening;
+        paint.beginPath();
+        paint.moveTo(sample.x - sample.tangentX * halfLength, sample.y - sample.tangentY * halfLength);
+        paint.lineTo(sample.x + sample.tangentX * halfLength, sample.y + sample.tangentY * halfLength);
+        paint.stroke();
       } else {
         for (let point = index + 1; point < end; point += 1) {
-          ctx.lineWidth = Math.max(path[point - 1].opening, path[point].opening);
-          ctx.beginPath();
-          ctx.moveTo(path[point - 1].x, path[point - 1].y);
-          ctx.lineTo(path[point].x, path[point].y);
-          ctx.stroke();
+          paint.lineWidth = Math.max(path[point - 1].opening, path[point].opening);
+          paint.beginPath();
+          paint.moveTo(path[point - 1].x, path[point - 1].y);
+          paint.lineTo(path[point].x, path[point].y);
+          paint.stroke();
         }
       }
       index = end;
     }
-    ctx.restore();
+    paint.restore();
+    if (cut) {
+      paint.save();
+      paint.globalCompositeOperation = "destination-out";
+      paint.strokeStyle = "#000";
+      paint.lineCap = "round";
+      for (const bond of ligaments) {
+        // Stroke width represents the remaining section at this display scale.
+        paint.lineWidth = Math.max(1.5, state.gridStep * 0.5 * Math.sqrt(1 - bond.damage));
+        line(paint, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
+      }
+      paint.restore();
+      ctx.save();
+      ctx.resetTransform();
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(cut.canvas, 0, 0);
+      ctx.restore();
+    }
     return { maximumOpening, renderedBonds };
   }
 
@@ -3852,17 +3895,9 @@
     if (mask.negativeSpace) {
       // The scene canvas is opaque. Cut the holes in the plate layer so the
       // actual scene shows through, including where the cuts meet its edges.
-      let material = ctx;
-      let plateLayer;
-      if (connectivity.failedBonds.length) {
-        plateLayer = state.fracturePlateLayer ??= document.createElement("canvas");
-        if (plateLayer.width !== ctx.canvas.width) plateLayer.width = ctx.canvas.width;
-        if (plateLayer.height !== ctx.canvas.height) plateLayer.height = ctx.canvas.height;
-        material = plateLayer.getContext("2d");
-        material.resetTransform();
-        material.clearRect(0, 0, plateLayer.width, plateLayer.height);
-        material.setTransform(ctx.getTransform());
-      }
+      const plate = connectivity.failedBonds.length
+        ? fractureLayer(state, "fracturePlateLayer", ctx) : null;
+      const material = plate ? plate.paint : ctx;
       for (const face of state.faces) {
         // Failed cohesive edges become actual free surfaces. Each adjoining
         // material face retracts from the failed edge; an isolated break makes
@@ -3886,13 +3921,13 @@
         material.closePath();
         material.fill();
       }
-      if (plateLayer) {
-        const erased = eraseFailedCohesiveOpenings(material, state, renderX, renderY);
+      if (plate) {
+        const erased = eraseFailedCohesiveOpenings(material, state, connectivity, renderX, renderY);
         renderedCrackBonds = erased.renderedBonds;
         maximumRenderedCrackOpening = erased.maximumOpening;
         ctx.save();
         ctx.resetTransform();
-        ctx.drawImage(plateLayer, 0, 0);
+        ctx.drawImage(plate.canvas, 0, 0);
         ctx.restore();
       }
     }

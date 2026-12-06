@@ -417,9 +417,47 @@ try {
   }
   console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn, risingMixed, fallingMixed }));
 
+  const fracturePixelsConnect = () => page.evaluate(() => {
+    // The Mineral 12:08 plate at 1280 × 720 occupies this crop between
+    // its grips. Classify material above the backdrop in the drawn canvas.
+    const width = 952;
+    const height = 314;
+    const pixels = document.getElementById("simulation").getContext("2d")
+      .getImageData(184, 180, width, height).data;
+    const visited = new Uint8Array(width * height);
+    const queue = [];
+    function add(index) {
+      if (visited[index] || pixels[index * 4 + 1] < 22 || pixels[index * 4 + 2] < 22) return;
+      visited[index] = 1;
+      queue.push(index);
+    }
+    for (let x = 0; x < width; x += 1) add(x);
+    for (let index = 0; index < queue.length; index += 1) {
+      const cell = queue[index];
+      const column = cell % width;
+      if (cell >= width * (height - 1)) return true;
+      if (column > 0) add(cell - 1);
+      if (column < width - 1) add(cell + 1);
+      if (cell >= width) add(cell - width);
+      add(cell + width);
+    }
+    return false;
+  });
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
+  const restPixelsConnected = await fracturePixelsConnect();
   const voidFractureIsolated = await visit("voidfracture", 0.205, "12:08");
+  const isolatedPixelsConnected = await fracturePixelsConnect();
+  const voidFractureProgressive = await visit("voidfracture", 0.6, "12:08");
+  const progressivePixelsConnected = await fracturePixelsConnect();
   const voidFractureLoaded = await visit("voidfracture", 0.999, "12:08");
+  const loadedPixelsConnected = await fracturePixelsConnect();
+  if (!restPixelsConnected || !isolatedPixelsConnected
+      || !voidFractureProgressive.gripConnected || voidFractureProgressive.failedBondCount <= 1
+      || !progressivePixelsConnected || loadedPixelsConnected) {
+    throw new Error(`Fracture pixels must preserve the surviving material until grip disconnection: ${JSON.stringify({
+      restPixelsConnected, isolatedPixelsConnected, progressivePixelsConnected, loadedPixelsConnected
+    })}`);
+  }
   if (voidFractureRest?.maximumApertureDisplacement !== 0
     || voidFractureRest.failedFraction !== 0
     || voidFractureRest.failedBondCount !== 0
@@ -472,6 +510,7 @@ try {
   console.log("voidfracture", JSON.stringify({
     rest: voidFractureRest,
     isolated: voidFractureIsolated,
+    progressive: voidFractureProgressive,
     loaded: voidFractureLoaded
   }));
 
