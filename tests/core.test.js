@@ -12,7 +12,7 @@ test("registers the numeral experiments and the existing physical modes once", (
   }
   for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
     "springchain", "optics", "pendulums", "magneticfield", "foam",
-    "solidification", "solidificationfield", "waveguide"]) {
+    "solidification", "solidificationfield"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
 });
@@ -67,7 +67,7 @@ test("calendar buckets include the local UTC offset at repeated hours", () => {
 
 test("fixed selection uses the requested simulation or the established fallback", () => {
   assert.equal(Core.pickMode(Date.now(), "fixed", "granular"), "granular");
-  for (const removedMode of ["orbital", "magnetism"]) {
+  for (const removedMode of ["orbital", "magnetism", "waveguide"]) {
     assert.equal(Core.pickMode(Date.now(), "fixed", removedMode), "structural");
   }
 });

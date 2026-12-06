@@ -323,15 +323,6 @@ try {
     throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
   }
   console.log("external solidification: cold-wall nucleation, connected Tempus Round pockets, and full bath capture");
-  for (const clock of ["12:48", "08:06"]) {
-    const guidedRays = await visit("waveguide", 0.1, clock);
-    const leakingRays = await visit("waveguide", 0.55, clock);
-    if (guidedRays.emitters !== 4 || guidedRays.openingReflections !== 4 || guidedRays.guided < 2
-      || leakingRays.openingReflections !== 0 || leakingRays.escaped !== 4) {
-      throw new Error(`Internal waveguide must guide or transmit as launch angle changes at ${clock}`);
-    }
-  }
-  console.log("waveguide: internally launched rays reflect or transmit as incidence changes");
   for (const viewport of [{ width: 800, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     const cutout = await visit("voidcompression", 0.35, "06:48");

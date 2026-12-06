@@ -529,11 +529,8 @@
       label = "SOLIDIFIED";
       measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
     }
-    const waveguide = mode === "waveguide" ? Simulations.getTelemetry(mode) : null;
     const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
-    if (waveguide) {
-      phaseLabel.textContent = `FIRST-HIT REFLECTIONS ${waveguide.openingReflections} / ${waveguide.emitters}`;
-    } else if (foam) {
+    if (foam) {
       phaseLabel.textContent = `BUBBLES ${foam.bubbles} / ${foam.initial}`;
     } else {
       phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
