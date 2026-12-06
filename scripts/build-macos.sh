@@ -27,7 +27,7 @@ lipo -create \
 
 cp "$repo_dir/macos/Info.plist" "$app_dir/Contents/Info.plist"
 cp "$repo_dir/index.html" "$repo_dir/styles.css" "$app_dir/Contents/Resources/web/"
-cp "$repo_dir/src/core.js" "$repo_dir/src/simulations.js" "$repo_dir/src/app.js" "$app_dir/Contents/Resources/web/src/"
+cp "$repo_dir/src/core.js" "$repo_dir/src/simulations.js" "$repo_dir/src/transitions.js" "$repo_dir/src/app.js" "$app_dir/Contents/Resources/web/src/"
 
 codesign --force --deep --sign - "$app_dir" >/dev/null
 echo "$app_dir"

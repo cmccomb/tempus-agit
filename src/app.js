@@ -2,6 +2,7 @@
   "use strict";
 
   const Core = window.ChronoCore;
+  const Transitions = window.ChronoTransitions;
   const Simulations = window.ChronoSimulations;
   const canvas = document.getElementById("simulation");
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
@@ -45,10 +46,9 @@
   let manualNowMs = null;
   let selectionBucket = null;
   let selectedMode = "";
-  let lastVisualStateKey = "";
-  let lastRenderedMode = "";
+  let lastScene = null;
   let transitionState = null;
-  const transitionDurationMs = 1450;
+
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
   const suppliedRate = Number(params.get("rate"));
@@ -211,6 +211,7 @@
     transitionState = null;
     clearTransitionMetadata();
     currentMaskKey = "";
+    lastScene = null;
   }
 
   function virtualNow(frameTime) {
@@ -236,12 +237,19 @@
     }
     const mode = selectedMode;
     const experiment = Core.experimentState(nowMs, progressOverride);
-    const experimentBucket = Core.bucketFor(nowMs, experiment.cadence);
-    const visualStateKey = `${experimentBucket}:${mode}:${physicalText}`;
-    if (lastVisualStateKey && visualStateKey !== lastVisualStateKey && renderedFrames > 0) {
-      beginTransition(nowMs, lastRenderedMode || mode, mode);
+    // Selection owns the boundary. A clock tick alone never starts a mode morph.
+    const switched = lastScene && lastScene.mode !== mode;
+    const sameControls = lastScene && lastScene.cadence === settings.selectionCadence;
+    const boundaryMs = nowMs - Core.progressFor(nowMs, "minute") * 60_000;
+    if (switched || (transitionState && nowMs < transitionState.startMs)) {
+      endTransition();
+      if (switched && sameControls && settings.selectionCadence !== "fixed"
+        && lastScene.nowMs < boundaryMs && nowMs - lastScene.nowMs < 3000) {
+        beginTransition(boundaryMs, lastScene, mode);
+      }
     }
-    lastVisualStateKey = visualStateKey;
+    const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
+    if (transitionState && elapsed >= Transitions.durationMs) endTransition();
 
     if (text !== lastClockText) {
       clock.textContent = text;
@@ -260,7 +268,11 @@
       ? Core.bucketFor(nowMs, experiment.cadence)
       : Core.bucketFor(nowMs, settings.selectionCadence);
     const seed = Core.hashString(`${mode}:${bucket}:${physicalText}`);
-    const readout = Simulations.draw(mode, {
+    // Reveal the incoming solver from its initial condition, then rejoin its
+    // normal minute phase continuously by the end of the entrance.
+    const entrance = transitionState
+      ? Core.smoothstep(Transitions.revealMs, Transitions.durationMs, elapsed) : 1;
+    const scene = {
       ctx,
       fg,
       w: width,
@@ -268,21 +280,30 @@
       dpr,
       nowMs,
       deltaMs: Math.min(50, frameTime - lastFrame),
-      progress: experiment.progress,
+      progress: experiment.progress * entrance,
       durationMs: experiment.durationMs,
       mask,
       seed,
-      mode
-    });
-
-    const transition = renderTransition(nowMs);
-    const visibleMode = transition && transition.progress < 0.52 ? transition.fromMode : mode;
+      mode,
+      cadence: settings.selectionCadence,
+      geometry: {}
+    };
+    const readout = Simulations.draw(mode, scene);
+    if (transitionState) renderTransition(scene, elapsed);
+    const visibleMode = transitionState && elapsed < Transitions.revealMs
+      ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
       lastMode = visibleMode;
     }
 
-    updateTelemetry(mode, experiment, readout);
+    const detailsOpacity = transitionState
+      ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
+    if (!transitionState || elapsed >= Transitions.revealMs) {
+      updateTelemetry(mode, { ...experiment, progress: scene.progress }, readout);
+    }
+    technicalReadout.style.opacity = detailsOpacity;
+    document.getElementById("telemetry").style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalText;
     renderedFrames += 1;
@@ -301,92 +322,51 @@
       }
       playbackReported = true;
     }
-    lastRenderedMode = mode;
+    lastScene = scene;
     lastFrame = frameTime;
     requestAnimationFrame(frame);
   }
 
-  function beginTransition(nowMs, fromMode, toMode) {
+  function beginTransition(startMs, outgoing, toMode) {
     const snapshot = document.createElement("canvas");
     snapshot.width = canvas.width;
     snapshot.height = canvas.height;
-    const snapshotCtx = snapshot.getContext("2d", { alpha: false });
-    snapshotCtx.drawImage(canvas, 0, 0);
-    snapshotCtx.drawImage(foreground, 0, 0);
+    const layer = snapshot.getContext("2d", { alpha: false });
+    layer.drawImage(canvas, 0, 0);
+    layer.drawImage(foreground, 0, 0);
     transitionState = {
-      snapshot,
-      startMs: nowMs,
-      fromMode,
-      toMode,
-      profile: Simulations.profileFor(fromMode),
-      seed: Core.hashString(`${fromMode}:${toMode}:${Math.round(nowMs / 60_000)}`)
+      snapshot, startMs, fromMode: outgoing.mode, source: Transitions.capture(outgoing)
     };
     document.body.classList.add("is-transitioning");
-    document.body.dataset.transitionFrom = fromMode;
+    document.body.dataset.transitionFrom = outgoing.mode;
     document.body.dataset.transitionTo = toMode;
   }
 
-  function renderTransition(nowMs) {
+  function renderTransition(scene, elapsed) {
+    if (!transitionState.target) {
+      transitionState.target = Transitions.capture(scene);
+      transitionState.pairs = Transitions.correspond(transitionState.source, transitionState.target);
+    }
+    transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    transitionCtx.clearRect(0, 0, width, height);
+    const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height);
+    document.body.dataset.transitionPhase = phase;
+    document.body.dataset.transitionProgress = (elapsed / Transitions.durationMs * 100).toFixed(1);
+  }
+
+  function endTransition() {
+    if (!transitionState) return;
+    transitionState = null;
     transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
     transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
-    if (!transitionState) return null;
-
-    const progress = Core.clamp((nowMs - transitionState.startMs) / transitionDurationMs);
-    if (progress >= 1) {
-      transitionState = null;
-      clearTransitionMetadata();
-      return null;
-    }
-
-    const source = transitionState.snapshot;
-    const widthPx = transitionCanvas.width;
-    const heightPx = transitionCanvas.height;
-    const verticalBands = transitionState.profile.transitionAxis !== "horizontal";
-    const extent = verticalBands ? widthPx : heightPx;
-    const bandWidth = Math.max(24, Math.round(42 * dpr));
-    const sweep = Core.smoothstep(0, 0.78, progress) * extent * 0.5;
-    for (let position = 0, band = 0; position < extent; position += bandWidth, band += 1) {
-      const drawWidth = Math.min(bandWidth + 1, extent - position);
-      const centerDistance = Math.abs((position + drawWidth * 0.5) / extent - 0.5) * 2;
-      const jitter = Core.random01(transitionState.seed + band * 7919);
-      const delay = centerDistance * 0.18 + jitter * 0.035;
-      const local = Core.clamp((progress - delay) / Math.max(0.001, 1 - delay));
-      const alpha = 1 - Core.smoothstep(0, 1, local);
-      const displacement = Math.sin(local * Math.PI) * (jitter - 0.5)
-        * transitionState.profile.displacement * dpr;
-      transitionCtx.globalAlpha = alpha;
-      if (verticalBands) {
-        transitionCtx.drawImage(source, position, 0, drawWidth, heightPx, position, displacement, drawWidth, heightPx);
-      } else {
-        transitionCtx.drawImage(source, 0, position, widthPx, drawWidth, displacement, position, widthPx, drawWidth);
-      }
-    }
-
-    const center = extent * 0.5;
-    const lineAlpha = Math.sin(progress * Math.PI) * 0.2;
-    transitionCtx.globalAlpha = lineAlpha;
-    transitionCtx.fillStyle = Simulations.COLORS.cyan;
-    transitionCtx.fillStyle = Simulations.COLORS.orange;
-    if (verticalBands) {
-      transitionCtx.fillStyle = Simulations.COLORS.cyan;
-      transitionCtx.fillRect(center - sweep, 0, Math.max(1, dpr), heightPx);
-      transitionCtx.fillStyle = Simulations.COLORS.orange;
-      transitionCtx.fillRect(center + sweep, 0, Math.max(1, dpr), heightPx);
-    } else {
-      transitionCtx.fillStyle = Simulations.COLORS.cyan;
-      transitionCtx.fillRect(0, center - sweep, widthPx, Math.max(1, dpr));
-      transitionCtx.fillStyle = Simulations.COLORS.orange;
-      transitionCtx.fillRect(0, center + sweep, widthPx, Math.max(1, dpr));
-    }
-    transitionCtx.globalAlpha = 1;
-    document.body.dataset.transitionProgress = (progress * 100).toFixed(1);
-    return { ...transitionState, progress };
+    clearTransitionMetadata();
   }
 
   function clearTransitionMetadata() {
     document.body.classList.remove("is-transitioning");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;
+    delete document.body.dataset.transitionPhase;
     delete document.body.dataset.transitionProgress;
   }
 
@@ -491,7 +471,10 @@
       return pixels[(py * width + px) * 4 + 3] > 42;
     }
 
-    maskCache = { canvas: offscreen, bounds, points, contains };
+    const advance = maskCtx.measureText(text).width / text.length;
+    const textLeft = width / 2 - advance * text.length / 2;
+    const slotAt = x => Core.clamp(Math.floor((x - textLeft) / advance), 0, text.length - 1);
+    maskCache = { canvas: offscreen, bounds, points, contains, slotAt };
     currentMaskKey = key;
     return maskCache;
   }

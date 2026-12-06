@@ -1,0 +1,294 @@
+(function (root, factory) {
+  const api = factory(root.ChronoCore);
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.ChronoTransitions = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+  "use strict";
+
+  // Times are elapsed display milliseconds at a selection boundary.
+  const revealMs = 4700;
+  const durationMs = 6700;
+  const mix = (a, b, t) => a + (b - a) * t;
+
+  function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
+    const columns = Math.ceil((w - originX) / cellWidth);
+    const rows = Math.ceil((h - originY) / cellHeight);
+    const active = new Uint8Array(columns * rows);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        active[y * columns + x] = mask.contains(originX + (x + 0.5) * cellWidth, originY + (y + 0.5) * cellHeight);
+      }
+    }
+    return { columns, rows, active, cellWidth, cellHeight, originX, originY };
+  }
+
+  function latticeDomain(env, mesh) {
+    const { state, renderX, renderY, step, negative } = mesh;
+    const origin = negative ? 0 : Math.floor(step / 2) - step / 2;
+    const grid = sampledGrid(env.mask, env.w, env.h, step, step, origin, origin);
+    const joints = new Map();
+    const nodes = state.mesh.points.map((point, i) => {
+      joints.set(point.gy * grid.columns + point.gx, i);
+      const x = state.restX[i];
+      const y = state.restY[i];
+      return { x, y, dx: renderX(i) - x, dy: renderY(i) - y };
+    });
+    // Pull the sampled skin onto the perimeter joints. In a perforated plate
+    // those joints belong to the material *outside* each numeral-shaped void.
+    grid.vertex = (gx, gy, adjacent) => {
+      const x = origin + gx * step;
+      const y = origin + gy * step;
+      const touching = adjacent.filter(cell => joints.has(cell)).map(cell => nodes[joints.get(cell)]);
+      if (!touching.length) return { x, y, dx: 0, dy: 0 };
+      const mean = key => touching.reduce((sum, node) => sum + node[key], 0) / touching.length;
+      return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy") };
+    };
+    return { grid, nodes, bonds: state.bonds.map(bond => ({
+      a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985, damage: bond.damage || 0
+    })) };
+  }
+
+  // Walk oriented cell edges. At a diagonal contact turn right to stay on the
+  // same material island. Opposite winding retains the two counters of an 8.
+  function gridLoops(grid) {
+    const { active, columns, rows, cellWidth, cellHeight } = grid;
+    const stride = columns + 1;
+    const edges = new Map();
+    const add = (start, direction) => edges.set(start, (edges.get(start) || 0) | (1 << direction));
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        const cell = y * columns + x;
+        if (!active[cell]) continue;
+        const corner = y * stride + x;
+        if (y === 0 || !active[cell - columns]) add(corner, 0);
+        if (x === columns - 1 || !active[cell + 1]) add(corner + 1, 1);
+        if (y === rows - 1 || !active[cell + columns]) add(corner + stride + 1, 2);
+        if (x === 0 || !active[cell - 1]) add(corner + stride, 3);
+      }
+    }
+    const loops = [];
+    const delta = [1, stride, -1, -stride];
+    while (edges.size) {
+      const [start, directions] = edges.entries().next().value;
+      let at = start;
+      let dir = [0, 1, 2, 3].find(index => directions & (1 << index));
+      const loop = [];
+      do {
+        const x = at % stride;
+        const y = Math.floor(at / stride);
+        if (grid.vertex) {
+          const adjacent = [];
+          for (const cy of [y - 1, y]) for (const cx of [x - 1, x]) {
+            if (cx >= 0 && cx < columns && cy >= 0 && cy < rows) adjacent.push(cy * columns + cx);
+          }
+          loop.push(grid.vertex(x, y, adjacent));
+        } else {
+          loop.push({ x: x * cellWidth + (grid.originX || 0), y: y * cellHeight + (grid.originY || 0), dx: 0, dy: 0 });
+        }
+        const remaining = edges.get(at) & ~(1 << dir);
+        if (remaining) edges.set(at, remaining);
+        else edges.delete(at);
+        at += delta[dir];
+        const choices = edges.get(at) || 0;
+        dir = [(dir + 1) % 4, dir, (dir + 3) % 4].find(index => choices & (1 << index));
+      } while (at !== start);
+      loops.push(loop);
+    }
+    return loops;
+  }
+
+  function describe(points, slotAt) {
+    let twiceArea = 0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i], q = points[(i + 1) % points.length];
+      twiceArea += p.x * q.y - q.x * p.y;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+    const x = (minX + maxX) / 2, y = (minY + maxY) / 2;
+    return { points, x, y, slot: slotAt(x), hole: twiceArea < 0, area: Math.abs(twiceArea / 2) };
+  }
+
+  function capture(env) {
+    const { mask, w, h, geometry } = env;
+    let grid, lattice;
+    if (geometry.mesh) {
+      lattice = latticeDomain(env, geometry.mesh);
+      grid = lattice.grid;
+    } else if (geometry.grid) {
+      const { columns, rows } = geometry.grid;
+      grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
+      if (geometry.shiftX) {
+        grid.vertex = (gx, gy, adjacent) => {
+          const material = adjacent.filter(cell => grid.active[cell]);
+          const dx = material.reduce((sum, cell) => sum + geometry.shiftX(cell), 0) / material.length;
+          return { x: gx * grid.cellWidth, y: gy * grid.cellHeight, dx, dy: 0 };
+        };
+      }
+    } else {
+      // Continuous collision walls have no display mesh. Sample only their
+      // transition contour, independently of particle/contact resolution.
+      const pitch = geometry.pitch || Math.max(2, Math.min(w, h) / 360);
+      const origin = geometry.pitch ? Math.floor(pitch / 2) - pitch / 2 : 0;
+      grid = sampledGrid(geometry.wall || mask, w, h, pitch, pitch, origin, origin);
+    }
+    let boundaries = gridLoops(grid);
+    if (geometry.wall) {
+      // Smooth over the small sampling stair steps of the contact mask. Each
+      // closed loop is filtered separately so the counters stay independent.
+      boundaries = boundaries.map(points => points.map((p, i) => {
+        const before = points[(i + points.length - 1) % points.length];
+        const after = points[(i + 1) % points.length];
+        return { x: (before.x + 2 * p.x + after.x) / 4, y: (before.y + 2 * p.y + after.y) / 4, dx: 0, dy: 0 };
+      }));
+    }
+    const loops = boundaries.map(points => describe(points, mask.slotAt));
+    return { loops, lattice, pitch: Math.min(grid.cellWidth, grid.cellHeight) };
+  }
+
+  function arcSamples(points, count) {
+    const lengths = [0];
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i], q = points[(i + 1) % points.length];
+      lengths.push(lengths[i] + Math.hypot(q.x - p.x, q.y - p.y));
+    }
+    let segment = 0;
+    return Array.from({ length: count }, (_, index) => {
+      const s = lengths[points.length] * index / count;
+      while (segment < points.length - 1 && lengths[segment + 1] <= s) segment++;
+      const a = points[segment], b = points[(segment + 1) % points.length];
+      const t = (s - lengths[segment]) / (lengths[segment + 1] - lengths[segment] || 1);
+      return { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t) };
+    });
+  }
+
+  function closestPhase(a, b) {
+    // Register the closed curves by least travel. Sparse probes are enough to
+    // pick the cyclic origin, while the final drawn path keeps fine samples.
+    let best = 0, minimum = Infinity;
+    const stride = Math.max(1, Math.floor(a.length / 48));
+    for (let offset = 0; offset < b.length; offset++) {
+      let cost = 0;
+      for (let i = 0; i < a.length; i += stride) {
+        const q = b[(i + offset) % b.length];
+        cost += (a[i].x - q.x) ** 2 + (a[i].y - q.y) ** 2;
+        if (cost >= minimum) break;
+      }
+      if (cost < minimum) { best = offset; minimum = cost; }
+    }
+    return best;
+  }
+
+  function anchor(loop, opposite) {
+    // New and disappearing counters pinch into the nearest same-digit stroke.
+    const candidates = opposite.filter(other => other.slot === loop.slot && !other.hole);
+    let best = loop, distance = Infinity;
+    for (const other of candidates) for (const p of other.points) {
+      const d = (p.x - loop.x) ** 2 + (p.y - loop.y) ** 2;
+      if (d < distance) { best = p; distance = d; }
+    }
+    return best;
+  }
+
+  function correspond(source, target) {
+    const available = new Set(target.loops);
+    const pairs = [];
+    function pair(a, b) {
+      const count = Math.max(32, Math.min(1400, 4 * Math.max(a?.points.length || 0, b?.points.length || 0)));
+      const from = a ? arcSamples(a.points, count) : Array(count).fill(anchor(b, source.loops));
+      const to = b ? arcSamples(b.points, count) : Array(count).fill(anchor(a, target.loops));
+      const offset = a && b ? closestPhase(from, to) : 0;
+      pairs.push({ from, to: to.slice(offset).concat(to.slice(0, offset)) });
+    }
+    for (const a of [...source.loops].sort((u, v) => v.area - u.area)) {
+      let match = null, minimum = Infinity;
+      for (const b of available) {
+        if (a.slot !== b.slot || a.hole !== b.hole) continue;
+        const distance = Math.hypot(a.x - b.x, a.y - b.y) + Math.abs(Math.sqrt(a.area) - Math.sqrt(b.area));
+        if (distance < minimum) { match = b; minimum = distance; }
+      }
+      if (match) available.delete(match);
+      pair(a, match);
+    }
+    for (const b of available) pair(null, b);
+    return pairs;
+  }
+
+  function recoverLattice(ctx, lattice, recovery, opacity) {
+    if (!lattice || opacity <= 0) return;
+    const nodes = lattice.nodes.map(p => ({ x: p.x + p.dx * (1 - recovery), y: p.y + p.dy * (1 - recovery) }));
+    ctx.lineWidth = 1;
+    for (const failed of [false, true]) {
+      ctx.beginPath();
+      for (const bond of lattice.bonds) {
+        if (bond.failed !== failed) continue;
+        const a = nodes[bond.a], b = nodes[bond.b];
+        ctx.moveTo(a.x, a.y);
+        if (failed) {
+          ctx.lineTo(mix(a.x, b.x, recovery / 2), mix(a.y, b.y, recovery / 2));
+          ctx.moveTo(mix(b.x, a.x, recovery / 2), mix(b.y, a.y, recovery / 2));
+        }
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.strokeStyle = failed ? "#d9925b" : "#9bbfca";
+      ctx.globalAlpha = opacity * (failed ? 0.75 : 0.46);
+      ctx.stroke();
+    }
+  }
+
+  function contours(ctx, loops, displacement) {
+    ctx.beginPath();
+    for (const loop of loops) {
+      loop.points.forEach((p, i) => {
+        const x = p.x + p.dx * displacement, y = p.y + p.dy * displacement;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+    }
+    ctx.stroke();
+  }
+
+  function paint(ctx, state, elapsed, w, h) {
+    const depart = Core.smoothstep(0, 1150, elapsed);
+    const recover = Core.smoothstep(900, 2750, elapsed);
+    const morph = Core.smoothstep(2800, revealMs, elapsed);
+    const reveal = Core.smoothstep(revealMs, durationMs, elapsed);
+    ctx.save();
+    ctx.fillStyle = "#080b0e";
+    ctx.globalAlpha = 1 - reveal;
+    ctx.fillRect(0, 0, w, h);
+    if (depart < 1) {
+      ctx.globalAlpha = 1 - depart;
+      ctx.drawImage(state.snapshot, 0, 0, w, h);
+    }
+    recoverLattice(ctx, state.source.lattice, recover, depart * (1 - Core.smoothstep(1850, 2780, elapsed)));
+    ctx.lineWidth = Math.max(1.25, Math.min(2.4, h / 500));
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#b5cdd2";
+    ctx.globalAlpha = depart * (1 - reveal) * 0.85;
+    if (morph === 0) {
+      contours(ctx, state.source.loops, 1 - recover);
+    } else if (morph === 1) {
+      contours(ctx, state.target.loops, 0);
+    } else {
+      ctx.beginPath();
+      for (const { from, to } of state.pairs) {
+        for (let i = 0; i < from.length; i++) {
+          const x = mix(from[i].x, to[i].x, morph), y = mix(from[i].y, to[i].y, morph);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+    return elapsed < 1150 ? "withdraw" : elapsed < 2800 ? "recover" : elapsed < revealMs ? "morph" : "reveal";
+  }
+
+  return { capture, correspond, paint, revealMs, durationMs };
+});
