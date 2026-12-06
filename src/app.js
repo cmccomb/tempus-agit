@@ -273,8 +273,10 @@
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
     const date = new Date(nowMs);
-    const text = Core.formatClock(date, settings.clockFormat);
-    const physicalText = Core.formatClock(date, "hhmm");
+    const machineText = Core.formatClock(date, settings.clockFormat);
+    const text = Core.formatDisplayClock(date, settings.clockFormat);
+    const physicalClock = Core.formatClock(date, "hhmm");
+    const physicalText = Core.formatDisplayClock(date, "hhmm");
     const nextContract = forcedMode
       ? `forced:${forcedMode}`
       : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
@@ -324,11 +326,12 @@
     const sceneTime = transitionState && (!transitionState.target || nowMs < transitionState.boundaryMs)
       ? transitionState.boundaryMs : nowMs;
     const experiment = Core.experimentState(sceneTime, progressOverride);
-    const sceneText = sceneTime === nowMs ? physicalText : Core.formatClock(new Date(sceneTime), "hhmm");
+    const sceneText = sceneTime === nowMs
+      ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
     if (text !== lastClockText) {
       clock.textContent = text;
-      clock.setAttribute("aria-label", `Current time ${text}`);
+      clock.setAttribute("aria-label", `Current time ${machineText}`);
       clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
       lastClockText = text;
     }
@@ -383,7 +386,7 @@
     technicalReadout.style.opacity = detailsOpacity;
     telemetry.style.opacity = detailsOpacity;
     document.body.dataset.frameNow = String(Math.round(nowMs));
-    document.body.dataset.physicalClock = physicalText;
+    document.body.dataset.physicalClock = physicalClock;
     document.body.dataset.selectedMode = selectedMode;
     document.body.dataset.selectionBucket = String(selectionBucket);
     document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
@@ -396,7 +399,7 @@
       if (handler) {
         handler.postMessage({
           version: "0.8.0",
-          clock: text,
+          clock: machineText,
           mode: selectedMode,
           width,
           height,
@@ -568,9 +571,14 @@
 
     const advance = maskCtx.measureText(text).width / text.length;
     const textLeft = width / 2 - advance * text.length / 2;
+    const digitSlots = [];
+    let digitIndex = 0;
+    for (const character of text) {
+      digitSlots.push(/[0-9]/.test(character) ? digitIndex++ : null);
+    }
     const slotAt = x => {
       const slot = Core.clamp(Math.floor((x - textLeft) / advance), 0, text.length - 1);
-      return /[0-9]/.test(text[slot]) ? slot : null;
+      return digitSlots[slot];
     };
     maskCache = { canvas: offscreen, bounds, points, contains, slotAt };
     currentMaskKey = key;

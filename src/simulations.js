@@ -1545,25 +1545,12 @@
           ry: Math.max(1.5, (bottom - top + 1) * 0.5)
         };
       });
-      const maskCenterX = mask.bounds.cx / w * columns;
-      const colonComponents = componentStats
-        .filter((component) => component.rx * 2 < columns * 0.09 && component.ry * 2 < rows * 0.2)
-        .sort((a, b) => Math.abs(a.cx - maskCenterX) - Math.abs(b.cx - maskCenterX))
-        .slice(0, 2)
-        .sort((a, b) => a.cy - b.cy);
-      const colonIds = new Set(colonComponents.map((component) => component.index));
       const punctuation = new Uint8Array(grid.active.length);
-      for (const component of colonComponents) {
-        for (const cell of component.cells) {
-          punctuation[cell] = 1;
-          grid.active[cell] = 0;
-        }
-      }
       const pipeId = new Int16Array(grid.active.length);
       pipeId.fill(-1);
       const inlet = new Uint8Array(grid.active.length);
       const outlet = new Uint8Array(grid.active.length);
-      const numeralComponents = componentStats.filter((component) => !colonIds.has(component.index));
+      const numeralComponents = componentStats;
       const boundaryRun = (component, top) => {
         let best = null;
         for (let offset = 0; offset < 4; offset += 1) {
@@ -1843,7 +1830,7 @@
       punctuationCellCount,
       punctuationFluidOverlap
     };
-    return `D2Q9 LATTICE–BOLTZMANN · SCREEN-EDGE INLETS → DIGIT PIPES → SCREEN-EDGE OUTLETS · COLON: STATIC PUNCTUATION\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
+    return `D2Q9 LATTICE–BOLTZMANN · SCREEN-EDGE INLETS → FOUR DIGIT PIPES → SCREEN-EDGE OUTLETS · SEPARATOR GAP UNMESHED\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
   function lattice(mask, step) {

@@ -25,7 +25,7 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "COLON: STATIC PUNCTUATION",
+  internalflow: "FOUR DIGIT PIPES",
   seismic: "FIRST-MODE SHEAR CONTINUUM",
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
@@ -66,7 +66,7 @@ try {
       readout: document.querySelector("#technical-readout")?.textContent,
       playbackReady: document.body.dataset.playbackReady
     }));
-    if (!/^\d{2}:\d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
+    if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (!state.mode || state.mode.length < 4) throw new Error(`Mode label failed in ${mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
@@ -83,6 +83,8 @@ try {
         resolve({
           slots: new Set(loops.map(loop => loop.slot)).size,
           counters: loops.filter(loop => loop.slot === env.mask.slotAt(env.mask.bounds.right) && loop.hole).length,
+          separatorSlot: env.mask.slotAt(env.w * 0.5),
+          separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           mesh: Boolean(lattice),
           maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
@@ -90,7 +92,8 @@ try {
         return readout;
       };
     }));
-    if (shape.slots !== 4 || shape.counters !== 2 || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+    if (shape.slots !== 4 || shape.counters !== 2 || shape.separatorSlot !== null
+      || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }
   }
@@ -104,9 +107,9 @@ try {
   }
 
   await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
-  await page.waitForFunction(() => /^\d{2}:\d{2}:\d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
+  await page.waitForFunction(() => /^\d{2} \d{2} \d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
   const secondsClock = await page.locator("#clock").textContent();
-  if (!/^\d{2}:\d{2}:\d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  if (!/^\d{2} \d{2} \d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
   if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
   if (await page.locator("#selection-cadence").count()) {
