@@ -187,7 +187,7 @@ test("default rotation covers every active mode without retired selections", () 
     Core.pickEnabledMode(cycleStart + index * minuteMs, 1, Core.MODES)
   ));
   assert.deepEqual(new Set(selections), new Set(Core.MODES));
-  assert.ok(["orbital", "magnetism"].every(mode => !selections.includes(mode)));
+  assert.ok(["orbital", "magnetism", "waveguide"].every(mode => !selections.includes(mode)));
 });
 
 test("one enabled mode behaves as a fixed selection", () => {
