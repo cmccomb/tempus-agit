@@ -117,6 +117,9 @@
   }
 
   const externalMagnets = new WeakMap();
+  const responseStep = 1 / 15;
+  const responseTime = 0.18;
+  const responseHistory = 1.5;
   // Four uniaxial materials, from soft to hard, share the same applied field.
   // The barriers are symmetric for both sweep directions and measured in J.
   const digitPinning = [0, 0.55, 1.15, 1.75];
@@ -215,8 +218,6 @@
       mx[index] = material >= 0 ? magnet.spins[material] : 0;
     }
 
-    let netSource = 0;
-    let sourceMomentX = 0;
     field.source.fill(0);
     for (let row = 1; row < rows - 1; row++) {
       for (let column = 1; column < columns - 1; column++) {
@@ -226,8 +227,6 @@
         // along the x axis.
         const source = 0.5 * (mx[index + 1] - mx[index - 1]);
         field.source[index] = source;
-        netSource += source;
-        sourceMomentX += source * (column + 0.5 - columns * 0.5);
       }
     }
 
@@ -248,6 +247,17 @@
       }
     }
 
+    measureStrayField(field);
+    field.iterations = iterations;
+    field.solvedChanges = magnet.changed;
+    field.solvedTime = magnet.time;
+    field.tint = "";
+  }
+
+  function measureStrayField(field) {
+    const { columns, rows, solid, potential } = field;
+    let netSource = 0;
+    let sourceMomentX = 0;
     let maximumPotential = 0;
     let maximumField = 0;
     let residualSum = 0;
@@ -259,6 +269,8 @@
     for (let row = 1; row < rows - 1; row++) {
       for (let column = 1; column < columns - 1; column++) {
         const index = row * columns + column;
+        netSource += field.source[index];
+        sourceMomentX += field.source[index] * (column + 0.5 - columns * 0.5);
         maximumPotential = Math.max(maximumPotential, Math.abs(potential[index]));
         const hx = -0.5 * (potential[index + 1] - potential[index - 1]);
         const hy = -0.5 * (potential[index + columns] - potential[index - columns]);
@@ -297,10 +309,65 @@
     field.meanLaplaceResidual = residualSum / Math.max(1, residualCount);
     field.meanStrayNearField = nearFieldSum / Math.max(1, nearFieldCount);
     field.meanStrayFarField = farFieldSum / Math.max(1, farFieldCount);
-    field.iterations = iterations;
-    field.solvedChanges = magnet.changed;
-    field.solvedTime = magnet.time;
-    field.tint = "";
+  }
+
+  function equilibriumArrays(magnet, field) {
+    return [magnet.spins, field.magnetizationX, field.source, field.potential];
+  }
+
+  function responseBlend(out, from, target, elapsed) {
+    const amount = -Math.expm1(-elapsed / responseTime);
+    for (let arrayIndex = 0; arrayIndex < out.length; arrayIndex++) {
+      const values = out[arrayIndex], a = from[arrayIndex], b = target[arrayIndex];
+      for (let i = 0; i < values.length; i++) values[i] = a[i] + amount * (b[i] - a[i]);
+    }
+  }
+
+  function prepareResponse(magnet, equilibrium) {
+    const target = equilibriumArrays(magnet, equilibrium);
+    const values = target.map(array => Float64Array.from(array));
+    const tickValues = values.map(array => array.slice());
+    const field = {
+      ...equilibrium, magnetizationX: values[1], source: values[2], potential: values[3],
+      fieldX: equilibrium.fieldX.slice(), fieldY: equilibrium.fieldY.slice()
+    };
+    return { target, values, tickValues, field, tick: 0, time: -1, solveCount: 1 };
+  }
+
+  function advanceResponse(state, time) {
+    const { magnet, equilibrium, response } = state;
+    if (response.time === time) return;
+    const tick = Math.floor((time + 1e-10) / responseStep);
+    if (time < response.time || time - response.time > responseHistory) {
+      // The earliest relevant state is an equilibrium warm start. Any error
+      // from omitting older history decays exponentially over this window.
+      response.tick = Math.max(0, tick - Math.ceil(responseHistory / responseStep));
+      equilibrium.potential.fill(0);
+      advanceMagnet(magnet, response.tick * responseStep);
+      solveExternalField(equilibrium, magnet);
+      response.solveCount++;
+      response.tickValues.forEach((array, index) => array.set(response.target[index]));
+    }
+    while (response.tick < tick) {
+      // Integrate the old target up to the source tick. A newly triggered
+      // avalanche only affects the response after that tick.
+      responseBlend(response.tickValues, response.tickValues, response.target, responseStep);
+      response.tick++;
+      advanceMagnet(magnet, response.tick * responseStep);
+      if (equilibrium.solvedChanges !== magnet.changed) {
+        solveExternalField(equilibrium, magnet);
+        response.solveCount++;
+      }
+    }
+    responseBlend(response.values, response.tickValues, response.target,
+      Math.max(0, time - response.tick * responseStep));
+    // The Poisson solve is linear: potential, div(M), and M all use the
+    // same causal response. Streamlines trace the gradient of that
+    // responding potential, with the instantaneous harmonic drive added.
+    measureStrayField(response.field);
+    applyUniformField(response.field, fieldAt(time));
+    response.field.tint = "";
+    response.time = time;
   }
 
   function applyUniformField(field, appliedField) {
@@ -445,67 +512,7 @@
     ctx.stroke();
   }
 
-  function drawMagneticField(env, colors) {
-    const { ctx, mask, seed, progress, w, h } = env;
-    const geo = root.CoupledMotion.glyphGeometry(mask);
-    let state = externalMagnets.get(mask);
-    if (!state || state.seed !== seed || state.width !== w || state.height !== h) {
-      const grid = materialGrid(mask, geo.pitch, 34);
-      const slots = grid.cells.map(({ x }) => mask.slotAt(x));
-      const magnet = newMagnet(grid, seed, slots.map(slot => digitPinning[slot] ?? 0));
-      const field = externalFieldGrid(mask, w, h, grid);
-      // Establish the reference at negative saturation before any seek.
-      solveExternalField(field, magnet);
-      state = { seed, width: w, height: h, slots, magnet, field };
-      externalMagnets.set(mask, state);
-    }
-    const targetTime = progress * 60;
-    if (targetTime < state.magnet.time) {
-      state.field.potential.fill(0);
-      state.field.solvedChanges = -1;
-    }
-    advanceMagnet(state.magnet, targetTime);
-    if (state.field.solvedChanges !== state.magnet.changed) {
-      solveExternalField(state.field, state.magnet);
-    }
-    applyUniformField(state.field, state.magnet.field);
-    const tint = `${colors.cyan}:${colors.orange}`;
-    if (state.field.tint !== tint) paintStrayField(state.field, colors);
-    if (env.geometry) Object.assign(env.geometry, { grid: state.field, active: state.field.solid, wall: mask });
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(state.field.layer, 0, 0, w, h);
-    const moments = geo.glyphs.map(() => 0);
-    const sites = geo.glyphs.map(() => 0);
-    let totalMoment = 0;
-    state.magnet.spins.forEach((spin, index) => {
-      const slot = state.slots[index];
-      if (slot != null && slot < moments.length) {
-        moments[slot] += spin;
-        sites[slot]++;
-      }
-      totalMoment += spin;
-    });
-    const digitMagnetization = moments.map((moment, slot) => moment / Math.max(1, sites[slot]));
-    const magnetization = totalMoment / Math.max(1, state.magnet.spins.length);
-    for (let index = 0; index < state.field.count; index++) {
-      if (!state.field.solid[index]) continue;
-      const material = state.field.materialIndex[index];
-      const positive = material >= 0 && state.magnet.spins[material] > 0;
-      const column = index % state.field.columns;
-      const row = Math.floor(index / state.field.columns);
-      ctx.fillStyle = positive ? colors.orange : colors.cyan;
-      ctx.globalAlpha = 0.22;
-      ctx.fillRect(
-        column * state.field.cellWidth,
-        row * state.field.cellHeight,
-        state.field.cellWidth + 0.3,
-        state.field.cellHeight + 0.3
-      );
-    }
-
-    const { field } = state;
+  function fieldSeeds(field, geo) {
     const seeds = [];
     const stride = Math.max(1, Math.floor(field.boundary.length / 42));
     for (let index = 0; index < field.boundary.length; index += stride) {
@@ -518,30 +525,103 @@
         seeds.push({ x, y: geo.bounds.top + geo.bounds.height * fraction, gap: true });
       }
     }
+    return seeds;
+  }
+
+  function domainTints(colors) {
+    const negative = [1, 3, 5].map(at => parseInt(colors.cyan.slice(at, at + 2), 16));
+    const positive = [1, 3, 5].map(at => parseInt(colors.orange.slice(at, at + 2), 16));
+    return Array.from({ length: 257 }, (_, i) =>
+      `rgb(${negative.map((channel, c) => Math.round(channel + (positive[c] - channel) * i / 256)).join(",")})`);
+  }
+
+  function drawMagneticField(env, colors) {
+    const { ctx, mask, seed, progress, w, h } = env;
+    const geo = root.CoupledMotion.glyphGeometry(mask);
+    let state = externalMagnets.get(mask);
+    if (!state || state.seed !== seed || state.width !== w || state.height !== h) {
+      const grid = materialGrid(mask, geo.pitch, 34);
+      const slots = grid.cells.map(({ x }) => mask.slotAt(x));
+      const magnet = newMagnet(grid, seed, slots.map(slot => digitPinning[slot] ?? 0));
+      const equilibrium = externalFieldGrid(mask, w, h, grid);
+      // Establish the reference at negative saturation before any seek.
+      solveExternalField(equilibrium, magnet);
+      state = {
+        seed, width: w, height: h, slots, magnet, equilibrium, seeds: fieldSeeds(equilibrium, geo),
+        response: prepareResponse(magnet, equilibrium), tints: null, palette: ""
+      };
+      externalMagnets.set(mask, state);
+    }
+    const targetTime = progress * 60;
+    advanceResponse(state, targetTime);
+    const { field, values } = state.response;
+    const respondingSpins = values[0];
+    const tint = `${colors.cyan}:${colors.orange}`;
+    if (field.tint !== tint) paintStrayField(field, colors);
+    if (state.palette !== tint) {
+      state.tints = domainTints(colors);
+      state.palette = tint;
+    }
+    if (env.geometry) Object.assign(env.geometry, { grid: field, active: field.solid, wall: null });
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(field.layer, 0, 0, w, h);
+    const moments = geo.glyphs.map(() => 0);
+    const sites = geo.glyphs.map(() => 0);
+    let totalMoment = 0;
+    let equilibriumMoment = 0;
+    let totalLag = 0;
+    respondingSpins.forEach((spin, index) => {
+      const slot = state.slots[index];
+      if (slot != null && slot < moments.length) {
+        moments[slot] += spin;
+        sites[slot]++;
+      }
+      totalMoment += spin;
+      equilibriumMoment += state.magnet.spins[index];
+      totalLag += Math.abs(spin - state.magnet.spins[index]);
+    });
+    const digitMagnetization = moments.map((moment, slot) => moment / Math.max(1, sites[slot]));
+    const magnetization = totalMoment / Math.max(1, state.magnet.spins.length);
+    for (let index = 0; index < field.count; index++) {
+      if (!field.solid[index]) continue;
+      const color = Math.max(0, Math.min(256, Math.round((1 + field.magnetizationX[index]) * 128)));
+      const column = index % field.columns;
+      const row = Math.floor(index / field.columns);
+      ctx.fillStyle = state.tints[color];
+      ctx.globalAlpha = 0.22;
+      ctx.fillRect(
+        column * field.cellWidth,
+        row * field.cellHeight,
+        field.cellWidth + 0.3,
+        field.cellHeight + 0.3
+      );
+    }
 
     let fieldLineCount = 0;
     let gapLineCount = 0;
-    for (const point of seeds) {
+    for (const [seedIndex, point] of state.seeds.entries()) {
       const local = sampleExternalField(field, point.x, point.y);
       if (!local) continue;
       const backward = traceExternalField(field, point, -1).reverse();
       const forward = traceExternalField(field, point, 1);
       const points = backward.concat(forward.slice(1));
-      if (points.length < 8) continue;
+      if (points.length < 2) continue;
       const strength = Math.min(1, local.magnitude / Math.max(1e-9, field.referenceField));
+      const visibility = Math.min(1, (points.length - 1) / 14) * Math.min(1, strength / 0.045);
       ctx.strokeStyle = point.gap ? colors.paper : colors.cyan;
-      ctx.globalAlpha = (point.gap ? 0.31 : 0.20) + strength * 0.22;
+      ctx.globalAlpha = visibility * ((point.gap ? 0.31 : 0.20) + strength * 0.22);
       ctx.lineWidth = point.gap ? 1.05 : 0.8;
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
       for (let index = 1; index < points.length; index++) ctx.lineTo(points[index].x, points[index].y);
       ctx.stroke();
-      if (point.gap || fieldLineCount % 5 === 0) {
-        const at = Math.max(1, Math.min(points.length - 2, point.gap ? backward.length - 1 : Math.floor(points.length / 2)));
-        const { x, y } = points[at];
-        const direction = Math.atan2(points[at + 1].y - points[at - 1].y, points[at + 1].x - points[at - 1].x);
+      if (point.gap || seedIndex % 5 === 0) {
+        const { x, y } = point;
+        const direction = Math.atan2(local.y, local.x);
         const size = point.gap ? 5 : 4;
-        ctx.globalAlpha = point.gap ? 0.62 : 0.39;
+        ctx.globalAlpha = visibility * (point.gap ? 0.62 : 0.39);
         ctx.beginPath();
         ctx.moveTo(x - size * Math.cos(direction - 0.55), y - size * Math.sin(direction - 0.55));
         ctx.lineTo(x, y);
@@ -551,33 +631,38 @@
       fieldLineCount++;
       if (point.gap) gapLineCount++;
     }
-    drawFieldBoundary(ctx, state.field, colors);
+    drawFieldBoundary(ctx, field, colors);
     ctx.restore();
 
     return {
       values: {
-        appliedField: state.magnet.field,
+        appliedField: fieldAt(targetTime),
         magnetization,
         digitMagnetization,
+        equilibriumMagnetization: equilibriumMoment / Math.max(1, respondingSpins.length),
+        responseLag: totalLag / Math.max(1, respondingSpins.length),
+        responseSeconds: responseTime,
+        sourceStepSeconds: responseStep,
+        equilibriumSolveCount: state.response.solveCount,
         flips: state.magnet.changed,
         solver: "magnetic-scalar-potential-poisson",
-        solverIterations: state.field.iterations,
-        netMagneticCharge: state.field.netSource,
-        sourceMomentX: state.field.sourceMomentX,
-        maximumPotential: state.field.maximumPotential,
-        maximumStrayField: state.field.maximumField,
-        appliedFieldLattice: state.field.appliedFieldX,
-        appliedToSaturationStrayRatio: state.field.appliedFieldRatio,
-        maximumTotalPotential: state.field.maximumTotalPotential,
-        maximumTotalField: state.field.maximumTotalField,
-        meanLaplaceResidual: state.field.meanLaplaceResidual,
-        meanNearField: state.field.meanNearField,
-        meanFarField: state.field.meanFarField,
+        solverIterations: field.iterations,
+        netMagneticCharge: field.netSource,
+        sourceMomentX: field.sourceMomentX,
+        maximumPotential: field.maximumPotential,
+        maximumStrayField: field.maximumField,
+        appliedFieldLattice: field.appliedFieldX,
+        appliedToSaturationStrayRatio: field.appliedFieldRatio,
+        maximumTotalPotential: field.maximumTotalPotential,
+        maximumTotalField: field.maximumTotalField,
+        meanLaplaceResidual: field.meanLaplaceResidual,
+        meanNearField: field.meanNearField,
+        meanFarField: field.meanFarField,
         fieldLineCount,
         gapLineCount,
-        unmappedMaterialCellCount: state.field.unmappedMaterialCellCount
+        unmappedMaterialCellCount: field.unmappedMaterialCellCount
       },
-      readout: `MAGNETOSTATIC POISSON FIELD · RFIM NUMERAL MAGNETIZATION\nH/J ${state.magnet.field.toFixed(2)} · M/Msat ${magnetization.toFixed(2)} · |Hstray|max ${state.field.maximumField.toExponential(2)} · ${fieldLineCount} FIELD LINES\nDIGIT M/Msat ${digitMagnetization.map(value => value.toFixed(2)).join("  ")}`
+      readout: `MAGNETOSTATIC POISSON FIELD · RFIM NUMERAL MAGNETIZATION\nH/J ${fieldAt(targetTime).toFixed(2)} · M/Msat ${magnetization.toFixed(2)} · |Hstray|max ${field.maximumField.toExponential(2)} · ${fieldLineCount} FIELD LINES\nDIGIT M/Msat ${digitMagnetization.map(value => value.toFixed(2)).join("  ")}`
     };
   }
 
