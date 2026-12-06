@@ -172,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             coreType: typeof window.ChronoCore,
             simulationsType: typeof window.ChronoSimulations,
             captureType: typeof window.__chronoCaptureFrame,
+            settingsBridgeType: typeof window.__tempusOpenSettings,
             documentState: document.readyState,
             width: canvas?.width || 0,
             height: canvas?.height || 0
@@ -184,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 var receipt = state
                 receipt.removeValue(forKey: "ready")
                 receipt["version"] = "0.8.0"
+                receipt["settingsMenuInstalled"] = self.settingsMenuInstalled
                 receipt["source"] = "native-render-probe"
                 self.writePlaybackReceipt(receipt)
                 return
@@ -201,6 +203,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.verifyPlayback(in: webView, attemptsRemaining: attemptsRemaining - 1)
             }
         }
+    }
+
+    private var settingsMenuInstalled: Bool {
+        NSApp.mainMenu?.items
+            .compactMap { $0.submenu }
+            .flatMap { $0.items }
+            .contains { item in
+                item.action == #selector(openSettings(_:)) && item.keyEquivalent == ","
+            } ?? false
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
