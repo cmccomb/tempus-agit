@@ -52,7 +52,7 @@ The current source includes 31 full-minute experiments.
 
 | Family | Internal or positive geometry | External or complementary geometry |
 | --- | --- | --- |
-| Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
+| Thermal | transient heat equation with alternating reservoirs at two distant tips per numeral | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
 | Wave | distal pulses travel through the numeral strokes | top-down acoustic pulses scatter around rigid numeral obstacles, and driven numeral boundaries radiate into the exterior field in a separate mode |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
