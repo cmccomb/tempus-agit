@@ -90,18 +90,24 @@ try {
     url.search = new URLSearchParams({
       format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
     });
-    // Apply the same persisted settings and selection policy as normal playback.
-    await page.goto(pathToFileURL(path.join(repo, "index.html")).href + "?mode=thermal&p=0");
-    await page.evaluate(() => window.__tempusOpenSettings());
-    await page.selectOption("#color-scheme", "nocturne");
-    await page.locator("#rotation-minutes").fill(String(rotationMinutes));
-    await page.locator("#rotation-minutes").blur();
-    for (const option of await page.locator('input[name="enabled-mode"]').all()) {
-      await option.setChecked(enabledModes.includes(await option.getAttribute("value")));
-    }
     await page.goto(url.href);
-    await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
-      && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
+    await page.evaluate(({ modes, minutes }) => {
+      const palette = document.getElementById("color-scheme");
+      palette.value = "nocturne";
+      for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
+        option.checked = modes.includes(option.value);
+      }
+      const interval = document.getElementById("rotation-minutes");
+      interval.value = String(minutes);
+      // Each document starts with the full catalog. Apply this fixture's
+      // selection through the controls in the document being recorded.
+      interval.dispatchEvent(new Event("change", { bubbles: true }));
+    }, { modes: enabledModes, minutes: rotationMinutes });
+    await page.waitForFunction(({ minutes, modes }) => {
+      const { rotationMinutes, colorScheme, enabledModes: enabled } = document.body.dataset;
+      return rotationMinutes === String(minutes) && colorScheme === "nocturne"
+        && enabled?.split(",").length === modes.length && modes.every(mode => enabled.split(",").includes(mode));
+    }, { modes: enabledModes, minutes: rotationMinutes });
     if (families) {
       await page.evaluate(() => {
         const paint = ChronoTransitions.paint;
