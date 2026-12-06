@@ -3090,16 +3090,15 @@
       magnitude, 0.22 + magnitude * 0.48);
   }
 
+  const shakeDriveHz = 1;
+  const shakeDriveAmplitude = 0.11;
+
   function groundMotion(timeSeconds, seed) {
     const phase = seeded(seed, 0, "ground-motion-phase") * TAU;
     const rise = Core.smoothstep(0, 4, timeSeconds);
     const fall = 1 - Core.smoothstep(53, 60, timeSeconds);
     const envelope = rise * fall;
-    const displacement = envelope * (
-      0.11 * Math.sin(TAU * 0.96 * timeSeconds + phase)
-      + 0.018 * Math.sin(TAU * 1.85 * timeSeconds - phase * 0.4)
-      + 0.007 * Math.sin(TAU * 2.7 * timeSeconds + 1.3)
-    );
+    const displacement = envelope * shakeDriveAmplitude * Math.sin(TAU * shakeDriveHz * timeSeconds + phase);
     return { displacement, envelope };
   }
 
@@ -3127,7 +3126,6 @@
     });
     const referenceHeight = Math.max(1, ...components.map((component) => component.bottom - component.top + 1));
     const dampingRatio = 0.08;
-    const driveFrequency = 0.96;
     const modes = components.map((component, componentIndex) => {
       for (const cell of component.cells) componentForCell[cell] = componentIndex;
       const height = Math.max(1, component.bottom - component.top + 1);
@@ -3139,10 +3137,10 @@
         velocity: 0
       };
     });
-    const driveOmega = TAU * driveFrequency;
+    const driveOmega = TAU * shakeDriveHz;
     const colorDisplacementRange = Math.max(0.12, ...modes.map((mode) => {
       const naturalOmega = TAU * mode.naturalFrequency;
-      const forcingAmplitude = 4 / Math.PI * 0.11 * driveOmega * driveOmega;
+      const forcingAmplitude = 4 / Math.PI * shakeDriveAmplitude * driveOmega * driveOmega;
       const dynamicStiffness = Math.hypot(
         naturalOmega * naturalOmega - driveOmega * driveOmega,
         2 * dampingRatio * naturalOmega * driveOmega
@@ -3158,7 +3156,7 @@
       componentForCell,
       modes,
       dampingRatio,
-      driveFrequency,
+      driveFrequency: shakeDriveHz,
       colorDisplacementRange,
       current: new Float32Array(grid.active.length),
       previous: new Float32Array(grid.active.length),
@@ -3289,7 +3287,8 @@
     simulationTelemetry.seismic = {
       freeDecayFrequencyHz: fundamentalFrequency,
       driveFrequencyHz: state.driveFrequency,
-      highFrequencyAmplitudeRatio: (0.018 + 0.007) / 0.11,
+      highFrequencyAmplitudeRatio: 0,
+      baseDisplacement: state.baseDisplacement,
       signedColorQuantity: "relativeDisplacement",
       signedColorRange: state.colorDisplacementRange,
       signedColorNeutral: 0,
@@ -3300,7 +3299,7 @@
       maximumMm: state.maximumSignedDisplacement * modelMmPerPx,
       modelMmPerPx
     };
-    return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(2)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nBASE ${(state.baseDisplacement * modelMmPerPx).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g\nRELATIVE LATERAL RANGE ${(state.minimumSignedDisplacement * modelMmPerPx).toFixed(3)} TO ${(state.maximumSignedDisplacement * modelMmPerPx).toFixed(3)} MODEL mm`;
+    return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(3)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nBASE ${(state.baseDisplacement * modelMmPerPx).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g\nRELATIVE LATERAL RANGE ${(state.minimumSignedDisplacement * modelMmPerPx).toFixed(3)} TO ${(state.maximumSignedDisplacement * modelMmPerPx).toFixed(3)} MODEL mm`;
   }
 
   let granularSolverCache = null;
