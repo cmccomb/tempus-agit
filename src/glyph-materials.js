@@ -334,30 +334,47 @@
     return { target, values, tickValues, field, tick: 0, time: -1, solveCount: 1 };
   }
 
-  function advanceResponse(state, time) {
+  function advanceResponse(state, time, seek) {
     const { magnet, equilibrium, response } = state;
     if (response.time === time) return;
     const tick = Math.floor((time + 1e-10) / responseStep);
-    if (time < response.time || time - response.time > responseHistory) {
-      // The earliest relevant state is an equilibrium warm start. Any error
-      // from omitting older history decays exponentially over this window.
-      response.tick = Math.max(0, tick - Math.ceil(responseHistory / responseStep));
-      equilibrium.potential.fill(0);
-      advanceMagnet(magnet, response.tick * responseStep);
-      solveExternalField(equilibrium, magnet);
-      response.solveCount++;
-      response.tickValues.forEach((array, index) => array.set(response.target[index]));
-    }
-    while (response.tick < tick) {
-      // Integrate the old target up to the source tick. A newly triggered
-      // avalanche only affects the response after that tick.
-      responseBlend(response.tickValues, response.tickValues, response.target, responseStep);
-      response.tick++;
-      advanceMagnet(magnet, response.tick * responseStep);
+    const initial = response.time < 0;
+    const discontinuity = time < response.time || time - response.time > responseHistory;
+    function sampleEquilibrium(nextTick) {
+      response.tick = nextTick;
+      advanceMagnet(magnet, nextTick * responseStep);
       if (equilibrium.solvedChanges !== magnet.changed) {
         solveExternalField(equilibrium, magnet);
         response.solveCount++;
       }
+    }
+    if (discontinuity) {
+      // Replay history for an explicit seek. A live view that opens in the
+      // middle of the minute warm-starts at the current physical equilibrium
+      // so it cannot enter an endless backlog of missed Poisson solves.
+      const first = seek ? Math.max(0, tick - Math.ceil(responseHistory / responseStep)) : tick;
+      equilibrium.potential.fill(0);
+      equilibrium.solvedChanges = -1;
+      sampleEquilibrium(first);
+      response.tickValues.forEach((array, index) => array.set(response.target[index]));
+    } else if (initial && !seek && tick > 0) {
+      sampleEquilibrium(tick);
+      response.tickValues.forEach((array, index) => array.set(response.target[index]));
+    }
+    if (seek) {
+      while (response.tick < tick) {
+        // A newly triggered avalanche only enters the response after its
+        // source checkpoint, after integrating the preceding target to it.
+        responseBlend(response.tickValues, response.tickValues, response.target, responseStep);
+        sampleEquilibrium(response.tick + 1);
+      }
+    } else if (response.tick < tick) {
+      // A delayed frame advances the same monotone RFIM sweep to the newest
+      // sample. It performs one solve and retains a continuous response from
+      // the last rendered part of the physical history.
+      const elapsed = (tick - response.tick) * responseStep;
+      responseBlend(response.tickValues, response.tickValues, response.target, elapsed);
+      sampleEquilibrium(tick);
     }
     responseBlend(response.values, response.tickValues, response.target,
       Math.max(0, time - response.tick * responseStep));
@@ -553,7 +570,7 @@
       externalMagnets.set(mask, state);
     }
     const targetTime = progress * 60;
-    advanceResponse(state, targetTime);
+    advanceResponse(state, targetTime, env.seek);
     const { field, values } = state.response;
     const respondingSpins = values[0];
     const tint = `${colors.cyan}:${colors.orange}`;
