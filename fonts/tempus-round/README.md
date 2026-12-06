@@ -2,7 +2,7 @@
 
 [centerlines.svg](centerlines.svg) is the editable master for the clock numerals. Each path traces the center of a round cutter. The SVG root's stroke width sets the cutter diameter. The group translations arrange the preview.
 
-The default `8` has a shared opening. Both pockets reach the surrounding plate through the same opening, while the solid digit remains connected. The diagonal, centered, and rounded rectangular variants are available through OpenType sets `ss01`, `ss02`, and `ss03`. All digits advance 875 units on a 925-unit em. The blank hour–minute separator advances 312 units.
+The default `8` has a shared opening. Both pockets reach the surrounding plate through the same opening, while the solid digit remains connected. The diagonal, centered, and rounded rectangular variants are available through OpenType sets `ss01`, `ss02`, and `ss03`. The SVG root defines the tabular digit advance (825 units) and blank group separator advance (280 units) on a 925-unit em. The `1` uses a balanced position inside its digit slot. These fixed positions keep unchanged digits registered during rollovers.
 
 After editing the master, rebuild the checked-in font from the repository root.
 

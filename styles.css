@@ -127,7 +127,7 @@ input { font: inherit; }
   font-family: var(--clock-font);
   font-size: inherit;
   font-weight: 400;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.04em;
   color: rgba(225, 234, 237, 0.58);
   white-space: nowrap;
 }

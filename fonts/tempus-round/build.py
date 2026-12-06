@@ -16,8 +16,6 @@ HERE = Path(__file__).resolve().parent
 SVG = "{http://www.w3.org/2000/svg}"
 FONT_FILE = HERE / "TempusRound-Regular.ttf"
 DIGITS = "zero one two three four five six seven eight nine".split()
-DIGIT_ADVANCE = 875
-SEPARATOR_ADVANCE = 312
 
 
 def glyph_from_paths(group, diameter):
@@ -57,13 +55,15 @@ def glyph_from_paths(group, diameter):
 def build():
     root = ElementTree.parse(HERE / "centerlines.svg").getroot()
     diameter = float(root.attrib["stroke-width"])
+    digit_advance = int(root.attrib["data-digit-advance"])
+    space_advance = int(root.attrib["data-space-advance"])
     glyphs = {name: TTGlyphPen(None).glyph() for name in (".notdef", "space")}
-    metrics = {".notdef": (DIGIT_ADVANCE, 0), "space": (SEPARATOR_ADVANCE, 0)}
+    metrics = {".notdef": (digit_advance, 0), "space": (space_advance, 0)}
     features = ["languagesystem DFLT dflt;", "languagesystem latn dflt;"]
     for group in root.findall(f"{SVG}g"):
         name = group.attrib["id"]
         glyphs[name], left = glyph_from_paths(group, diameter)
-        metrics[name] = (SEPARATOR_ADVANCE if name == "colon" else DIGIT_ADVANCE, left)
+        metrics[name] = (int(group.get("data-advance", digit_advance)), left)
         if feature := group.get("data-feature"):
             features.append(f"feature {feature} {{ sub eight by {name}; }} {feature};")
 

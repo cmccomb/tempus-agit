@@ -1,11 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4550 3040" stroke-width="148" stroke="#172a2b" stroke-linecap="round" stroke-linejoin="round">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4550 3040" stroke-width="148" data-digit-advance="825" data-space-advance="280" stroke="#172a2b" stroke-linecap="round" stroke-linejoin="round">
   <title>Tempus Round — editable cutter centerlines</title>
   <g id="zero" transform="translate(35 0)">
     <path d="M 495 110 C 576 146 614 226 614 337 L 614 617 C 614 770 522 841 367 841 C 210 841 116 770 116 617 L 116 338 C 116 223 155 146 233 110" fill="none" />
   </g>
   <g id="one" transform="translate(935 0)">
-    <path d="M 173 257 L 335 123 C 362 101 389 114 389 155 L 389 840" fill="none" />
+    <path d="M 268 257 L 430 123 C 457 101 484 114 484 155 L 484 840" fill="none" />
   </g>
   <g id="two" transform="translate(1835 0)">
     <path d="M 119 270 C 145 161 239 100 363 100 C 517 100 603 174 603 289 C 603 388 551 439 454 510 L 208 682 C 161 716 135 741 135 771 C 135 812 170 840 236 840 L 587 840" fill="none" />
@@ -37,7 +37,7 @@
   <g id="nine" transform="translate(3635 1000)">
     <path d="M182.0 794.0C217.0 824.0 269.0 841.0 333.0 841.0C514.0 841.0 616.0 704.0 616.0 478.0V360.0C616.0 190.0 526.0 98.0 364.0 98.0C211.0 98.0 118.0 190.0 118.0 322.0C118.0 439.0 200.0 500.0 319.0 500.0" fill="none" />
   </g>
-  <g id="colon" transform="translate(4315 0)">
+  <g id="colon" data-advance="312" transform="translate(4315 0)">
     <circle cx="156.0" cy="330" r="74" stroke="none" />
     <circle cx="156.0" cy="640" r="74" stroke="none" />
   </g>
