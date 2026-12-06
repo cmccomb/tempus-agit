@@ -19,7 +19,8 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
 
-  await page.goto(`${origin}/?ui=1&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
+  // Keep solver progress fixed while the fixture exercises controls and mode rotation.
+  await page.goto(`${origin}/?ui=1&p=0&start=2026-01-01T12%3A00%3A10.000Z`, { waitUntil: "networkidle" });
   await page.evaluate(() => localStorage.clear());
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
