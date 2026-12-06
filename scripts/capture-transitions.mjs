@@ -32,11 +32,13 @@ const progressive = process.argv.includes("--progressive");
 const crossDomain = process.argv.includes("--cross-domain");
 const examples = crossDomain ? [
   { ...findChange("optics", "thermal", 1, ["optics", "thermal"], after => after === "12:59"),
-    families: ["smooth", "cells"], file: "tempus-agit-smooth-to-stepped.mp4" },
+    families: ["rounded", "stair-step"], file: "tempus-agit-rounded-to-stair-step.mp4" },
   { ...findChange("thermal", "optics", 1, ["thermal", "optics"], after => after === "13:00"),
-    families: ["cells", "smooth"], file: "tempus-agit-stepped-to-smooth.mp4" },
-  { ...findChange("structural", "granular", 1, ["structural", "granular"], after => after === "13:00"),
-    families: ["lattice", "grain-wall"], file: "tempus-agit-lattice-to-grains.mp4" }
+    families: ["stair-step", "rounded"], file: "tempus-agit-stair-step-to-rounded.mp4" },
+  { ...findChange("optics", "structural", 1, ["optics", "structural"], after => after === "12:59"),
+    families: ["rounded", "structural"], file: "tempus-agit-rounded-to-structural.mp4" },
+  { ...findChange("structural", "optics", 1, ["structural", "optics"], after => after === "13:00"),
+    families: ["structural", "rounded"], file: "tempus-agit-structural-to-rounded.mp4" }
 ] : progressive ? [
   { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
     representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
@@ -106,7 +108,7 @@ try {
         ChronoTransitions.paint = (ctx, state, ...args) => {
           const phase = paint(ctx, state, ...args);
           const cross = state.cross;
-          if (state.stage === "registered" && !window.registeredTransition) {
+          if (state.stage === "registered" && Number(document.body.dataset.frameNow) >= state.boundaryMs && !window.registeredTransition) {
             queueMicrotask(() => {
               window.registeredTransition = {
                 source: state.source.text,
@@ -138,7 +140,8 @@ try {
       }, [from, to, phase], { timeout: 15000 });
       if (phase === "morph" && representation) {
         await page.waitForFunction(() => Number(document.body.dataset.transitionProgress) >= 55);
-        const rendered = await page.evaluate(() => document.body.dataset.transitionRepresentation);
+        const rendered = await page.evaluate(() =>
+          document.body.dataset.transitionIdentity || document.body.dataset.transitionRepresentation);
         if (rendered !== representation) throw new Error(`Expected ${representation}, got ${rendered}`);
       }
       if (phase === "morph" && families) {

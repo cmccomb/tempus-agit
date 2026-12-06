@@ -2777,9 +2777,12 @@
     const memberWidth = Math.max(0.82, Math.min(w, h) / 980) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
     const renderY = (index) => state.restY[index] + (state.y[index] - state.restY[index]) * deformationScale;
-    if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
-    };
+    if (env.geometry) {
+      env.geometry.mesh = {
+        state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
+      };
+      if (env.sharedRim && !mask.negativeSpace) env.geometry.rim = COLORS.cyanDim;
+    }
     prepareScene(env, "structural");
     const strainLimit = Math.max(0.006, state.maximumStrain * 0.72);
     const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
