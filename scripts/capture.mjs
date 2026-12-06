@@ -12,10 +12,15 @@ const port = Number(process.env.CHRONO_PORT || 4173);
 const fps = 12;
 
 const specs = [
+  { name: "chronophysics-thermal-minute-v060", query: "mode=thermal&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-wave-minute-v060", query: "mode=wave&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-reaction-minute-v060", query: "mode=reaction&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-orbital-minute-v060", query: "mode=orbital&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
   { name: "chronophysics-aerodynamics-minute-v060", query: "mode=aerodynamics&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
   { name: "chronophysics-structural-minute-v060", query: "mode=structural&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
   { name: "chronophysics-fracture-minute-v060", query: "mode=fracture&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
-  { name: "chronophysics-granular-minute-v060", query: "mode=granular&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 }
+  { name: "chronophysics-granular-minute-v060", query: "mode=granular&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 },
+  { name: "chronophysics-electrostatics-minute-v060", query: "mode=electrostatics&format=hhmm&view=technical", seconds: 8, virtualMs: 60_000 }
 ];
 
 await mkdir(output, { recursive: true });
