@@ -8,8 +8,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTPUT || path.join(repo, "artifacts"));
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const fps = 30;
-const before = 1.5;
-const after = 8.5;
+
 const examples = [
   ["00:59", "fracture", "thermal"],
   ["07:58", "wave", "granular"],
@@ -34,10 +33,12 @@ try {
       void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
     });
 
+    const before = from === "fracture" || from === "voidfracture" ? 1.5 : 6.2;
+    const after = 10 - before;
     const boundary = Date.parse(`2026-01-01T${time}:00-05:00`);
     const url = pathToFileURL(path.join(repo, "index.html"));
     url.search = new URLSearchParams({
-      cadence: "minute", format: "hhmmss", ui: "0", start: new Date(boundary - 5000).toISOString()
+      cadence: "minute", format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
     });
     await page.goto(url.href);
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });

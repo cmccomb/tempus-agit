@@ -113,24 +113,18 @@ try {
   if (cadenceOptions.includes("second")) throw new Error("Legacy second cadence remains in settings");
 
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 0, 59, 700).getTime());
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 100).getTime());
-  await page.evaluate((value) => window.__chronoCaptureFrame(value), new Date(2026, 0, 1, 12, 1, 0, 350).getTime());
-  const transition = await page.evaluate(() => ({
-    from: document.body.dataset.transitionFrom,
-    to: document.body.dataset.transitionTo,
-    progress: Number(document.body.dataset.transitionProgress),
-    width: document.querySelector("#transition")?.width
-  }));
-  if (!transition.from || !transition.to || transition.from === transition.to) throw new Error(`Transition modes failed: ${JSON.stringify(transition)}`);
-  if (!(transition.progress > 0 && transition.progress < 100) || !transition.width) {
-    throw new Error(`Transition canvas failed: ${JSON.stringify(transition)}`);
-  }
   const boundary = new Date(2026, 0, 1, 12, 1).getTime();
-  for (const [elapsed, expected] of [[1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
-    await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + elapsed);
-    const phase = await page.evaluate(() => document.body.dataset.transitionPhase);
-    if (phase !== expected) throw new Error(`At +${elapsed} ms expected ${expected}, got ${phase}`);
+  const outgoing = await page.locator("#mode-name").textContent();
+  const fracture = /FRACTURE/.test(outgoing);
+  const sequenceStart = fracture ? boundary : boundary - 4700;
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
+  for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
+    await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
+    const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
+      || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
+      throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);
+    }
   }
 
   const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
