@@ -5,7 +5,13 @@
   const smooth = n => clamp(n) ** 2 * (3 - 2 * clamp(n));
   const vesselDt = 1 / 30;
   const tankDt = 1 / 60;
-  const compression = 0.009;
+  // Absolute pressure in kPa. One digit pitch represents one metre of
+  // elevation. A regulated 67 kPa gauge liquid supply feeds each roof slit.
+  const atmosphere = 101.325;
+  const supplyGauge = 67;
+  const waterWeight = 9.81; // kPa per metre.
+  const frontConductance = 0.26; // Cell volumes per kPa second per wet face.
+  const full = 1 - 1e-10;
   const gravity = 4.5; // Digit pitches per second squared in the display-scale model.
   const bodyDensity = 0.64; // Relative to water, including the low-mounted ballast.
   const vesselCache = new WeakMap();
@@ -54,112 +60,183 @@
       const midpoint = inlet[Math.floor(inlet.length / 2)];
       const ports = inlet.filter(i => Math.abs(i - midpoint) <= 2);
       return { ports, cells, x: left + (midpoint % columns + 0.5) * cell,
-        y: top + (highestRow + 0.5) * cell, delivered: 0 };
+        y: top + (highestRow + 0.5) * cell, highestRow, delivered: 0, rate: 0, fronts: [],
+        // Identical physical restrictors at the same pitch. Convert their
+        // calibrated flow from reference-grid to actual cell volumes.
+        inletConductance: 1.2 * (pitch / (54 * cell)) ** 2 };
     });
-    const down = [];
-    const side = [];
-    const material = [];
-    for (let i = 0; i < active.length; i++) {
-      if (!active[i]) continue;
-      material.push(i);
-      if (active[i + columns]) down.push(i);
-      if (active[i + 1]) side.push(i);
+    volumes.sort((a, b) => a.x - b.x);
+    const opening = new Uint8Array(active.length);
+    const depth = new Float64Array(active.length);
+    for (const [index, volume] of volumes.entries()) {
+      volume.index = index;
+      for (const i of volume.ports) opening[i] = 1;
+      for (const i of volume.cells) depth[i] = (Math.floor(i / columns) - volume.highestRow) * cell / pitch;
     }
-    return { active, down, side, material, volumes, left, top, cell, columns, rows,
-      water: new Float64Array(active.length), falling: new Float32Array(active.length), marked: new Uint8Array(active.length),
-      rowCapacity: new Uint32Array(rows), rowFill: new Float64Array(rows), queue: [], pool: [], step: 0 };
+    return createAirState({ active, opening, columns, rows, volumes, depth, left, top, cell });
   }
 
-  // A flooded pair supports a slightly denser lower cell. Unpressurized
-  // water falls into any capacity below it; head can push water back up.
-  function lowerEquilibrium(total) {
-    if (total <= 1) return total;
-    if (total < 2 + compression) return (1 + total * compression) / (1 + compression);
-    return (total + compression) / 2;
+  function createAirState(state, inletGauge = supplyGauge) {
+    const n = state.active.length;
+    Object.assign(state, {
+      inletGauge, water: new Float64Array(n),
+      gasLabel: new Int32Array(n), nextLabel: new Int32Array(n),
+      queue: new Int32Array(n),
+      pockets: [], nextPockets: [], remaining: [], escaped: 0, step: 0
+    });
+    resetVessel(state);
+    return state;
   }
 
-  function relaxPools(state) {
-    const { water, material, columns, active, marked, rowCapacity, rowFill, queue, pool } = state;
-    marked.fill(0);
-    for (const start of material) {
-      if (marked[start] || water[start] < 0.84) continue;
-      queue.length = 0;
-      pool.length = 0;
-      queue.push(start);
-      pool.push(start);
-      marked[start] = 1;
-      let mass = water[start];
-      rowCapacity.fill(0);
-      rowCapacity[Math.floor(start / columns)]++;
-      for (let head = 0; head < queue.length; head++) {
-        const i = queue[head];
-        for (let direction = 0; direction < 4; direction++) {
-          const other = direction === 0 ? i - 1 : direction === 1 ? i + 1
-            : direction === 2 ? i - columns : i + columns;
-          if (!active[other] || marked[other]) continue;
-          marked[other] = 1;
-          pool.push(other);
-          rowCapacity[Math.floor(other / columns)]++;
-          mass += water[other];
-          if (water[other] >= 0.84) queue.push(other);
+  function resetVessel(state) {
+    state.water.fill(0);
+    state.gasLabel.fill(0);
+    state.pockets = [null];
+    state.nextPockets = [null];
+    state.escaped = 0;
+    state.step = 0;
+    for (const volume of state.volumes) {
+      volume.delivered = 0;
+      volume.rate = 0;
+    }
+    updateGas(state, true);
+  }
+
+  // Each partially wet cell carries an unresolved gas passage until the wet
+  // front crosses that cell. Only shared faces pass gas, never diagonals.
+  // Repartition an old pocket's entire mass by surviving gas volume, then
+  // sum contributions at merges before any truly open component equilibrates.
+  function updateGas(state, initialize = false) {
+    const { active, opening, columns, volumes, water, gasLabel, nextLabel, queue, pockets, nextPockets, remaining } = state;
+    nextLabel.fill(0);
+    nextPockets.length = 1;
+    remaining.length = pockets.length;
+    remaining.fill(0);
+    for (const volume of volumes) {
+      for (const start of volume.cells) {
+        if (nextLabel[start] || water[start] >= full) continue;
+        const label = nextPockets.length;
+        let tail = 1;
+        let gasVolume = 0;
+        let momentX = 0;
+        let momentY = 0;
+        let vented = false;
+        queue[0] = start;
+        nextLabel[start] = label;
+        for (let head = 0; head < tail; head++) {
+          const i = queue[head];
+          const localVolume = 1 - water[i];
+          gasVolume += localVolume;
+          momentX += localVolume * (i % columns);
+          momentY += localVolume * Math.floor(i / columns);
+          remaining[gasLabel[i]] += localVolume;
+          vented ||= opening[i] === 1;
+          for (let direction = 0; direction < 4; direction++) {
+            const next = direction === 0 ? i - 1 : direction === 1 ? i + 1
+              : direction === 2 ? i - columns : i + columns;
+            if (!active[next] || nextLabel[next] || water[next] >= full) continue;
+            nextLabel[next] = label;
+            queue[tail++] = next;
+          }
         }
+        nextPockets.push({ volume: gasVolume, vented, mass: 0, pressure: 0, digit: volume.index,
+          xCell: momentX / gasVolume, yCell: momentY / gasVolume, demand: 0 });
       }
-      // Approximate the pressure solve in each connected flooded region. The
-      // common head comes from that pool's conserved liquid volume and can
-      // reach its immediate neighbors. Distant disconnected pools stay separate.
-      const excess = Math.max(0, mass - pool.length) / pool.length;
-      mass -= excess * pool.length;
-      for (let row = state.rows - 1; row >= 0; row--) {
-        const capacity = rowCapacity[row];
-        if (!capacity) continue;
-        const fraction = clamp(mass / capacity);
-        rowFill[row] = fraction + excess;
-        mass -= capacity * fraction;
-      }
-      for (const i of pool) water[i] += 0.54 * (rowFill[Math.floor(i / columns)] - water[i]);
     }
+    for (const volume of volumes) {
+      for (const i of volume.cells) {
+        const current = nextLabel[i];
+        if (!current) continue;
+        const oldLabel = gasLabel[i];
+        const old = pockets[oldLabel];
+        const density = old ? (old.vented ? 1 : old.mass / remaining[oldLabel]) : Number(initialize);
+        nextPockets[current].mass += density * (1 - water[i]);
+      }
+    }
+    for (let label = 1; label < pockets.length; label++) {
+      const old = pockets[label];
+      if (old.vented) state.escaped += old.volume - remaining[label];
+    }
+    for (let label = 1; label < nextPockets.length; label++) {
+      const pocket = nextPockets[label];
+      if (pocket.vented) {
+        state.escaped += pocket.mass - pocket.volume;
+        pocket.mass = pocket.volume;
+      }
+      pocket.pressure = atmosphere * pocket.mass / pocket.volume;
+    }
+    state.gasLabel = nextLabel;
+    state.nextLabel = gasLabel;
+    state.pockets = nextPockets;
+    state.nextPockets = pockets;
+  }
+
+  // A check-valved, immiscible piston front admits forward flow only.
+  function frontVolume(conductance, inletGauge, opposition, capacity) {
+    return clamp(conductance * (inletGauge - opposition), capacity);
   }
 
   function advanceVessel(state, elapsed) {
     const target = Math.floor(elapsed / vesselDt + 1e-8);
-    const { water, falling, volumes, columns, down, side } = state;
-    if (target < state.step) {
-      water.fill(0);
-      falling.fill(0);
-      for (const volume of volumes) volume.delivered = 0;
-      state.step = 0;
-    }
+    if (target < state.step) resetVessel(state);
+    const { water, columns, volumes, depth, opening, inletGauge } = state;
     while (state.step < target) {
       const t = ++state.step * vesselDt;
-      const schedule = clamp((t - 2) / 49);
+      if (t <= 2) continue;
       for (const volume of volumes) {
-        const wanted = schedule * volume.cells.length * 0.99;
-        for (const cell of volume.ports) {
-          const supply = clamp(wanted - volume.delivered, Math.max(0, 1.58 - water[cell]));
-          water[cell] += supply;
-          volume.delivered += supply;
+        let count = 0;
+        volume.rate = 0;
+        for (const i of volume.cells) {
+          if (water[i] >= full) continue;
+          const faces = opening[i] + Number(water[i - 1] >= full) + Number(water[i + 1] >= full)
+            + Number(water[i - columns] >= full) + Number(water[i + columns] >= full);
+          if (!faces) continue;
+          const pocket = state.pockets[state.gasLabel[i]];
+          const front = volume.fronts[count] || (volume.fronts[count] = {});
+          count++;
+          front.i = i;
+          front.conductance = faces * frontConductance * vesselDt;
+          front.opposition = pocket.pressure - atmosphere - waterWeight * depth[i];
+          front.capacity = 1 - water[i];
+          front.pocket = pocket;
+          front.equilibriumVolume = pocket.vented ? 0
+            : atmosphere * pocket.mass / (atmosphere + inletGauge + waterWeight * depth[i]);
+        }
+        volume.fronts.length = count;
+        // Between the feed and fronts, the connected liquid has a common
+        // hydraulic head. Its pressure is the balance of a shared inlet
+        // resistance and the sum of pressure-driven flows through wet faces.
+        const source = volume.inletConductance * vesselDt;
+        let lo = 0;
+        let hi = inletGauge;
+        for (let iteration = 0; iteration < 12; iteration++) {
+          const head = (lo + hi) / 2;
+          let demand = 0;
+          for (const f of volume.fronts) demand += frontVolume(f.conductance, head, f.opposition, f.capacity);
+          if (demand > source * (inletGauge - head)) hi = head;
+          else lo = head;
+        }
+        const head = (lo + hi) / 2;
+        // Jointly limit the fronts pressing into each sealed pocket. This
+        // prevents a time step from consuming the final gas volume or
+        // overshooting the isothermal equilibrium at the deepest active face.
+        for (const f of volume.fronts) {
+          f.advance = frontVolume(f.conductance, head, f.opposition, f.capacity);
+          f.pocket.demand += f.advance;
+          if (f.advance > 0 && (f.pocket.minimum === undefined || f.equilibriumVolume < f.pocket.minimum)) {
+            f.pocket.minimum = f.equilibriumVolume;
+          }
+        }
+        for (const f of volume.fronts) {
+          const pocket = f.pocket;
+          const scale = pocket.demand > 0 ? clamp((pocket.volume - pocket.minimum) / pocket.demand) : 0;
+          const amount = f.advance * scale;
+          water[f.i] += amount;
+          volume.rate += amount / vesselDt;
+          volume.delivered += amount;
         }
       }
-      falling.fill(0);
-      for (let pass = 0; pass < 2; pass++) {
-        for (let k = down.length - 1; k >= 0; k--) {
-          const upper = down[k];
-          const lower = upper + columns;
-          const flux = (lowerEquilibrium(water[upper] + water[lower]) - water[lower]) * 0.83;
-          if (water[upper] < 0.76 && water[lower] < 0.68 && flux > 0) falling[upper] += flux;
-          water[upper] -= flux;
-          water[lower] += flux;
-        }
-        const reverse = (state.step + pass) % 2;
-        for (let k = 0; k < side.length; k++) {
-          const a = side[reverse ? side.length - 1 - k : k];
-          const b = a + 1;
-          const flux = (water[a] - water[b]) * 0.32;
-          water[a] -= flux;
-          water[b] += flux;
-        }
-      }
-      relaxPools(state);
+      updateGas(state);
     }
   }
 
@@ -429,7 +506,7 @@
     }
     const time = progress * 60;
     advanceVessel(state, time);
-    const { paint, canvas, water, falling, active, left, top, leftPx, topPx, rows, columns, cell } = state;
+    const { paint, canvas, water, active, left, top, leftPx, topPx, rows, columns, cell } = state;
     paint.clearRect(0, 0, canvas.width, canvas.height);
     paint.save();
     paint.translate(left - leftPx, top - topPx);
@@ -457,17 +534,6 @@
       }
     }
     paint.fill();
-    paint.strokeStyle = colors.cyan;
-    paint.globalAlpha = 0.57;
-    paint.lineWidth = Math.max(0.65, cell * 0.25);
-    paint.beginPath();
-    for (const i of state.down) {
-      if (falling[i] < 0.028 || water[i + columns] >= 0.70) continue;
-      const x = (i % columns + 0.5) * cell;
-      const y = (Math.floor(i / columns) + 0.5) * cell;
-      line(paint, x, y - 0.5 * cell, x, y + 0.67 * cell);
-    }
-    paint.stroke();
     paint.strokeStyle = colors.paper;
     paint.globalAlpha = 0.78;
     paint.lineWidth = Math.max(0.65, cell * 0.18);
@@ -502,8 +568,8 @@
 
     const overlay = fg || ctx;
     overlay.save();
-    const flowing = time > 2 && time < 51;
     for (const volume of state.volumes) {
+      const flowing = volume.rate > 0.03;
       const neck = Math.max(2, mask.pitch * 0.024);
       const end = volume.y - mask.pitch * 0.060;
       nozzle(overlay, volume.x, end - mask.pitch * 0.18, end, neck, colors, flowing);
@@ -517,14 +583,27 @@
     overlay.restore();
     const capacity = state.volumes.reduce((count, volume) => count + volume.cells.length, 0);
     const massResidual = amount - state.volumes.reduce((mass, volume) => mass + volume.delivered, 0);
+    const pockets = state.pockets.slice(1);
+    const trapped = pockets.filter(p => !p.vented);
+    const maxGauge = Math.max(0, ...trapped.map(p => p.pressure - atmosphere));
+    const trappedVolume = trapped.reduce((sum, p) => sum + p.volume, 0);
     if (geometry) geometry.wall = mask;
     return {
       values: { capacity, amount, outsideAmount, massResidual, occupiedFraction: occupied / capacity,
         inletCount: state.volumes.length, perDigitFill: state.volumes.map(v => v.delivered / v.cells.length),
-        cellSizePx: cell, airModel: "passive-open-vents", geometry: "smooth-numeral-mask" },
-      readout: `CONSERVATIVE FREE-SURFACE CELL FLOW · GRAVITY + LIQUID HEAD\nWATER OCCUPANCY ${(100 * occupied / capacity).toFixed(0)}% · ${state.volumes.length} INLETS · VENTED AIR`,
-      legend: { title: "Numeral filling", keys: [["square", colors.blue, "Water"], ["outline", colors.cyan, "Vented vessel"],
-        ["line", colors.paper, "Water surface"]] }
+        cellSizePx: cell, airModel: "isothermal-connected-pockets", geometry: "smooth-numeral-mask",
+        gasPressureMaxKPa: maxGauge + atmosphere, supplyGaugeKPa: state.inletGauge,
+        retainedAirFraction: trappedVolume / capacity,
+        gasMassResidual: pockets.reduce((sum, p) => sum + p.mass, 0) + state.escaped - capacity,
+        gasPockets: trapped.map(({ digit, volume, pressure, xCell, yCell }) => ({ digit, volume, pressure, xCell, yCell })),
+        perDigitAir: state.volumes.map(({ index, cells, rate }) => ({
+          retainedFraction: trapped.filter(p => p.digit === index).reduce((sum, p) => sum + p.volume, 0) / cells.length,
+          inletRateFraction: rate / cells.length
+        })),
+        inletRate: state.volumes.reduce((sum, v) => sum + v.rate, 0) },
+      readout: `PRESSURE-DRIVEN FRONTS · ISOTHERMAL AIR\nWATER ${(100 * occupied / capacity).toFixed(0)}% · TRAPPED AIR ${(100 * trappedVolume / capacity).toFixed(0)}% \nPEAK AIR +${maxGauge.toFixed(1)} KPA · SUPPLY +${state.inletGauge} KPA`,
+      legend: { title: "Numeral filling", keys: [["square", colors.blue, "Water"], ["square", colors.ink, "Air"],
+        ["outline", colors.cyan, "Vessel wall"], ["line", colors.paper, "Water–air interface"]] }
     };
   }
 
@@ -653,4 +732,5 @@
   }
 
   root.WaterFilling = { drawVessel, drawTank };
+  if (typeof module === "object" && module.exports) module.exports = { createVessel, createAirState, updateGas, advanceVessel };
 })(globalThis);

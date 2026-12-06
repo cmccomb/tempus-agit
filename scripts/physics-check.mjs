@@ -511,9 +511,9 @@ try {
     }
   }
 
-  for (const [width, height, clock] of [[1280, 720, "08:08"], [2240, 1260, "12:48"], [640, 380, "14:01"]]) {
+  for (const [width, height, clock] of [[1280, 720, "08:08"], [2240, 1260, "12:48"], [640, 380, "14:01"], [1280, 720, "14:48"]]) {
     await page.setViewportSize({ width, height });
-    for (const mode of ["waterfill", "watertank"]) {
+    for (const mode of (clock === "14:48" ? ["waterfill"] : ["waterfill", "watertank"])) {
       const start = new Date(2026, 0, 1, ...clock.split(":").map(Number), 0).getTime();
       const url = new URL(`http://127.0.0.1:${port}/`);
       url.search = new URLSearchParams({ mode, start: new Date(start).toISOString(), ui: "0" });
@@ -555,13 +555,27 @@ try {
         throw new Error(`${mode} flooded numeral material across an open counter: ${JSON.stringify(last.contrast)}`);
       }
       if (mode === "waterfill") {
-        if (first.amount !== 0 || frames[40].occupiedFraction < 0.30 || frames[40].occupiedFraction > 0.44
-            || last.perDigitFill.some(fraction => fraction < 0.97) || last.occupiedFraction < 0.95
+        const after8s = frames[16];
+        const after20s = frames[40];
+        if (first.amount !== 0 || first.gasPockets.length !== 0 || first.gasPressureMaxKPa !== 101.325
+            || after20s.occupiedFraction < 0.33 || after20s.occupiedFraction > 0.44
+            || last.perDigitFill.some(fraction => fraction < 0.34 || fraction > 0.49)
+            || last.retainedAirFraction < 0.54 || last.retainedAirFraction > 0.65
+            || last.gasPressureMaxKPa < 169 || last.gasPressureMaxKPa > 182
+            || last.inletRate >= after8s.inletRate * 0.01
             || frames.some((f, i) => f.inletCount !== 4 || f.outsideAmount !== 0 || Math.abs(f.massResidual) > 1e-7
-              || (i && frames[i - 1].amount > f.amount + 1e-8))) {
-          throw new Error(`Water must progress through the four separate vented numeral vessels at ${width}px`);
+              || Math.abs(f.gasMassResidual) > 1e-7 || (i && frames[i - 1].amount > f.amount + 1e-8))) {
+          throw new Error(`Water volume, atmospheric connection, retained gas or head-limited stall failed at ${width}px, ${clock}`);
         }
-        console.log(`waterfill ${width}px, ${clock}: volume fraction ${first.occupiedFraction} → ${last.occupiedFraction}`);
+        if (clock === "14:48") {
+          const [one, fourA, fourB, eight] = after8s.perDigitAir;
+          if (one.retainedFraction > Math.min(fourA.retainedFraction, fourB.retainedFraction, eight.retainedFraction) - 0.04
+              || last.gasPockets.filter(p => p.digit === 0 && p.volume > 20).length !== 2
+              || [1, 2, 3].some(digit => !last.gasPockets.some(p => p.digit === digit && p.volume > 200))) {
+            throw new Error("Stroke geometry should determine which substantial air pockets persist with identical feeds");
+          }
+        }
+        console.log(`waterfill ${width}px, ${clock}: ${(100 * last.occupiedFraction).toFixed(1)}% water, ${(100 * last.retainedAirFraction).toFixed(1)}% trapped air, ${last.gasPressureMaxKPa.toFixed(2)} kPa abs peak`);
       } else {
         if (first.volume !== 0 || first.bodies.some(b => !b.floorContact || b.risePx !== 0 || b.tension !== 0)
             || last.bodies.some(b => b.floorContact || b.risePx < last.pitchPx * 0.14 || b.tension <= 0)
