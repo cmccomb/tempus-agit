@@ -62,6 +62,45 @@ try {
   }
   console.log("wavescattering", JSON.stringify(waveScattering));
 
+  const distalSiteClocks = ["12:34", "01:23", "04:56", "07:08", "09:18"];
+  for (const clock of distalSiteClocks) {
+    const thermal = await visit("thermal", 0.25, clock);
+    if (thermal?.siteRule !== "farthest-material-path-from-inboard-mid-stroke"
+      || thermal.componentCount !== 4
+      || thermal.sourceCellCount < 32
+      || thermal.sinkCellCount < 32
+      || thermal.periodSeconds !== 30
+      || thermal.sourceTemperature < 0.99
+      || thermal.sites.some((site) => site.distalOnTopRow
+        || site.geodesicDistance < 20
+        || site.probeTemperatures.length !== 5
+        || site.probeTemperatures[0] <= site.probeTemperatures[1])) {
+      throw new Error(`Thermal sources must be localized at intrinsic distal sites for ${clock}: ${JSON.stringify(thermal)}`);
+    }
+    const wave = await visit("wave", 0.12, clock);
+    if (wave?.siteRule !== thermal.siteRule
+      || wave.componentCount !== 4
+      || wave.sourceCellCount < 60
+      || wave.energy <= 1
+      || wave.maximumDisplacement <= 0.01
+      || wave.sites.some((site) => site.distalOnTopRow
+        || site.geodesicDistance < 30
+        || site.sourceCellCount < 12
+        || site.meanEnergy <= 1e-5)) {
+      throw new Error(`Wave pulses must launch from each intrinsic distal site for ${clock}: ${JSON.stringify(wave)}`);
+    }
+    console.log(`distal-sites-${clock}`, JSON.stringify({ thermal, wave }));
+  }
+  const thermalCooling = await visit("thermal", 0.5, "12:34");
+  if (thermalCooling.sourceTemperature > 0.081
+    || thermalCooling.sites.some((site) => site.probeTemperatures[1] <= thermalCooling.sourceTemperature + 0.01)) {
+    throw new Error(`Thermal diffusion must lag the cooling source along each connected stroke: ${JSON.stringify(thermalCooling)}`);
+  }
+  const quietWave = await visit("wave", 0, "12:34");
+  if (quietWave.energy !== 0 || quietWave.maximumDisplacement !== 0) {
+    throw new Error(`The internal wave domain must be quiet before its distal pulse: ${JSON.stringify(quietWave)}`);
+  }
+
   const seismic = await visit("seismic", 0.5);
   const seismicOppositePhase = await visit("seismic", 0.508);
   if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12

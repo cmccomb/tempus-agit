@@ -160,6 +160,136 @@
     return components;
   }
 
+  function intrinsicDistances(componentForCell, componentIndex, startCell, columns, rows) {
+    const distance = new Int32Array(componentForCell.length);
+    const previous = new Int32Array(componentForCell.length);
+    distance.fill(-1);
+    previous.fill(-1);
+    const queue = [startCell];
+    distance[startCell] = 0;
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const cell = queue[cursor];
+      const x = cell % columns;
+      const y = Math.floor(cell / columns);
+      for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue;
+        const neighbor = ny * columns + nx;
+        if (componentForCell[neighbor] !== componentIndex || distance[neighbor] >= 0) continue;
+        distance[neighbor] = distance[cell] + 1;
+        previous[neighbor] = cell;
+        queue.push(neighbor);
+      }
+    }
+    return { distance, previous };
+  }
+
+  function intrinsicNeighborhood(componentForCell, componentIndex, anchor, columns, rows, radius) {
+    const { distance } = intrinsicDistances(componentForCell, componentIndex, anchor, columns, rows);
+    const cells = [];
+    for (let cell = 0; cell < distance.length; cell += 1) {
+      if (distance[cell] >= 0 && distance[cell] <= radius) cells.push(cell);
+    }
+    return cells;
+  }
+
+  function intrinsicDistalSites(active, columns, rows) {
+    const components = connectedGridComponents(active, columns, rows)
+      .filter((component) => component.length >= 8)
+      .sort((left, right) => Math.min(...left.map((cell) => cell % columns))
+        - Math.min(...right.map((cell) => cell % columns)));
+    const componentForCell = new Int16Array(active.length);
+    componentForCell.fill(-1);
+    components.forEach((component, componentIndex) => {
+      component.forEach((cell) => { componentForCell[cell] = componentIndex; });
+    });
+
+    const sites = components.map((component, componentIndex) => {
+      let minimumX = columns;
+      let maximumX = 0;
+      let minimumY = rows;
+      let maximumY = 0;
+      let sumX = 0;
+      let sumY = 0;
+      const boundary = [];
+      for (const cell of component) {
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        minimumX = Math.min(minimumX, x);
+        maximumX = Math.max(maximumX, x);
+        minimumY = Math.min(minimumY, y);
+        maximumY = Math.max(maximumY, y);
+        sumX += x;
+        sumY += y;
+        if ([[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([nx, ny]) => (
+          nx < 0 || nx >= columns || ny < 0 || ny >= rows || !active[ny * columns + nx]
+        ))) boundary.push(cell);
+      }
+      const centerX = sumX / component.length;
+      const centerY = sumY / component.length;
+      const leftOfClockCenter = centerX < columns * 0.5;
+      const spanX = Math.max(1, maximumX - minimumX);
+      const spanY = Math.max(1, maximumY - minimumY);
+      const proximalScore = (cell) => {
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        const inboard = leftOfClockCenter
+          ? (x - minimumX) / spanX
+          : (maximumX - x) / spanX;
+        const equatorial = 1 - Math.min(1, Math.abs(y - centerY) / (spanY * 0.5));
+        return inboard * 1.7 + equatorial * 1.2;
+      };
+      let proximal = boundary[0];
+      for (const cell of boundary) {
+        const score = proximalScore(cell);
+        const best = proximalScore(proximal);
+        if (score > best + 1e-9 || (Math.abs(score - best) < 1e-9 && cell > proximal)) proximal = cell;
+      }
+
+      const distances = intrinsicDistances(componentForCell, componentIndex, proximal, columns, rows);
+      const topExclusion = minimumY + Math.max(2, Math.round(spanY * 0.12));
+      const distalCandidates = boundary.filter((cell) => Math.floor(cell / columns) > topExclusion);
+      let distal = (distalCandidates.length ? distalCandidates : boundary)[0];
+      const distalTieScore = (cell) => {
+        const x = cell % columns;
+        const y = Math.floor(cell / columns);
+        const outward = leftOfClockCenter
+          ? (maximumX - x) / spanX
+          : (x - minimumX) / spanX;
+        const lowerHalfPreference = y >= centerY ? 0.35 : 0;
+        const equatorial = 1 - Math.min(1, Math.abs(y - centerY) / (spanY * 0.5));
+        return outward * 1.4 + equatorial * 0.35 + lowerHalfPreference;
+      };
+      for (const cell of (distalCandidates.length ? distalCandidates : boundary)) {
+        const distance = distances.distance[cell];
+        const bestDistance = distances.distance[distal];
+        const score = distalTieScore(cell);
+        const bestScore = distalTieScore(distal);
+        if (distance > bestDistance
+          || (distance === bestDistance && (score > bestScore + 1e-9
+            || (Math.abs(score - bestScore) < 1e-9 && cell > distal)))) distal = cell;
+      }
+
+      const path = [distal];
+      while (path.at(-1) !== proximal && distances.previous[path.at(-1)] >= 0) {
+        path.push(distances.previous[path.at(-1)]);
+      }
+      const pathCell = (fraction) => path[Math.min(path.length - 1, Math.round((path.length - 1) * fraction))];
+      return {
+        componentIndex,
+        cellCount: component.length,
+        bounds: { minimumX, maximumX, minimumY, maximumY },
+        centerX,
+        centerY,
+        proximal,
+        distal,
+        geodesicDistance: distances.distance[distal],
+        path,
+        probeCells: [pathCell(0), pathCell(0.25), pathCell(0.5), pathCell(0.75), pathCell(1)]
+      };
+    });
+    return { componentForCell, components, sites };
+  }
+
   function domainNeighbor(field, active, columns, rows, x, y, center, fixedBoundary = false) {
     if (x < 0 || x >= columns || y < 0 || y >= rows) return fixedBoundary ? 0 : center;
     const index = y * columns + x;
@@ -256,26 +386,29 @@
       const rows = Math.max(72, Math.round(columns * h / w));
       const grid = buildMaskGrid(mask, w, h, columns, rows);
       const temperature = new Float32Array(grid.active.length);
-      const topBoundary = new Uint8Array(grid.active.length);
-      const bottomBoundary = new Uint8Array(grid.active.length);
-      let minimumY = grid.rows;
-      let maximumY = 0;
-      for (let y = 0; y < grid.rows; y += 1) {
-        for (let x = 0; x < grid.columns; x += 1) {
-          const index = y * grid.columns + x;
-          if (!grid.active[index]) continue;
-          temperature[index] = 0.08;
-          minimumY = Math.min(minimumY, y);
-          maximumY = Math.max(maximumY, y);
-        }
+      const sourceBoundary = new Uint8Array(grid.active.length);
+      const sinkBoundary = new Uint8Array(grid.active.length);
+      const intrinsicSites = intrinsicDistalSites(grid.active, grid.columns, grid.rows);
+      for (let index = 0; index < grid.active.length; index += 1) {
+        if (grid.active[index]) temperature[index] = 0.08;
       }
-      for (let y = 0; y < grid.rows; y += 1) {
-        for (let x = 0; x < grid.columns; x += 1) {
-          const index = y * grid.columns + x;
-          if (!grid.active[index]) continue;
-          if (y <= minimumY + 3) topBoundary[index] = 1;
-          if (y >= maximumY - 3) bottomBoundary[index] = 1;
-        }
+      for (const site of intrinsicSites.sites) {
+        for (const cell of intrinsicNeighborhood(
+          intrinsicSites.componentForCell,
+          site.componentIndex,
+          site.distal,
+          grid.columns,
+          grid.rows,
+          3
+        )) sourceBoundary[cell] = 1;
+        for (const cell of intrinsicNeighborhood(
+          intrinsicSites.componentForCell,
+          site.componentIndex,
+          site.proximal,
+          grid.columns,
+          grid.rows,
+          3
+        )) sinkBoundary[cell] = 1;
       }
       const diffusivityM2S = 1.1e-5;
       const dxM = 0.24 / grid.columns;
@@ -285,8 +418,9 @@
         key,
         ...grid,
         temperature,
-        topBoundary,
-        bottomBoundary,
+        sourceBoundary,
+        sinkBoundary,
+        intrinsicSites,
         diffusivityM2S,
         dtS,
         totalSteps,
@@ -305,11 +439,11 @@
         for (let x = 0; x < thermalCache.columns; x += 1) {
           const index = y * thermalCache.columns + x;
           if (!thermalCache.active[index]) continue;
-          if (thermalCache.topBoundary[index]) {
+          if (thermalCache.sourceBoundary[index]) {
             next[index] = sourceTemperature;
             continue;
           }
-          if (thermalCache.bottomBoundary[index]) {
+          if (thermalCache.sinkBoundary[index]) {
             next[index] = 0.08;
             continue;
           }
@@ -358,7 +492,27 @@
       }
     }
     ctx.restore();
-    return `TRANSIENT HEAT EQUATION · TWO-CYCLE 60 s THERMAL TEST\nt ${(state.step * state.dtS).toFixed(1)} s · TPLATEN ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
+    const siteTelemetry = state.intrinsicSites.sites.map((site) => ({
+      componentIndex: site.componentIndex,
+      cellCount: site.cellCount,
+      proximal: { x: site.proximal % state.columns, y: Math.floor(site.proximal / state.columns) },
+      distal: { x: site.distal % state.columns, y: Math.floor(site.distal / state.columns) },
+      bounds: site.bounds,
+      geodesicDistance: site.geodesicDistance,
+      distanceToHeightRatio: site.geodesicDistance / Math.max(1, site.bounds.maximumY - site.bounds.minimumY),
+      distalOnTopRow: Math.floor(site.distal / state.columns) <= site.bounds.minimumY + 1,
+      probeTemperatures: site.probeCells.map((cell) => state.temperature[cell])
+    }));
+    simulationTelemetry.thermal = {
+      siteRule: "farthest-material-path-from-inboard-mid-stroke",
+      componentCount: siteTelemetry.length,
+      sourceCellCount: state.sourceBoundary.reduce((sum, value) => sum + value, 0),
+      sinkCellCount: state.sinkBoundary.reduce((sum, value) => sum + value, 0),
+      sourceTemperature: state.sourceTemperature,
+      periodSeconds: 30,
+      sites: siteTelemetry
+    };
+    return `TRANSIENT HEAT EQUATION · LOCAL GEODESIC SOURCE/SINK PAIRS\nt ${(state.step * state.dtS).toFixed(1)} s · TSOURCE ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / Math.max(1, activeCells)).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
 
   let thermalFieldCache = null;
@@ -472,23 +626,27 @@
       const current = new Float32Array(grid.active.length);
       const previous = new Float32Array(grid.active.length);
       const source = new Float32Array(grid.active.length);
-      let minimumY = grid.rows;
-      for (let y = 0; y < grid.rows; y += 1) {
-        for (let x = 0; x < grid.columns; x += 1) {
-          const index = y * grid.columns + x;
-          if (!grid.active[index]) continue;
-          minimumY = Math.min(minimumY, y);
-        }
-      }
-      for (let y = 0; y < grid.rows; y += 1) {
-        for (let x = 0; x < grid.columns; x += 1) {
-          const index = y * grid.columns + x;
-          if (!grid.active[index] || y > minimumY + 3) continue;
-          source[index] = 0.82 + 0.18 * Math.sin(x / grid.columns * TAU * 5);
-        }
+      const intrinsicSites = intrinsicDistalSites(grid.active, grid.columns, grid.rows);
+      for (const site of intrinsicSites.sites) {
+        const sourceCells = intrinsicNeighborhood(
+          intrinsicSites.componentForCell,
+          site.componentIndex,
+          site.distal,
+          grid.columns,
+          grid.rows,
+          4
+        );
+        const distances = intrinsicDistances(
+          intrinsicSites.componentForCell,
+          site.componentIndex,
+          site.distal,
+          grid.columns,
+          grid.rows
+        ).distance;
+        for (const cell of sourceCells) source[cell] = 1 - 0.12 * distances[cell];
       }
       waveCache = {
-        key, ...grid, current, previous, source, totalSteps: 600, step: 0, progress: 0,
+        key, ...grid, current, previous, source, intrinsicSites, totalSteps: 600, step: 0, progress: 0,
         interpolated: new Float32Array(current.length)
       };
     }
@@ -567,7 +725,38 @@
       }
     }
     ctx.restore();
-    return `HIGH-RESOLUTION 2D WAVE EQUATION · TWO RICKER PULSES\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |u|max ${maximumDisplacement.toExponential(2)} · NORM ${energy.toExponential(2)}`;
+    const siteTelemetry = state.intrinsicSites.sites.map((site) => {
+      let componentEnergy = 0;
+      let activeCellCount = 0;
+      let sourceCellCount = 0;
+      for (const cell of state.intrinsicSites.components[site.componentIndex]) {
+        componentEnergy += state.display[cell] * state.display[cell];
+        activeCellCount += 1;
+        if (state.source[cell] > 0) sourceCellCount += 1;
+      }
+      return {
+        componentIndex: site.componentIndex,
+        cellCount: site.cellCount,
+        proximal: { x: site.proximal % state.columns, y: Math.floor(site.proximal / state.columns) },
+        distal: { x: site.distal % state.columns, y: Math.floor(site.distal / state.columns) },
+        bounds: site.bounds,
+        geodesicDistance: site.geodesicDistance,
+        distanceToHeightRatio: site.geodesicDistance / Math.max(1, site.bounds.maximumY - site.bounds.minimumY),
+        distalOnTopRow: Math.floor(site.distal / state.columns) <= site.bounds.minimumY + 1,
+        sourceCellCount,
+        meanEnergy: componentEnergy / Math.max(1, activeCellCount)
+      };
+    });
+    simulationTelemetry.wave = {
+      siteRule: "farthest-material-path-from-inboard-mid-stroke",
+      componentCount: siteTelemetry.length,
+      sourceCellCount: state.source.reduce((sum, value) => sum + (value > 0 ? 1 : 0), 0),
+      sourcePulseSteps: [55, 355],
+      sites: siteTelemetry,
+      energy,
+      maximumDisplacement
+    };
+    return `HIGH-RESOLUTION 2D WAVE EQUATION · DISTAL-POINT RICKER PULSES\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |u|max ${maximumDisplacement.toExponential(2)} · NORM ${energy.toExponential(2)}`;
   }
 
   let waveScatteringCache = null;
