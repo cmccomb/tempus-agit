@@ -691,21 +691,28 @@ try {
         const after8s = frames[16];
         const after20s = frames[40];
         if (first.amount !== 0 || first.gasPockets.length !== 0 || first.gasPressureMaxKPa !== 101.325
-            || after20s.occupiedFraction < 0.33 || after20s.occupiedFraction > 0.44
-            || last.perDigitFill.some(fraction => fraction < 0.34 || fraction > 0.49)
-            || last.retainedAirFraction < 0.54 || last.retainedAirFraction > 0.65
+            || first.dryOutlets !== 4 || first.escapedGasMass !== 0
+            || first.outletType !== "atmospheric-hydrophobic-membrane"
+            || !(first.maximumLiquidHeadAtOutlet < first.membraneWaterEntryGaugeKPa)
+            || after20s.occupiedFraction < 0.62 || after20s.occupiedFraction > 0.89
+            || last.perDigitFill.some(fraction => fraction < 0.65 || fraction > 0.98)
+            || last.retainedAirFraction < 0.10 || last.retainedAirFraction > 0.34
             || last.gasPressureMaxKPa < 169 || last.gasPressureMaxKPa > 182
             || last.inletRate >= after8s.inletRate * 0.01
-            || frames.some((f, i) => f.inletCount !== 4 || f.outsideAmount !== 0 || Math.abs(f.massResidual) > 1e-7
-              || Math.abs(f.gasMassResidual) > 1e-7 || (i && frames[i - 1].amount > f.amount + 1e-8))) {
-          throw new Error(`Water volume, atmospheric connection, retained gas or head-limited stall failed at ${width}px, ${clock}`);
+            || last.perDigitOutlet.some(outlet => !outlet.flooded || outlet.gasExhausted < 300)
+            || frames.some((f, i) => f.inletCount !== 4 || f.outletCount !== 4 || f.outsideAmount !== 0
+              || Math.abs(f.massResidual) > 1e-7 || Math.abs(f.gasMassResidual) > 1e-7
+              || Math.abs(f.perDigitOutlet.reduce((mass, outlet) => mass + outlet.gasExhausted, 0) - f.escapedGasMass) > 1e-7
+              || f.perDigitOutlet.some(outlet => outlet.liquidDischarge !== 0)
+              || (i && (frames[i - 1].amount > f.amount + 1e-8
+                || frames[i - 1].escapedGasMass > f.escapedGasMass + 1e-8)))) {
+          throw new Error(`Water inventory, outlet phase closure or trapped gas failed at ${width}px, ${clock}`);
         }
         if (clock === "14:48") {
-          const [one, fourA, fourB, eight] = after8s.perDigitAir;
+          const [one, fourA, fourB, eight] = last.perDigitAir;
           if (one.retainedFraction > Math.min(fourA.retainedFraction, fourB.retainedFraction, eight.retainedFraction) - 0.04
-              || last.gasPockets.filter(p => p.digit === 0 && p.volume > 20).length !== 2
-              || [1, 2, 3].some(digit => !last.gasPockets.some(p => p.digit === digit && p.volume > 200))) {
-            throw new Error("Stroke geometry should determine which substantial air pockets persist with identical feeds");
+              || [1, 2, 3].some(digit => !last.gasPockets.some(p => p.digit === digit && p.volume > 70 && p.pressure > 150))) {
+            throw new Error("The floor outlet must leave geometry-dependent blind branches in 4 and 8");
           }
         }
         console.log(`waterfill ${width}px, ${clock}: ${(100 * last.occupiedFraction).toFixed(1)}% water, ${(100 * last.retainedAirFraction).toFixed(1)}% trapped air, ${last.gasPressureMaxKPa.toFixed(2)} kPa abs peak`);

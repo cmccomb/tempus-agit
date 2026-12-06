@@ -5,14 +5,16 @@ const { createAirState, updateGas, advanceVessel } = require("../src/water-filli
 const atmosphere = 101.325;
 const supplyGauge = 67;
 
-function passage(cells, ports, inletGauge) {
+function passage(cells, ports, inletGauge, exhaust = ports) {
   const columns = 14;
   const active = new Uint8Array(columns * 5);
   const opening = new Uint8Array(active.length);
+  const airOpening = new Uint8Array(active.length);
   for (const i of cells) active[i] = 1;
   for (const i of ports) opening[i] = 1;
+  for (const i of exhaust) airOpening[i] = 1;
   return createAirState({
-    active, opening, columns, depth: new Float64Array(active.length),
+    active, opening, airOpening, columns, depth: new Float64Array(active.length),
     volumes: [{ cells, ports, index: 0, fronts: [], inletConductance: 1 }],
   }, inletGauge);
 }
@@ -99,4 +101,19 @@ test("low reservoir head traps more air at the same geometry", () => {
   near(shallow.pockets[1].pressure, atmosphere + shallowHead, 0.002);
   near(shallow.pockets[1].volume, 7 * atmosphere / (atmosphere + shallowHead), 0.001);
   assert.ok(shallow.pockets[1].volume > powered.pockets[1].volume);
+});
+
+test("a separate floor breather vents the inlet path but leaves a sealed side branch", () => {
+  const cells = [17, 31, 32, 33, 34, 45, 59];
+  const state = passage(cells, [17], supplyGauge, [59]);
+  advanceVessel(state, 2.12);
+  assert.ok(state.volumes[0].gasExhausted > 0);
+  assert.equal(state.pockets.find(pocket => pocket?.vented)?.pressure, atmosphere);
+  advanceVessel(state, 59.95);
+  near(state.water[59], 1, 1e-8);
+  assert.equal(state.volumes[0].gasExhaustRate, 0);
+  assert.ok(state.pockets.slice(1).every(pocket => !pocket.vented));
+  assert.ok(state.pockets.slice(1).some(pocket => pocket.pressure > atmosphere + 10));
+  near(state.pockets.slice(1).reduce((mass, pocket) => mass + pocket.mass, 0) + state.escaped, cells.length);
+  near(state.water.reduce((total, cell) => total + cell, 0), state.volumes[0].delivered);
 });

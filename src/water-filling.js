@@ -9,6 +9,9 @@
   // elevation. A regulated 67 kPa gauge liquid supply feeds each roof slit.
   const atmosphere = 101.325;
   const supplyGauge = 67;
+  // An air-permeable hydrophobic membrane vents to atmosphere. Its water
+  // entry pressure exceeds the supply and the model's hydrostatic head.
+  const membraneWaterEntryGauge = 100;
   const waterWeight = 9.81; // kPa per metre.
   const frontConductance = 0.26; // Cell volumes per kPa second per wet face.
   const full = 1 - 1e-10;
@@ -59,7 +62,18 @@
       const inlet = cells.filter(i => i < (highestRow + 1) * columns);
       const midpoint = inlet[Math.floor(inlet.length / 2)];
       const ports = inlet.filter(i => Math.abs(i - midpoint) <= 2);
-      return { ports, cells, x: left + (midpoint % columns + 0.5) * cell,
+      // One downstream roof-fed chamber gets one separate gas outlet. Pick
+      // the center of the longest downward-facing run on its lowest row.
+      const lowest = Math.floor(cells.at(-1) / columns);
+      const floor = cells.filter(i => Math.floor(i / columns) === lowest);
+      const runs = [];
+      for (const i of floor) {
+        if (runs.at(-1)?.at(-1) === i - 1) runs.at(-1).push(i);
+        else runs.push([i]);
+      }
+      runs.sort((a, b) => b.length - a.length);
+      const outlet = runs[0][Math.floor(runs[0].length / 2)];
+      return { ports, cells, outlet, x: left + (midpoint % columns + 0.5) * cell,
         y: top + (highestRow + 0.5) * cell, highestRow, delivered: 0, rate: 0, fronts: [],
         // Identical physical restrictors at the same pitch. Convert their
         // calibrated flow from reference-grid to actual cell volumes.
@@ -67,19 +81,21 @@
     });
     volumes.sort((a, b) => a.x - b.x);
     const opening = new Uint8Array(active.length);
+    const airOpening = new Uint8Array(active.length);
     const depth = new Float64Array(active.length);
     for (const [index, volume] of volumes.entries()) {
       volume.index = index;
       for (const i of volume.ports) opening[i] = 1;
+      airOpening[volume.outlet] = 1;
       for (const i of volume.cells) depth[i] = (Math.floor(i / columns) - volume.highestRow) * cell / pitch;
     }
-    return createAirState({ active, opening, columns, rows, volumes, depth, left, top, cell });
+    return createAirState({ active, opening, airOpening, columns, rows, volumes, depth, left, top, cell });
   }
 
   function createAirState(state, inletGauge = supplyGauge) {
     const n = state.active.length;
     Object.assign(state, {
-      inletGauge, water: new Float64Array(n),
+      inletGauge, airOpening: state.airOpening || state.opening, water: new Float64Array(n),
       gasLabel: new Int32Array(n), nextLabel: new Int32Array(n),
       queue: new Int32Array(n),
       pockets: [], nextPockets: [], remaining: [], escaped: 0, step: 0
@@ -98,6 +114,8 @@
     for (const volume of state.volumes) {
       volume.delivered = 0;
       volume.rate = 0;
+      volume.gasExhausted = 0;
+      volume.gasExhaustRate = 0;
     }
     updateGas(state, true);
   }
@@ -107,12 +125,13 @@
   // Repartition an old pocket's entire mass by surviving gas volume, then
   // sum contributions at merges before any truly open component equilibrates.
   function updateGas(state, initialize = false) {
-    const { active, opening, columns, volumes, water, gasLabel, nextLabel, queue, pockets, nextPockets, remaining } = state;
+    const { active, airOpening, columns, volumes, water, gasLabel, nextLabel, queue, pockets, nextPockets, remaining } = state;
     nextLabel.fill(0);
     nextPockets.length = 1;
     remaining.length = pockets.length;
     remaining.fill(0);
     for (const volume of volumes) {
+      volume.gasExhaustRate = 0;
       for (const start of volume.cells) {
         if (nextLabel[start] || water[start] >= full) continue;
         const label = nextPockets.length;
@@ -130,7 +149,7 @@
           momentX += localVolume * (i % columns);
           momentY += localVolume * Math.floor(i / columns);
           remaining[gasLabel[i]] += localVolume;
-          vented ||= opening[i] === 1;
+          vented ||= airOpening[i] === 1;
           for (let direction = 0; direction < 4; direction++) {
             const next = direction === 0 ? i - 1 : direction === 1 ? i + 1
               : direction === 2 ? i - columns : i + columns;
@@ -153,14 +172,19 @@
         nextPockets[current].mass += density * (1 - water[i]);
       }
     }
+    function exhaust(digit, mass) {
+      state.escaped += mass;
+      volumes[digit].gasExhausted += mass;
+      volumes[digit].gasExhaustRate += mass / vesselDt;
+    }
     for (let label = 1; label < pockets.length; label++) {
       const old = pockets[label];
-      if (old.vented) state.escaped += old.volume - remaining[label];
+      if (old.vented) exhaust(old.digit, old.volume - remaining[label]);
     }
     for (let label = 1; label < nextPockets.length; label++) {
       const pocket = nextPockets[label];
       if (pocket.vented) {
-        state.escaped += pocket.mass - pocket.volume;
+        exhaust(pocket.digit, pocket.mass - pocket.volume);
         pocket.mass = pocket.volume;
       }
       pocket.pressure = atmosphere * pocket.mass / pocket.volume;
@@ -580,17 +604,54 @@
       line(overlay, volume.x, end, volume.x, volume.y);
       overlay.stroke();
     }
+    for (const volume of state.volumes) {
+      const x = left + (volume.outlet % columns + 0.5) * cell;
+      const y = top + (Math.floor(volume.outlet / columns) + 1) * cell;
+      const length = mask.pitch * 0.107;
+      const wet = water[volume.outlet] >= full;
+      overlay.strokeStyle = wet ? colors.cyanDim : colors.sand;
+      overlay.lineWidth = Math.max(0.85, cell * 0.24);
+      overlay.beginPath();
+      line(overlay, x, y - cell * 0.5, x, y + length);
+      // The doubled cap is the membrane, distinct from a plain open pipe.
+      line(overlay, x - cell * 0.9, y + length, x + cell * 0.9, y + length);
+      line(overlay, x - cell * 0.9, y + length + cell * 0.43, x + cell * 0.9, y + length + cell * 0.43);
+      overlay.stroke();
+      if (volume.gasExhaustRate > 0.12) {
+        const phase = (time * 2.3) % 1;
+        overlay.fillStyle = colors.sand;
+        for (const offset of [phase, (phase + 0.5) % 1]) {
+          overlay.globalAlpha = (1 - offset) * 0.92;
+          overlay.beginPath();
+          overlay.arc(x, y + length * (1 + offset * 0.85), Math.max(0.9, cell * 0.23), 0, 2 * Math.PI);
+          overlay.fill();
+        }
+        overlay.globalAlpha = 1;
+      }
+    }
     overlay.restore();
     const capacity = state.volumes.reduce((count, volume) => count + volume.cells.length, 0);
     const massResidual = amount - state.volumes.reduce((mass, volume) => mass + volume.delivered, 0);
     const pockets = state.pockets.slice(1);
     const trapped = pockets.filter(p => !p.vented);
     const maxGauge = Math.max(0, ...trapped.map(p => p.pressure - atmosphere));
+    const dryOutlets = state.volumes.filter(volume => water[volume.outlet] < full).length;
+    const maximumLiquidHeadAtOutlet = Math.max(...state.volumes.map(volume =>
+      state.inletGauge + waterWeight * state.depth[volume.outlet]));
     const trappedVolume = trapped.reduce((sum, p) => sum + p.volume, 0);
     if (geometry) geometry.wall = mask;
     return {
       values: { capacity, amount, outsideAmount, massResidual, occupiedFraction: occupied / capacity,
-        inletCount: state.volumes.length, perDigitFill: state.volumes.map(v => v.delivered / v.cells.length),
+        inletCount: state.volumes.length, outletCount: state.volumes.length,
+        outletType: "atmospheric-hydrophobic-membrane", dryOutlets,
+        membraneWaterEntryGaugeKPa: membraneWaterEntryGauge, maximumLiquidHeadAtOutlet,
+        perDigitOutlet: state.volumes.map(volume => ({
+          flooded: water[volume.outlet] >= full,
+          gasExhausted: volume.gasExhausted,
+          gasExhaustRate: volume.gasExhaustRate,
+          liquidDischarge: 0
+        })),
+        escapedGasMass: state.escaped, perDigitFill: state.volumes.map(v => v.delivered / v.cells.length),
         cellSizePx: cell, airModel: "isothermal-connected-pockets", geometry: "smooth-numeral-mask",
         gasPressureMaxKPa: maxGauge + atmosphere, supplyGaugeKPa: state.inletGauge,
         retainedAirFraction: trappedVolume / capacity,
@@ -601,9 +662,10 @@
           inletRateFraction: rate / cells.length
         })),
         inletRate: state.volumes.reduce((sum, v) => sum + v.rate, 0) },
-      readout: `PRESSURE-DRIVEN FRONTS · ISOTHERMAL AIR\nWATER ${(100 * occupied / capacity).toFixed(0)}% · TRAPPED AIR ${(100 * trappedVolume / capacity).toFixed(0)}% \nPEAK AIR +${maxGauge.toFixed(1)} KPA · SUPPLY +${state.inletGauge} KPA`,
+      readout: `PRESSURE-DRIVEN FRONTS · ISOTHERMAL AIR\nWATER ${(100 * occupied / capacity).toFixed(0)}% · TRAPPED AIR ${(100 * trappedVolume / capacity).toFixed(0)}% \n${dryOutlets}/${state.volumes.length} DRY MEMBRANE VENTS · AIR +${maxGauge.toFixed(1)} KPA · SUPPLY +${state.inletGauge} KPA`,
       legend: { title: "Numeral filling", keys: [["square", colors.blue, "Water"], ["square", colors.ink, "Air"],
-        ["outline", colors.cyan, "Vessel wall"], ["line", colors.paper, "Water–air interface"]] }
+        ["outline", colors.cyan, "Vessel wall"], ["line", colors.paper, "Water–air interface"],
+        ["line", colors.sand, "Gas-only membrane vent"]] }
     };
   }
 
