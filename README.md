@@ -47,7 +47,7 @@ The shared renderer owns framing, numeral presence, transition timing, and geome
 | Thermal | transient heat equation inside the numeral strokes | numeral-shaped Dirichlet heaters diffusing into a surrounding medium |
 | Wave | high-resolution vibrating numeral membranes | acoustic wavefronts scattered by rigid numeral obstacles |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
-| Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets; the colon remains dry punctuation | top-to-bottom D2Q9 CFD around no-slip numerals |
+| Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Structural dynamics | damped shear-wave continua driven by prescribed numeral-base motion | — |
@@ -80,13 +80,14 @@ Field diagnostics are selected by the governing state rather than added as gener
 
 ## Controls
 
-- **Clock:** `HH:MM` or compact `HH:MM:SS` in the header.
-- **Selection:** fixed, or reproducibly randomized each minute, hour, or day.
+- **Clock:** `HH MM` or compact `HH MM SS` in the header, with an intentional gap instead of punctuation.
+- **Selection:** enable any subset of modes and choose a positive whole number of minutes between reproducible automatic changes. One enabled mode behaves as fixed.
 - **Experiment:** always one complete minute.
+- **Color:** Mineral, Oxide, or Nocturne; each palette preserves cool/low and warm/high physical values.
 - **View:** restrained museum presentation or technical annotations.
-- **Keyboard:** `S` opens settings, `F` enters fullscreen, and Space advances a fixed experiment.
+- **Keyboard:** `S` or `⌘,` opens settings and `F` enters fullscreen.
 
-The optional seconds display does not change the simulated `HH:MM` geometry or restart the solver.
+The optional seconds display does not change the simulated `HH MM` geometry or restart the solver.
 
 ## Run
 
