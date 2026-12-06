@@ -33,8 +33,15 @@ try {
   };
 
   const internalFlow = await visit("internalflow", 0.82);
-  if (internalFlow?.annulusCount !== 2 || internalFlow.annularMeanSpeeds.some((speed) => speed <= 1e-4)) {
-    throw new Error(`Both colon annuli must move: ${JSON.stringify(internalFlow)}`);
+  if (internalFlow?.pipeCount !== 4
+    || internalFlow.edgeConnectedPipeCount !== internalFlow.pipeCount
+    || internalFlow.inletEdgeCellCount < internalFlow.pipeCount
+    || internalFlow.outletEdgeCellCount < internalFlow.pipeCount
+    || internalFlow.inletMeanSpeed <= 1e-4
+    || internalFlow.outletMeanSpeed <= 1e-4
+    || internalFlow.punctuationCellCount <= 0
+    || internalFlow.punctuationFluidOverlap !== 0) {
+    throw new Error(`Each digit must connect top-to-bottom while the colon remains dry: ${JSON.stringify(internalFlow)}`);
   }
   console.log("internalflow", JSON.stringify(internalFlow));
 

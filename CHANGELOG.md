@@ -13,7 +13,7 @@
 - Added a shared bilinear, midpoint-integrated field-line tracer; CFD streamlines are smoother and no longer carry decorative moving particles.
 - Added Fourier heat-flux paths selected automatically for internal and external thermal fields.
 - Added a weak band-limited pulsatile inlet to internal numeral-pipe flow so the solved field remains active across the minute.
-- Treated the closed colon glyphs in internal-flow mode as counter-rotating annular Couette cells instead of assigning them fictitious inlets and outlets.
+- Connected all four numeral pipes to screen-edge inlets and outlets while keeping the colon as dry punctuation.
 - Added explicit, labeled deformation magnification to compression and fracture while preserving solved strains and reactions.
 - Expanded deterministic browser, frame, and video review across all 17 modes.
 - Added a stale-frame fallback for WKWebView hosts that suspend `requestAnimationFrame`, with native playback receipts for installed-build verification.
