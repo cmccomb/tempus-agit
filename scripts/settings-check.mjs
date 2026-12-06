@@ -97,6 +97,23 @@ try {
     throw new Error(`Single-mode selection was not fixed: ${fixedSelections.join(",")}`);
   }
 
+  await page.setViewportSize({ width: 640, height: 360 });
+  await page.locator("#settings-close").click();
+  const compact = await page.evaluate(() => {
+    const withinViewport = selector => {
+      const box = document.querySelector(selector).getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
+        && box.right <= innerWidth && box.bottom <= innerHeight;
+    };
+    return ["#stage", ".progress-track", "#elapsed-label", "#clock", "#settings-toggle"]
+      .every(withinViewport);
+  });
+  if (!compact) throw new Error("The compact landscape viewport clips the clock or its controls");
+  await page.getByRole("button", { name: "Open settings" }).click();
+  if (!await page.getByRole("button", { name: "Close settings" }).isVisible()) {
+    throw new Error("Settings cannot be reached in the compact landscape viewport");
+  }
+
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
   console.log("Tempus Agit settings passed: persistence, palettes, enabled-mode filtering, and multi-minute rotation");
