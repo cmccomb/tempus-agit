@@ -689,24 +689,14 @@
     return `P / Pcr  ${response.loadRatio.toFixed(2)} · P ${(response.loadN / 1000).toFixed(0)} kN · ${regime}\nIMPERFECT PINNED BEAM–COLUMN · RAYLEIGH–RITZ · DISP ×8`;
   }
 
-  function bondWeakness(a, b, bounds, seed, index) {
-    const mx = (a.x + b.x) * 0.5;
-    const my = (a.y + b.y) * 0.5;
-    const path1 = bounds.cy + Math.sin((mx - bounds.cx) * 0.018) * bounds.height * 0.13;
-    const path2 = bounds.cy - bounds.height * 0.22 + Math.sin((mx - bounds.cx) * 0.027 + 1.4) * bounds.height * 0.09;
-    const distance = Math.min(Math.abs(my - path1), Math.abs(my - path2));
-    const pathFactor = Core.clamp(distance / Math.max(18, bounds.height * 0.15));
-    const notch = mx < bounds.left + bounds.width * 0.16 && Math.abs(my - bounds.cy) < bounds.height * 0.13 ? 0.1 : 1;
-    const noise = 0.54 + seeded(seed, index, "weak") * 0.46;
-    return Core.clamp((0.18 + pathFactor * 0.82) * noise * notch);
-  }
-
   function drawFracture(env) {
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const crackCtx = fg || ctx;
     const bounds = mask.bounds;
     const fracture = Core.fractureState(progress);
     const mesh = lattice(mask, Math.max(12, Math.round(Math.min(w, h) / 56)));
+    const loadedComponents = mesh.components.filter((component) => component.height >= bounds.height * 0.34);
+    const loaded = new Set(loadedComponents.map((component) => component.index));
     drawCalibrationGrid(env, 0.024, 70);
 
     ctx.save();
@@ -714,22 +704,44 @@
     ctx.drawImage(mask.canvas, 0, 0, w, h);
     ctx.restore();
 
-    function crackY(x, path = 0) {
-      if (path === 1) {
-        return bounds.cy - bounds.height * 0.2
-          + Math.sin((x - bounds.cx) * 0.027 + 1.4) * bounds.height * 0.085;
-      }
-      return bounds.cy + Math.sin((x - bounds.cx) * 0.018) * bounds.height * 0.13;
+    function componentState(component) {
+      const phase = seeded(seed, component.index, "fracture-path") * TAU;
+      const notchFromLeft = seeded(seed, component.index, "fracture-side") < 0.5;
+      const delay = seeded(seed, component.index, "fracture-delay") * 0.075;
+      return {
+        phase,
+        notchFromLeft,
+        front: Core.clamp((fracture.crackProgress - delay) / Math.max(0.001, 1 - delay))
+      };
+    }
+
+    function crackY(x, component) {
+      const state = componentState(component);
+      const xn = (x - component.left) / Math.max(1, component.width);
+      const base = component.top + component.height * (0.48 + (seeded(seed, component.index, "fracture-height") - 0.5) * 0.12);
+      return base + Math.sin(xn * Math.PI * 2 + state.phase) * component.height * 0.022;
+    }
+
+    function crackCoordinate(x, component) {
+      const state = componentState(component);
+      const normalized = Core.clamp((x - component.left) / Math.max(1, component.width));
+      return state.notchFromLeft ? normalized : 1 - normalized;
     }
 
     function fragmentOffset(point) {
-      const failure = fracture.crackProgress;
-      if (failure <= 0) return { x: point.x, y: point.y };
-      const side = point.x < bounds.cx ? -1 : 1;
-      const verticalSide = point.y < crackY(point.x) ? -1 : 1;
+      const component = point.component;
+      if (!loaded.has(component.index)) return { x: point.x, y: point.y };
+      const state = componentState(component);
+      const yn = Core.clamp((point.y - component.top) / Math.max(1, component.height));
+      const elasticScale = 24;
+      const elasticY = (yn - 0.5) * fracture.strain * elasticScale * component.height;
+      const plane = crackY(point.x, component);
+      const verticalSide = point.y < plane ? -1 : 1;
+      const opening = state.front * state.front * Math.min(16, component.height * 0.065);
+      const rotation = verticalSide * (point.x - component.cx) / Math.max(1, component.width) * state.front * 2.5;
       return {
-        x: point.x + side * failure * (4 + (point.y - bounds.top) / bounds.height * 13),
-        y: point.y + verticalSide * failure * 7 + failure * failure * Math.min(68, h * 0.068)
+        x: point.x + rotation,
+        y: point.y + elasticY + verticalSide * opening
       };
     }
 
@@ -737,9 +749,18 @@
     ctx.lineWidth = Math.max(0.7, Math.min(w, h) / 1080);
     let broken = 0;
     let damageSum = 0;
+    let loadedBonds = 0;
     for (let index = 0; index < mesh.bonds.length; index += 1) {
       const [a, b] = mesh.bonds[index];
-      const weakness = bondWeakness(a, b, bounds, seed, index);
+      const component = a.component;
+      if (!loaded.has(component.index)) {
+        ctx.strokeStyle = rgba(COLORS.cyanDim, 0.075);
+        ctx.lineWidth = 0.65;
+        line(ctx, a.x, a.y, b.x, b.y);
+        continue;
+      }
+      loadedBonds += 1;
+      const state = componentState(component);
       const midpointX = (a.x + b.x) * 0.5;
       const midpointY = (a.y + b.y) * 0.5;
       const dx = b.x - a.x;
@@ -747,15 +768,24 @@
       const length = Math.max(1e-6, Math.hypot(dx, dy));
       const nx = dx / length;
       const ny = dy / length;
-      const directionalStrain = fracture.strain * Math.max(0, nx * nx - 0.34 * ny * ny);
-      const distanceToPathM = Math.abs(midpointY - crackY(midpointX)) / bounds.width * 0.12;
-      const tipDistanceM = Math.hypot(midpointX - bounds.left, midpointY - bounds.cy) / bounds.width * 0.12;
-      const stressConcentration = 1 + Math.sqrt(fracture.initialCrackM / Math.max(0.0004, 2 * Math.PI * tipDistanceM));
-      const pathConcentration = 1 + 1.8 * Math.exp(-distanceToPathM / 0.0025);
-      const localStrain = directionalStrain * stressConcentration * pathConcentration;
-      const onset = 0.00135 * (0.82 + weakness * 0.34);
-      const failure = 0.0044 * (0.86 + weakness * 0.26);
-      const bondDamage = Core.cohesiveDamage(localStrain, onset, failure);
+      const directionalStrain = fracture.strain * Math.max(0, ny * ny - 0.33 * nx * nx);
+      const pathY = crackY(midpointX, component);
+      const distanceToPathM = Math.abs(midpointY - pathY) / component.height * 1.4;
+      const along = crackCoordinate(midpointX, component);
+      const frontX = state.notchFromLeft
+        ? component.left + state.front * component.width
+        : component.right - state.front * component.width;
+      const tipY = crackY(frontX, component);
+      const tipDistanceM = Math.hypot(midpointX - frontX, midpointY - tipY) / component.height * 1.4;
+      const crackLengthM = fracture.initialCrackM + state.front * 0.34;
+      const stressConcentration = 1 + Math.min(5, Math.sqrt(crackLengthM / Math.max(0.0005, 2 * Math.PI * tipDistanceM)));
+      const processZone = Math.exp(-distanceToPathM / 0.007);
+      const heterogeneity = 0.82 + seeded(seed, index, "cohesive-strength") * 0.28;
+      const localStrain = directionalStrain * (1 + processZone * (stressConcentration - 1));
+      const cohesive = Core.cohesiveDamage(localStrain, 0.00135 * heterogeneity, 0.0045 * heterogeneity);
+      const crossesPlane = (a.y - crackY(a.x, component)) * (b.y - crackY(b.x, component)) <= 0;
+      const frontDamage = crossesPlane ? Core.smoothstep(-0.015, 0.035, state.front - along) : 0;
+      const bondDamage = Math.max(cohesive, frontDamage);
       damageSum += bondDamage;
       const failed = bondDamage >= 0.985;
       if (failed) {
@@ -770,23 +800,31 @@
     }
     ctx.restore();
 
-    function drawCrackPath(path, front, branchStart = 0) {
-      if (front <= branchStart) return;
-      const steps = 42;
-      const startX = bounds.left + bounds.width * branchStart;
-      const endX = bounds.left + bounds.width * front;
-      const branchLift = path === 1 ? -bounds.height * 0.04 : 0;
+    function drawCrackPath(component) {
+      const state = componentState(component);
+      const initialFraction = Core.clamp(fracture.initialCrackM / 0.34, 0.008, 0.035);
+      const front = Math.max(initialFraction, state.front);
+      const steps = 52;
       for (const [strokeStyle, lineWidth] of [
         [rgba(COLORS.ink, 0.96), 4.4],
         [rgba(COLORS.orange, 0.58), 1.05]
       ]) {
         crackCtx.beginPath();
+        let drawing = false;
         for (let index = 0; index <= steps; index += 1) {
           const local = index / steps;
-          const x = lerp(startX, endX, local);
-          const jitter = (seeded(seed, index + path * 97, "crack") - 0.5) * bounds.height * 0.025;
-          const y = crackY(x, path) + branchLift * local + jitter;
-          if (index === 0) crackCtx.moveTo(x, y); else crackCtx.lineTo(x, y);
+          const along = local * front;
+          const x = state.notchFromLeft
+            ? component.left + along * component.width
+            : component.right - along * component.width;
+          const jitter = (seeded(seed, index + component.index * 97, "crack") - 0.5) * component.height * 0.018;
+          const y = crackY(x, component) + jitter;
+          if (!mask.contains(x, y)) {
+            drawing = false;
+            continue;
+          }
+          if (!drawing) crackCtx.moveTo(x, y); else crackCtx.lineTo(x, y);
+          drawing = true;
         }
         crackCtx.strokeStyle = strokeStyle;
         crackCtx.lineWidth = lineWidth;
@@ -797,83 +835,153 @@
     crackCtx.save();
     crackCtx.lineCap = "round";
     crackCtx.lineJoin = "round";
-    const primaryFront = fracture.crackProgress;
-    const branchFront = 0.34 + Core.smoothstep(0.38, 0.96, fracture.crackProgress) * 0.48;
-    drawCrackPath(0, primaryFront);
-    drawCrackPath(1, branchFront, 0.34);
+    for (const component of loadedComponents) drawCrackPath(component);
     crackCtx.restore();
 
     crackCtx.save();
     crackCtx.strokeStyle = rgba(COLORS.orange, 0.52);
     crackCtx.lineWidth = 1.15;
-    const extension = 24 + progress * 62;
-    for (let y = bounds.top + bounds.height * 0.23; y < bounds.bottom; y += bounds.height * 0.27) {
-      arrow(crackCtx, bounds.left - 8, y, bounds.left - extension, y, 8);
-      arrow(crackCtx, bounds.right + 8, y, bounds.right + extension, y, 8);
+    for (const component of loadedComponents) {
+      const state = componentState(component);
+      const elasticOffset = fracture.strain * 12 * component.height;
+      const opening = state.front * state.front * Math.min(16, component.height * 0.065);
+      const topY = component.top - elasticOffset - opening - 9;
+      const bottomY = component.bottom + elasticOffset + opening + 9;
+      line(crackCtx, component.left - 3, topY, component.right + 3, topY);
+      line(crackCtx, component.left - 3, bottomY, component.right + 3, bottomY);
+      const extension = 23 + fracture.load * 34;
+      arrow(crackCtx, component.cx, topY - 3, component.cx, topY - extension, 7);
+      arrow(crackCtx, component.cx, bottomY + 3, component.cx, bottomY + extension, 7);
     }
     crackCtx.restore();
 
-    const ratio = mesh.bonds.length ? broken / mesh.bonds.length : 0;
-    const meanDamage = mesh.bonds.length ? damageSum / mesh.bonds.length : 0;
-    return `K / KIC  ${fracture.drivingRatio.toFixed(2)} · DAMAGE ${(meanDamage * 100).toFixed(1)} %\nCOHESIVE BONDS FAILED  ${(ratio * 100).toFixed(1)} %`;
+    const ratio = loadedBonds ? broken / loadedBonds : 0;
+    const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
+    return `VERTICAL NUMERAL COUPONS · K / KIC  ${fracture.drivingRatio.toFixed(2)}\nDAMAGE ${(meanDamage * 100).toFixed(1)} % · COHESIVE BONDS FAILED ${(ratio * 100).toFixed(1)} %`;
+  }
+
+  let granularPopulationCache = null;
+
+  function buildGranularPopulation(mask, bounds, seed, w, h, count) {
+    const key = `${seed}:${w}:${h}:${count}`;
+    if (granularPopulationCache?.key === key) return granularPopulationCache;
+    const step = Math.max(7, Math.round(Math.min(w, h) / 120));
+    const structure = lattice(mask, step);
+    const components = structure.components.filter((component) => component.height >= bounds.height * 0.34);
+    const totalWeight = components.reduce((sum, component) => sum + component.points.length, 0) || 1;
+    const samples = [];
+    const geometries = new Map();
+    let remaining = count;
+
+    function continuousPoint(component, y0, y1, token, salt) {
+      for (let attempt = 0; attempt < 36; attempt += 1) {
+        const x = lerp(component.left, component.right, seeded(seed, token + attempt * 131, `${salt}-x`));
+        const y = lerp(y0, y1, seeded(seed, token + attempt * 197, `${salt}-y`));
+        if (mask.contains(x, y)) return { x, y };
+      }
+      const candidates = component.points.filter((point) => point.y >= y0 && point.y <= y1);
+      const fallback = candidates.length ? candidates[token % candidates.length] : component.points[token % component.points.length];
+      return { x: fallback.x, y: fallback.y };
+    }
+
+    for (let componentIndex = 0; componentIndex < components.length; componentIndex += 1) {
+      const component = components[componentIndex];
+      const componentCount = componentIndex === components.length - 1
+        ? remaining
+        : Math.max(1, Math.round(count * component.points.length / totalWeight));
+      remaining -= componentCount;
+      const middle = component.top + component.height * 0.5;
+      const bottomBand = component.points.filter((point) => point.y >= component.bottom - step * 1.6);
+      const outlet = bottomBand.reduce((best, point) => (
+        Math.abs(point.x - component.cx) < Math.abs(best.x - component.cx) ? point : best
+      ), bottomBand[0]);
+      const throatBand = component.points.filter((point) => Math.abs(point.y - middle) <= component.height * 0.16);
+      const throat = throatBand.reduce((best, point) => (
+        Math.hypot(point.x - component.cx, point.y - middle) < Math.hypot(best.x - component.cx, best.y - middle)
+          ? point : best
+      ), throatBand[0] || component.points[0]);
+      geometries.set(component.index, {
+        component,
+        outletX: outlet.x,
+        bottomY: component.bottom,
+        throatX: throat.x,
+        throatY: throat.y,
+        width: Math.max(12, component.width)
+      });
+
+      const componentSamples = [];
+      for (let local = 0; local < componentCount; local += 1) {
+        const token = samples.length + local + component.index * 10007;
+        const start = continuousPoint(component, component.top, middle - 1, token, "upper");
+        const lower = continuousPoint(component, middle + 1, component.bottom, token, "lower");
+        componentSamples.push({
+          component: component.index,
+          start,
+          lower,
+          radius: 0.48 + seeded(seed, token, "grain-radius") * 0.72,
+          releaseNoise: seeded(seed, token, "release-order"),
+          streamVx: (seeded(seed, token, "stream-vx") - 0.5) * 0.035,
+          pileA: seeded(seed, token, "pile-a"),
+          pileB: seeded(seed, token, "pile-b"),
+          pileDepth: seeded(seed, token, "pile-depth")
+        });
+      }
+      componentSamples.sort((a, b) => (
+        b.start.y + b.releaseNoise * step * 5 - (a.start.y + a.releaseNoise * step * 5)
+      ));
+      for (let rank = 0; rank < componentSamples.length; rank += 1) {
+        componentSamples[rank].rank = rank;
+        componentSamples[rank].componentCount = componentSamples.length;
+        samples.push(componentSamples[rank]);
+      }
+    }
+
+    granularPopulationCache = { key, samples, geometries };
+    return granularPopulationCache;
+  }
+
+  function integrateMaskedGrain(mask, x, y, vx, vy, durationS, gravityPxS2, radius) {
+    const steps = Math.max(1, Math.ceil(durationS * 120));
+    const dt = durationS / steps;
+    for (let step = 0; step < steps; step += 1) {
+      vy += gravityPxS2 * dt;
+      const nextX = x + vx * dt;
+      const nextY = y + vy * dt;
+      if (mask.contains(nextX, nextY)) {
+        x = nextX;
+        y = nextY;
+        continue;
+      }
+      const sampleRadius = Math.max(2, radius * 2.4);
+      const gx = (mask.contains(x + sampleRadius, y) ? 1 : 0) - (mask.contains(x - sampleRadius, y) ? 1 : 0);
+      const gy = (mask.contains(x, y + sampleRadius) ? 1 : 0) - (mask.contains(x, y - sampleRadius) ? 1 : 0);
+      const magnitude = Math.hypot(gx, gy);
+      if (magnitude < 1e-6) {
+        vx *= -0.18;
+        vy *= -0.18;
+      } else {
+        const nx = gx / magnitude;
+        const ny = gy / magnitude;
+        const normalSpeed = vx * nx + vy * ny;
+        if (normalSpeed < 0) {
+          vx -= 1.16 * normalSpeed * nx;
+          vy -= 1.16 * normalSpeed * ny;
+        }
+        const normalAfter = vx * nx + vy * ny;
+        const tangentX = vx - normalAfter * nx;
+        const tangentY = vy - normalAfter * ny;
+        vx = normalAfter * nx + tangentX * 0.62;
+        vy = normalAfter * ny + tangentY * 0.62;
+      }
+    }
+    return { x, y };
   }
 
   function drawGranular(env) {
     const { ctx, w, h, progress, seed, mask, durationMs } = env;
     const bounds = mask.bounds;
-    const mid = bounds.cy;
-    const slots = mask.points(Math.max(5, Math.round(Math.min(w, h) / 145)));
-    const occupiedColumns = [...new Set(slots.map((slot) => slot.gx))].sort((a, b) => a - b);
-    const segmentByColumn = new Map();
-    let segment = 0;
-    for (let index = 0; index < occupiedColumns.length; index += 1) {
-      if (index > 0 && occupiedColumns[index] - occupiedColumns[index - 1] > 2) segment += 1;
-      segmentByColumn.set(occupiedColumns[index], segment);
-    }
-
-    const topSlots = slots
-      .filter((slot) => slot.y < mid - 2)
-      .map((slot) => ({ ...slot, segment: segmentByColumn.get(slot.gx) || 0 }))
-      .sort((a, b) => b.y - a.y || a.x - b.x);
-    const bottomSlots = slots
-      .filter((slot) => slot.y > mid + 2)
-      .map((slot) => ({ ...slot, segment: segmentByColumn.get(slot.gx) || 0 }))
-      .sort((a, b) => b.y - a.y || a.x - b.x);
-    const safeTopSlots = topSlots.length ? topSlots : slots.map((slot) => ({ ...slot, segment: 0 }));
-    const safeBottomSlots = bottomSlots.length ? bottomSlots : safeTopSlots;
-    const bottomBySegment = new Map();
-    const segmentSlots = new Map();
-    for (const slot of slots) {
-      const slotSegment = segmentByColumn.get(slot.gx) || 0;
-      if (!segmentSlots.has(slotSegment)) segmentSlots.set(slotSegment, []);
-      segmentSlots.get(slotSegment).push(slot);
-    }
-    for (const slot of bottomSlots) {
-      if (!bottomBySegment.has(slot.segment)) bottomBySegment.set(slot.segment, []);
-      bottomBySegment.get(slot.segment).push(slot);
-    }
-    const segmentGeometry = new Map();
-    for (const [key, values] of segmentSlots) {
-      const left = Math.min(...values.map((slot) => slot.x));
-      const right = Math.max(...values.map((slot) => slot.x));
-      const bottom = Math.max(...values.map((slot) => slot.y));
-      const bottomBand = values.filter((slot) => slot.y >= bottom - 8);
-      const center = (left + right) * 0.5;
-      const outlet = bottomBand.reduce((best, slot) => (
-        Math.abs(slot.x - center) < Math.abs(best.x - center) ? slot : best
-      ), bottomBand[0]);
-      segmentGeometry.set(key, {
-        left,
-        right,
-        width: Math.max(12, right - left),
-        center,
-        outletX: outlet.x,
-        bottomY: bottom
-      });
-    }
-
-    const desiredCount = Math.round(Core.clamp(Math.min(w, h) / 650, 0.8, 1.8) * 850);
-    const count = Math.max(1, Math.min(desiredCount, safeTopSlots.length));
+    const count = Math.round(Core.clamp(Math.min(w, h) / 900, 0.82, 1.35) * 3600);
+    const population = buildGranularPopulation(mask, bounds, seed, w, h, count);
     const meter = Core.granularMeter(progress, count);
     const physicalDurationS = (durationMs || 60_000) / 1000;
     const gravity = 9.81;
@@ -887,6 +995,8 @@
     const grainMassKg = bulkDensityKgM3 * Math.PI / 6 * Math.pow(grainDiameterM, 3);
     const physicalGrainCount = totalMassKg / grainMassKg;
     const trailPx = Math.min(h * 0.1, bounds.height * fallDistanceM / 1.4);
+    const pixelsPerMeter = bounds.height / 1.4;
+    const gravityPxS2 = gravity * pixelsPerMeter;
     drawCalibrationGrid(env, 0.022, 76);
 
     ctx.save();
@@ -895,61 +1005,55 @@
     ctx.restore();
 
     ctx.save();
-    for (let index = 0; index < count; index += 1) {
-      const start = safeTopSlots[Math.floor(index / count * safeTopSlots.length)];
-      const candidates = bottomBySegment.get(start.segment) || safeBottomSlots;
-      const target = candidates[(index * 17 + Math.floor(seeded(seed, index, "target") * candidates.length)) % candidates.length];
-      const geometry = segmentGeometry.get(start.segment) || {
-        center: start.x,
-        outletX: start.x,
-        bottomY: bounds.bottom,
-        width: 24
-      };
-      const neckX = geometry.center;
-      const phase = Core.granularGrainPhase(progress, index, count);
-      const radius = 1.1 + seeded(seed, index, "grain-r") * 1.25;
+    for (let index = 0; index < population.samples.length; index += 1) {
+      const sample = population.samples[index];
+      const geometry = population.geometries.get(sample.component);
+      const phase = Core.granularGrainPhase(progress, sample.rank, sample.componentCount);
+      const radius = sample.radius;
       let x;
       let y;
-      let alpha = 0.74;
+      let alpha = 0.58;
       if (phase.name === "top") {
-        const preload = phase.local;
-        x = lerp(start.x, neckX, preload * 0.035);
-        y = start.y + preload * 2.5;
+        x = sample.start.x;
+        y = sample.start.y + phase.local * 0.8;
       } else if (phase.name === "internal") {
-        if (phase.local < 0.42) {
-          const local = phase.local / 0.42;
-          x = lerp(start.x, neckX, local);
-          y = lerp(start.y, mid, local * local);
-        } else {
-          const local = (phase.local - 0.42) / 0.58;
-          x = lerp(neckX, target.x, local);
-          y = lerp(mid, target.y, local * local);
-        }
-        alpha = 0.5 + phase.local * 0.3;
+        const timeS = phase.local * Core.GRANULAR_PHASES.internalTransit * physicalDurationS;
+        const state = integrateMaskedGrain(
+          mask,
+          geometry.throatX,
+          geometry.throatY,
+          sample.streamVx * pixelsPerMeter,
+          0,
+          timeS,
+          gravityPxS2,
+          radius
+        );
+        x = state.x;
+        y = state.y;
+        alpha = 0.72;
       } else if (phase.name === "lower") {
-        x = target.x;
-        y = target.y;
+        x = sample.lower.x;
+        y = sample.lower.y;
       } else if (phase.name === "outlet") {
-        const chute = Core.clamp(phase.local / 0.26);
-        const fall = Core.clamp((phase.local - 0.26) / 0.74);
-        x = lerp(target.x, geometry.outletX, chute);
-        y = lerp(target.y, geometry.bottomY + 2, chute);
-        if (fall > 0) {
-          const physicalTimeS = fall * fallTimeS;
-          y = geometry.bottomY + Core.ballisticFallDistance(physicalTimeS, gravity) / fallDistanceM * trailPx;
-          x = geometry.outletX + (seeded(seed, index, "outlet-vx") - 0.5) * 3.5 * fall;
-        }
+        const physicalTimeS = phase.local * fallTimeS;
+        y = geometry.bottomY + Core.ballisticFallDistance(physicalTimeS, gravity) / fallDistanceM * trailPx;
+        x = geometry.outletX + sample.streamVx * pixelsPerMeter * physicalTimeS;
+        alpha = 0.78;
       } else {
-        const halfWidth = Math.min(geometry.width * 0.32, 44);
-        const offset = (seeded(seed, index, "pile-a") - seeded(seed, index, "pile-b")) * halfWidth;
+        const growth = Math.sqrt((sample.rank + 1) / sample.componentCount);
+        const halfWidth = Math.min(geometry.width * 0.34, 48) * growth;
+        const offset = (sample.pileA - sample.pileB) * halfWidth;
         const reposeHeight = (halfWidth - Math.abs(offset)) * Math.tan(32 * Math.PI / 180);
         x = geometry.outletX + offset;
-        y = geometry.bottomY + trailPx + 10 - seeded(seed, index, "pile-depth") * reposeHeight;
+        y = geometry.bottomY + trailPx + 10 - sample.pileDepth * reposeHeight;
       }
-      ctx.fillStyle = index % 13 === 0 ? rgba(COLORS.orange, alpha) : rgba(COLORS.sand, alpha);
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, TAU);
-      ctx.fill();
+      ctx.fillStyle = index % 41 === 0 ? rgba(COLORS.orange, alpha) : rgba(COLORS.sand, alpha);
+      if (radius < 0.85) ctx.fillRect(x, y, 1, 1);
+      else {
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, TAU);
+        ctx.fill();
+      }
     }
 
     const firstOutlet = Core.GRANULAR_PHASES.internalTransit + Core.GRANULAR_PHASES.lowerResidence;
@@ -957,10 +1061,10 @@
     const outletAlpha = Core.smoothstep(firstOutlet, firstOutlet + 0.025, progress)
       * (1 - Core.smoothstep(lastOutlet - 0.035, lastOutlet, progress));
     if (outletAlpha > 0.002) {
-      const segments = Math.max(1, segmentGeometry.size);
+      const segments = Math.max(1, population.geometries.size);
       const grainsInFlight = massFlowKgS / segments * fallTimeS / grainMassKg;
       const markerCount = Math.round(Core.clamp(grainsInFlight / 9, 13, 28));
-      for (const [segmentIndex, geometry] of segmentGeometry) {
+      for (const [segmentIndex, geometry] of population.geometries) {
         for (let marker = 0; marker < markerCount; marker += 1) {
           const age = (marker + 0.5) / markerCount * fallTimeS;
           const phaseOffset = (progress * physicalDurationS * 9.7 + seeded(seed, marker + segmentIndex * 41, "stream")) % 1;
@@ -979,7 +1083,7 @@
       }
     }
     ctx.restore();
-    return `NUMERAL HOURGLASS · BEVERLOO ṁ ${(massFlowKgS * 1000).toFixed(1)} g/s · D ${(apertureM * 1000).toFixed(1)} mm\nDISCHARGED  ${Math.round(meter.collected / count * 100)} % · ≈${Math.round(physicalGrainCount / 100) / 10}k GRAINS`;
+    return `CONTINUOUS NUMERAL HOPPERS · BEVERLOO ṁ ${(massFlowKgS * 1000).toFixed(1)} g/s · D ${(apertureM * 1000).toFixed(1)} mm\n≈${Math.round(physicalGrainCount / 100) / 10}k GRAINS · ${count} DENSITY SAMPLES · DISCHARGED ${Math.round(meter.collected / count * 100)} %`;
   }
 
   function drawElectrostatics(env) {

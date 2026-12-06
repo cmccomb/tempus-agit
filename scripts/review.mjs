@@ -45,7 +45,7 @@ try {
   }
   await browser.close();
 
-  const contact = path.join(output, "chronophysics-mechanics-review-v053.png");
+  const contact = path.join(output, "chronophysics-mechanics-review-v054.png");
   const result = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", "1", "-pattern_type", "glob",
     "-i", path.join(work, "*.png"),
@@ -55,7 +55,7 @@ try {
   if (result.status !== 0) throw new Error("ffmpeg contact sheet failed");
   console.log(contact);
 
-  const allModesContact = path.join(output, "chronophysics-all-modes-review-v053.png");
+  const allModesContact = path.join(output, "chronophysics-all-modes-review-v054.png");
   const allModesResult = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-framerate", "1", "-pattern_type", "glob",
     "-i", path.join(allModesWork, "*.png"),

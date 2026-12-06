@@ -264,7 +264,7 @@
       const handler = window.webkit?.messageHandlers?.playback;
       if (handler) {
         handler.postMessage({
-          version: "0.5.3",
+          version: "0.5.4",
           clock: text,
           mode,
           width,
@@ -288,8 +288,8 @@
       measuredPercent = Core.structuralLoad(experiment.progress).loadRatio * 100;
     }
     if (mode === "fracture") {
-      label = "DAMAGE";
-      measuredPercent = Core.fractureDamage(experiment.progress) * 100;
+      label = "TENSION";
+      measuredPercent = Core.fractureState(experiment.progress).load * 100;
     }
     if (mode === "granular") {
       label = "DISCHARGED";

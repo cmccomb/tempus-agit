@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4
+
+- Rebuilt fracture mechanics as independently gripped numeral coupons under vertical tension.
+- Confined every cohesive crack and fragment displacement to its source digit while leaving punctuation unloaded.
+- Replaced the granular dot lattice with thousands of irregular continuous-density samples.
+- Added gravity integration, numeral-wall restitution, Beverloo-timed emission, and repose-limited deposition to granular flow.
+- Added a deterministic all-mode video renderer covering all nine simulations in one sequence.
+
 ## 0.5.3
 
 - Replaced the imposed structural bend with a displacement-controlled, initially imperfect pinned beam-column solved by Rayleigh–Ritz energy minimization.

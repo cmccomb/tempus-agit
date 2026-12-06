@@ -1,6 +1,6 @@
 # Chronophysics
 
-Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.3 gives every experiment one complete minute for a legible loading, failure, diffusion, or transfer cycle.
+Chronophysics is a clock whose physical experiment communicates the passage of time. Version 0.5.4 gives every experiment one complete minute for a legible loading, failure, diffusion, or transfer cycle.
 
 ## v0.5 controls
 
@@ -28,8 +28,8 @@ The release includes nine simulation modes:
 The v0.5 mechanics modes are purposefully legible without their labels:
 
 - Structural mechanics applies displacement-controlled compression to initially imperfect pinned beam-columns. A Rayleigh–Ritz energy solution produces the amplified lateral mode as the commanded shortening crosses the ideal Euler threshold.
-- Fracture mechanics separates gradual material damage from applied tensile loading, emphasizes weak paths and a starter notch, then shows controlled bond failures and fragment motion.
-- Granular mechanics uses each numeral as a two-stage hourglass. Grain conservation is explicit: material leaves the upper chamber, passes through the neck, dwells in the lower chamber, then follows a ballistic outlet stream into an angle-of-repose pile below the numeral.
+- Fracture mechanics treats each digit as its own vertically loaded tensile coupon, with independent grips, notch direction, cohesive crack front, and fragment separation. Punctuation is unloaded.
+- Granular mechanics represents a continuous bed with irregular density samples. Beverloo mass flux schedules release, gravity and wall restitution govern visible flight, and discharged mass forms angle-of-repose piles below each digit.
 
 ## Physics models and assumptions
 
@@ -43,8 +43,8 @@ Every mode evolves from a governing physical model rather than a decorative moti
 | Orbital mechanics | Velocity-Verlet integration in a softened many-body gravity field | Sampled numeral pixels form the distributed gravitating mass |
 | Aerodynamics | Free-molecular trajectories with energy-conserving specular reflection | Numeral strokes are solid collision boundaries in a rarefied flow |
 | Structural mechanics | Imperfect pinned beam-column solved by Rayleigh–Ritz energy minimization, with `Pcr = π²EI/L²` | Equivalent aluminum columns; displacement is amplified ×8 onscreen |
-| Fracture mechanics | Mode-I LEFM driving ratio `K/KIC` plus a heterogeneous cohesive spring lattice | Quasi-static tensile loading of a notched polymer specimen |
-| Granular mechanics | Beverloo discharge, constant-gravity ballistic fall, and angle-of-repose deposition | Literal 60 s model; upper and lower numeral halves are serial hoppers; rendered markers are representative parcels |
+| Fracture mechanics | Mode-I LEFM driving ratio `K/KIC` plus heterogeneous cohesive lattices | Each digit is a separate vertically loaded notched coupon; punctuation carries no load |
+| Granular mechanics | Beverloo discharge, wall-collision integration, constant-gravity flight, and angle-of-repose deposition | Literal 60 s continuum model visualized with thousands of irregular density samples |
 | Electrostatics | Coulomb superposition with field lines integrated along `E/|E|` | Sampled numeral pixels are distributed positive and negative electrodes |
 
 The technical readout exposes parameters and units from the active model. Color and geometric displacement may be normalized or amplified for legibility, but the evolving state comes from the equations above. In every mode, the numeral is the physical domain, boundary, obstacle, mass, lattice, vessel, or electrode—not a passive foreground label. Only a compact header timestamp remains as a reference.
@@ -67,6 +67,7 @@ npm install
 npm test
 npm run review
 npm run capture
+npm run capture:all
 ```
 
 The review and capture scripts drive the actual app in Chromium. Review frames sample the start, quarter, midpoint, three-quarter, and end of each mechanics experiment. MP4 captures use explicit virtual-time stepping so full-minute experiments cannot drift across interval boundaries while screenshots are encoded.
