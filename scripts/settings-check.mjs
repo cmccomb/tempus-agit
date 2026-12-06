@@ -89,8 +89,8 @@ try {
   const electrostatics = page.locator('input[name="enabled-mode"][value="electrostatics"]');
   await electrostatics.click();
   const thermal = page.locator('input[name="enabled-mode"][value="thermal"]');
-  if (!await thermal.isDisabled() || !await thermal.isChecked()) {
-    throw new Error("The final enabled simulation can still be removed");
+  if (!await thermal.isEnabled() || !await thermal.isChecked()) {
+    throw new Error("The final enabled simulation could not be unchecked");
   }
   const fixedSelections = [];
   for (let minute = 0; minute < 8; minute += 1) {
@@ -204,6 +204,56 @@ try {
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
   if (await page.locator("html").getAttribute("data-color-scheme") !== "plum") {
     throw new Error("The new palette did not persist on relaunch");
+  }
+
+  const selectNone = page.getByRole("button", { name: "Select none" });
+  const selectAll = page.getByRole("button", { name: "Select all" });
+  const selectedCount = page.locator("#mode-selection-count");
+  await page.evaluate(() => window.__tempusOpenSettings());
+  await selectNone.click();
+  if (await enabledChoices() || await selectedCount.textContent() !== `0 of ${Catalog.MODES.length} selected`) {
+    throw new Error("Select none did not clear the group");
+  }
+  await page.getByRole("button", { name: "Close settings" }).click();
+  const beforeRollover = new Date(2026, 0, 1, 12, 59, 59, 800).getTime();
+  for (const [instant, text] of [[beforeRollover, "12 59"], [beforeRollover + 500, "13 00"]]) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), instant);
+    const plain = await page.evaluate(() => {
+      const clock = document.querySelector("#clock");
+      const rect = clock.getBoundingClientRect();
+      return {
+        text: clock.textContent,
+        withinScreen: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
+        mode: document.body.dataset.selectedMode,
+        bucket: document.body.dataset.selectionBucket,
+        transition: document.body.dataset.transitionFrom,
+        canvas: getComputedStyle(document.querySelector("#simulation")).display,
+        hasLegend: !document.querySelector("#simulation-legend").hidden,
+        hasTelemetry: !document.querySelector("#telemetry").hidden
+      };
+    });
+    if (plain.text !== text || !plain.withinScreen || plain.mode || plain.bucket || plain.transition
+      || plain.canvas !== "none" || plain.hasLegend || plain.hasTelemetry) {
+      throw new Error(`The standalone clock did not keep the correct visible time: ${JSON.stringify(plain)}`);
+    }
+  }
+  await page.getByRole("button", { name: "Open settings" }).click();
+  await thermal.click();
+  await page.waitForFunction(() => document.body.dataset.selectedMode === "thermal"
+    && !document.querySelector("#simulation-legend").hidden);
+  await thermal.click();
+  await page.waitForFunction(() => document.body.classList.contains("is-clock-only"));
+  await selectAll.click();
+  if (await enabledChoices() !== fullCatalog
+      || await selectedCount.textContent() !== `${Catalog.MODES.length} of ${Catalog.MODES.length} selected`) {
+    throw new Error("Select all did not restore the full group");
+  }
+  await page.waitForFunction(() => Boolean(document.body.dataset.selectedMode));
+  await selectNone.click();
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  if (await enabledChoices() !== fullCatalog || await page.getAttribute("body", "data-color-scheme") !== "plum") {
+    throw new Error("Relaunch from clock-only mode did not restore the full catalog and saved palette");
   }
 
   const blockedStorage = await browser.newPage({ viewport: { width: 640, height: 360 } });

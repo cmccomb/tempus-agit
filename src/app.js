@@ -25,6 +25,7 @@
   const colorSchemeSelect = document.getElementById("color-scheme");
   const rotationMinutesInput = document.getElementById("rotation-minutes");
   const modeOptions = document.getElementById("mode-options");
+  const modeSelectionCount = document.getElementById("mode-selection-count");
 
   const legend = window.ChronoLegends.mount(document.getElementById("simulation-legend"));
   const fullscreenHint = document.getElementById("fullscreen-hint");
@@ -158,8 +159,7 @@
     rotationMinutesInput.value = String(settings.rotationMinutes);
     const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
     for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
-    const onlyMode = settings.enabledModes.length === 1 ? settings.enabledModes[0] : null;
-    for (const input of inputs) input.disabled = input.value === onlyMode;
+    modeSelectionCount.value = `${settings.enabledModes.length} of ${Core.MODES.length} selected`;
   }
 
   function applyColorScheme() {
@@ -183,6 +183,8 @@
     colorSchemeSelect.addEventListener("change", updateFromControls);
     rotationMinutesInput.addEventListener("change", updateFromControls);
     modeOptions.addEventListener("change", updateFromControls);
+    document.getElementById("select-all-modes").addEventListener("click", () => setAllModes(true));
+    document.getElementById("select-no-modes").addEventListener("click", () => setAllModes(false));
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
       document.body.classList.remove("ui-hidden");
@@ -252,6 +254,11 @@
     uiTimer = window.setTimeout(() => {
       if (performance.now() - lastPointerMove >= 2700) document.body.classList.add("ui-hidden");
     }, 2800);
+  }
+
+  function setAllModes(enabled) {
+    for (const input of modeOptions.querySelectorAll('input[name="enabled-mode"]')) input.checked = enabled;
+    updateFromControls();
   }
 
   function updateFromControls() {
@@ -326,6 +333,21 @@
     const date = new Date(nowMs);
     const physicalClock = Core.formatClock(date, "hhmm");
     const physicalText = Core.formatDisplayClock(date, "hhmm");
+    if (physicalText !== lastClockText) {
+      clock.textContent = physicalText;
+      clock.setAttribute("aria-label", `Current time ${physicalText}`);
+      lastClockText = physicalText;
+    }
+    const clockOnly = settings.enabledModes.length === 0;
+    document.body.classList.toggle("is-clock-only", clockOnly);
+    telemetry.hidden = clockOnly;
+    if (clockOnly) {
+      selectedMode = "";
+      legend(null, null);
+      technicalReadout.hidden = true;
+      publishFrame(frameTime, nowMs, physicalClock, null);
+      return;
+    }
     const nextContract = forcedMode
       ? `forced:${forcedMode}`
       : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
@@ -386,11 +408,6 @@
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
-    if (physicalText !== lastClockText) {
-      clock.textContent = physicalText;
-      clock.setAttribute("aria-label", `Current time ${physicalText}`);
-      lastClockText = physicalText;
-    }
     const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
@@ -447,10 +464,15 @@
     }
     technicalReadout.style.opacity = detailsOpacity;
     telemetry.style.opacity = detailsOpacity;
+    lastScene = scene;
+    publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
+  }
+
+  function publishFrame(frameTime, nowMs, physicalClock, cadence) {
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalClock;
     document.body.dataset.selectedMode = selectedMode;
-    document.body.dataset.selectionBucket = String(selectionBucket);
+    document.body.dataset.selectionBucket = selectionBucket === null ? "" : String(selectionBucket);
     document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
     document.body.dataset.enabledModes = settings.enabledModes.join(",");
     document.body.dataset.colorScheme = settings.colorScheme;
@@ -465,12 +487,11 @@
           mode: selectedMode,
           width,
           height,
-          experimentCadence: experiment.cadence
+          experimentCadence: cadence
         });
       }
       playbackReported = true;
     }
-    lastScene = scene;
     lastRenderedNowMs = nowMs;
     lastFrame = frameTime;
   }

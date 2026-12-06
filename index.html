@@ -63,8 +63,13 @@
 
       <fieldset class="mode-selection" aria-describedby="mode-selection-note">
         <legend>Included simulations</legend>
+        <div class="mode-selection-actions">
+          <button id="select-all-modes" type="button" aria-controls="mode-options">Select all</button>
+          <button id="select-no-modes" type="button" aria-controls="mode-options">Select none</button>
+          <output id="mode-selection-count" aria-live="polite"></output>
+        </div>
         <div id="mode-options" class="mode-options"></div>
-        <p id="mode-selection-note" class="control-note">Choices apply until the next launch. At least one simulation must remain enabled.</p>
+        <p id="mode-selection-note" class="control-note">Choices apply until the next launch. Select none to display the clock by itself.</p>
       </fieldset>
 
       <p class="settings-note">S or ⌘, opens Settings · F toggles full screen</p>

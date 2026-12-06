@@ -206,10 +206,15 @@ test("settings validation safely repairs unknown values", () => {
     fixedMode: "telepathy",
     view: "noisy",
     colorScheme: "infrared",
-    enabledModes: [],
+    enabledModes: ["telepathy"],
     rotationMinutes: -3
   }), Core.DEFAULTS);
 });
+test("explicitly disabling all modes leaves no selection", () => {
+  assert.deepEqual(Core.sanitizeSettings({ enabledModes: [] }).enabledModes, []);
+  assert.equal(Core.pickEnabledMode(Date.now(), 1, []), null);
+});
+
 test("rotation uses positive whole minutes and real interval boundaries", () => {
   assert.equal(Core.sanitizeRotationMinutes(1.6), 2);
   assert.equal(Core.sanitizeRotationMinutes(0), 1);

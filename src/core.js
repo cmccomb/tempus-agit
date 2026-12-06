@@ -224,6 +224,7 @@
 
   function sanitizeEnabledModes(input, fallbackMode) {
     const supplied = Array.isArray(input) ? input : [];
+    if (Array.isArray(input) && input.length === 0) return [];
     const enabled = MODES.filter((mode) => supplied.includes(mode));
     if (enabled.length) return enabled;
     if (MODES.includes(fallbackMode)) return [fallbackMode];
@@ -256,7 +257,7 @@
     const enabled = sanitizeEnabledModes(enabledModes);
     const rotationMinutes = sanitizeRotationMinutes(minutes);
     const bucket = rotationBucketFor(nowMs, rotationMinutes);
-    if (enabled.length === 1) return enabled[0];
+    if (enabled.length <= 1) return enabled[0] ?? null;
     const cycle = Math.floor(bucket / enabled.length);
     const position = ((bucket % enabled.length) + enabled.length) % enabled.length;
     const anchorIndex = hashString(`tempus-agit:rotation:${rotationMinutes}:${enabled.join(",")}`)

@@ -336,7 +336,34 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   accent-color: var(--accent);
 }
 
-.mode-option input:disabled + span { opacity: 0.58; }
+.mode-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.mode-selection-actions button {
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--control);
+  color: var(--paper);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mode-selection-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#mode-selection-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
 
 .control-note { margin: 10px 0 0; }
 
@@ -358,6 +385,27 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   letter-spacing: 0.08em;
   color: rgba(var(--paper-rgb), 0.56);
   white-space: pre-line;
+}
+
+.is-clock-only #simulation,
+.is-clock-only #foreground,
+.is-clock-only #transition,
+.is-clock-only .identity > :not(#clock) {
+  display: none;
+}
+
+.is-clock-only .identity {
+  inset: 0 0 2%;
+  max-width: none;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.is-clock-only #clock {
+  color: var(--paper);
+  font-size: min(35vh, 19vw, 360px);
+  line-height: 1;
+  letter-spacing: 0;
 }
 
 body.ui-hidden .settings-toggle { opacity: 0.08; }
