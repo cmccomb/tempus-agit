@@ -158,3 +158,24 @@ test("structural identity erodes and builds complete right-triangle pieces", () 
   assert.deepEqual(draw(0.775), ["20:10", "35:0"]);
   assert.deepEqual(draw(1), ["20:10", "35:0", "35:10"]);
 });
+
+test("detailed voxel handoffs preserve exact native occupancy and stationary matching slots", () => {
+  const shape = (text, cells) => ({
+    text,
+    cells: {
+      columns: 9, rows: 3, cellWidth: 6, cellHeight: 6, detailed: true,
+      slotAt: x => x < 24 ? 0 : x > 30 ? 1 : null,
+      active: Uint8Array.from(cells.join(""), Number)
+    }
+  });
+  const source = shape("12 00", ["111001110", "101001010", "111001110"]);
+  const target = shape("13 00", ["011000110", "101000010", "111000110"]);
+  const result = cellMorph(source, target);
+  assert.equal(result.cellHeight, 3);
+  for (let row = 0; row < 6; row++) {
+    const nativeSource = source.cells.active.slice(Math.floor(row / 2) * 9, (Math.floor(row / 2) + 1) * 9);
+    const nativeTarget = target.cells.active.slice(Math.floor(row / 2) * 9, (Math.floor(row / 2) + 1) * 9);
+    assert.deepEqual(result.from.slice(row * 9, (row + 1) * 9), nativeSource);
+    assert.deepEqual(result.to.slice(row * 9, (row + 1) * 9), Uint8Array.from([...nativeSource.slice(0, 4), ...nativeTarget.slice(4)]));
+  }
+});

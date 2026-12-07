@@ -232,7 +232,7 @@
     } else if (!rounded && geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
-      cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
+      cells = { ...grid, slotAt: mask.slotAt, detailed: geometry.grid.detailed, shifts: geometry.shiftX
         ? Float32Array.from(grid.active, (active, index) => active ? geometry.shiftX(index) : 0)
         : null };
       if (geometry.shiftX) {
@@ -293,7 +293,12 @@
     // Sample both native occupied regions on the finer existing lattice.
     // With equal pitches this is a cell-for-cell handoff.
     const grid = a.active.length >= b.active.length ? a : b;
-    const { columns, rows, cellWidth, cellHeight } = grid;
+    const { columns, cellWidth } = grid;
+    // Subdivide vertical strips only. At each endpoint their union is exactly
+    // the visible native cells, with no invented boundary or solver volume.
+    const subdivision = grid.detailed && !a.shifts && !b.shifts ? 2 : 1;
+    const rows = grid.rows * subdivision;
+    const cellHeight = grid.cellHeight / subdivision;
     const unchanged = [0, 1, 3, 4].map(index =>
       source.text && target.text && source.text[index] === target.text[index]);
     const from = new Uint8Array(columns * rows);
