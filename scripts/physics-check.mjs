@@ -21,7 +21,7 @@ async function waitForServer(url) {
 try {
   await waitForServer(`http://127.0.0.1:${port}/`);
   const browser = await chromium.launch({ executablePath: chrome, headless: true });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, timezoneId: "America/New_York" });
   const visit = async (mode, progress, clock = "12:34") => {
     const start = encodeURIComponent(`2026-01-01T${clock}:00`);
     await page.goto(
@@ -251,120 +251,189 @@ try {
     throw new Error(`The internal wave domain must be quiet before its distal pulse: ${JSON.stringify(quietWave)}`);
   }
 
-  async function seismicPaint() {
+  async function seismicPaint(mode, seconds) {
+    await visit(mode, seconds / 60, "08:08");
     return page.evaluate(() => new Promise(resolve => {
       const api = window.ChronoSimulations;
-      const original = api.draw;
+      const draw = api.draw;
       api.draw = (mode, env) => {
-        const fill = env.ctx.fillRect;
-        const styles = [];
-        env.ctx.fillRect = function (...args) {
-          styles.push(this.fillStyle);
-          return fill.apply(this, args);
+        const { ctx } = env;
+        const { fillRect, fill, moveTo, lineTo, createLinearGradient } = ctx;
+        const gradients = [], paths = [];
+        let path = [], mosaic = 0;
+        ctx.fillRect = (...args) => { mosaic++; return fillRect.apply(ctx, args); };
+        ctx.moveTo = (x, y) => { path.push([[x, y]]); moveTo.call(ctx, x, y); };
+        ctx.lineTo = (x, y) => { path.at(-1)?.push([x, y]); lineTo.call(ctx, x, y); };
+        ctx.fill = rule => { paths.push({ path, rule }); return fill.call(ctx, rule); };
+        ctx.createLinearGradient = (...args) => {
+          path = [];
+          const gradient = createLinearGradient.apply(ctx, args);
+          const add = gradient.addColorStop.bind(gradient);
+          const stops = [];
+          gradients.push(stops);
+          gradient.addColorStop = (at, color) => { stops.push([at, color]); add(at, color); };
+          return gradient;
         };
         let readout;
         try {
-          readout = original(mode, env);
+          readout = draw(mode, env);
         } finally {
-          env.ctx.fillRect = fill;
-          api.draw = original;
+          Object.assign(ctx, { fillRect, fill, moveTo, lineTo, createLinearGradient });
+          api.draw = draw;
         }
-        const samples = [];
-        let next = 0;
-        const { active, current, colorDisplacementRange } = env.geometry.grid;
-        for (let cell = 0; cell < active.length; cell++) {
-          if (!active[cell]) continue;
-          const level = Math.max(-1, Math.min(1, current[cell] / colorDisplacementRange));
-          const match = styles[next++].match(/[\d.]+/g).map(Number);
-          samples.push({ level, match });
-        }
-        samples.sort((a, b) => a.level - b.level);
-        resolve({ samples: [samples[0], samples.find(sample => sample.level === 0), samples.at(-1)],
-          colors: { neutral: api.COLORS.rampNeutral, negative: api.COLORS.rampLow, positive: api.COLORS.rampHigh },
-          stops: env.legend.stops, ticks: env.legend.ticks, title: env.legend.title });
+        const shape = window.ChronoTransitions.capture(env);
+        const loops = shape.loops.map(loop => ({ ...loop, points: loop.points.map(p => [p.x + p.dx, p.y + p.dy]) }));
+        resolve({ paths, gradients, mosaic, loops, continuum: shape.continuum, cells: Boolean(shape.cells),
+          legend: env.legend, colors: api.COLORS, motion: api.getTelemetry(mode) });
         return readout;
       };
     }));
   }
 
-  const seismicRest = await visit("seismic", 0);
-  const restPaint = await seismicPaint();
-  const seismic = await visit("seismic", 0.5);
-  const activePaint = await seismicPaint();
-  const seismicOppositePhase = await visit("seismic", 0.508);
-  const reversePaint = await seismicPaint();
+  const calm = await seismicPaint("seismic", 0);
+  const forward = await seismicPaint("seismic", 30);
+  const quarter = await seismicPaint("seismic", 30.25);
+  const reverse = await seismicPaint("seismic", 30.5);
+  const fullPeriod = await seismicPaint("seismic", 31);
+  const stress = await seismicPaint("softseismic", 30);
+  const paintRgb = color => color.match(/[\d.]+/g).map(Number);
   const rgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
-  for (const paint of [restPaint, activePaint, reversePaint]) {
-    if (paint.title !== "Lateral displacement (model mm)" || paint.ticks[1] !== "0"
-        || !paint.ticks[0].startsWith("≤ −") || !paint.ticks[2].startsWith("≥ +")) {
-      throw new Error(`Shake Table needs a signed displacement legend: ${JSON.stringify(paint)}`);
+  const close = (actual, expected, tolerance = 1e-10) => Math.abs(actual - expected) <= tolerance;
+  for (const { motion, legend, colors, gradients, paths, loops, continuum, cells, mosaic } of [calm, forward, quarter, reverse, fullPeriod, stress]) {
+    const { panels, referenceHeight } = motion;
+    const expected = panels.map(({ slot }) => ({
+      path: loops.filter(loop => loop.slot === slot).map(loop => loop.points), rule: "evenodd" }));
+    const extents = panels.map(({ slot }) => loops.filter(loop => loop.slot === slot)
+      .flatMap(loop => loop.points.map(([x]) => x)));
+    if (panels.length !== 4 || loops.length !== 4 || loops.some(loop => loop.hole)
+        || !continuum || cells || mosaic || JSON.stringify(paths) !== JSON.stringify(expected)
+        || extents.slice(1).some((xs, i) => Math.min(...xs) <= Math.max(...extents[i]))) {
+      throw new Error("The shear view must paint its captured moving skin and counters with four clear digit slots");
     }
-    const ramp = [paint.colors.negative, paint.colors.neutral, paint.colors.positive];
-    if (paint.stops.length !== ramp.length || paint.stops.some(([at, color], index) => {
-      const components = color.match(/[\d.]+/g).map(Number);
-      return at !== index / 2 || rgb(ramp[index]).some((component, i) => components[i] !== component);
-    })) {
-      throw new Error(`Shake Table legend does not match the signed paint roles: ${JSON.stringify(paint)}`);
+    if (motion.driveFrequencyHz !== 1 || !close(motion.freeDecayFrequencyHz, 0.93 * Math.sqrt(1 - 0.08 ** 2))
+        || panels.some(p => p.foot !== 0 || !close(p.middle, p.tip / Math.SQRT2)
+          || !close(p.baseShear, -p.tip * Math.PI / 2 * referenceHeight / p.height)
+          || !close(p.middleShear, p.baseShear / Math.SQRT2) || !close(p.tipShear, 0))) {
+      throw new Error(`Incorrect shear mode shape or gradient: ${JSON.stringify(motion)}`);
     }
-    for (const { level, match } of paint.samples) {
-      const neutral = rgb(paint.colors.neutral);
-      const endpoint = rgb(level < 0 ? paint.colors.negative : paint.colors.positive);
-      const expected = neutral.map((channel, i) => Math.round(channel + (endpoint[i] - channel) * Math.abs(level)));
-      if (expected.some((channel, i) => Math.abs(channel - match[i]) > 1)
-          || Math.abs(0.22 + 0.48 * Math.abs(level) - match[3]) > 0.006) {
-        throw new Error(`Shake Table paint differs from its solved displacement: ${JSON.stringify({ level, match, expected })}`);
+    if (motion.stressQuantity) continue;
+    const ramp = [colors.rampLow, colors.rampNeutral, colors.rampHigh].map(rgb);
+    if (legend.title !== "Lateral displacement (%H)" || legend.ticks[1] !== "0"
+        || !legend.ticks[0].startsWith("≤ −") || !legend.ticks[2].startsWith("≥ +")
+        || motion.signedColorQuantity !== "relativeDisplacement" || motion.signedColorNeutral !== 0
+        || !close(motion.signedColorRange, calm.motion.signedColorRange)
+        || legend.stops.some(([at, color], i) => at !== i / 2
+          || ramp[i].some((channel, c) => paintRgb(color)[c] !== channel))) {
+      throw new Error(`The signed legend failed to retain a fixed neutral/negative/positive scale: ${JSON.stringify(legend)}`);
+    }
+    for (const [i, stops] of gradients.entries()) {
+      for (const [at, color] of stops) {
+        const level = panels[i].tip * Math.sin(Math.PI / 2 * at) / motion.signedColorRange;
+        const magnitude = Math.min(1, Math.abs(level));
+        const endpoint = ramp[level < 0 ? 0 : 2];
+        const actual = paintRgb(color);
+        if (ramp[1].some((neutral, c) => !close(actual[c], Math.round(neutral + (endpoint[c] - neutral) * magnitude), 1))
+            || !close(actual[3], 0.22 + magnitude * 0.48, 0.001)) {
+          throw new Error(`Fill color disagrees with the signed displacement at z/H = ${at}`);
+        }
       }
     }
-  }
-  if (seismicRest.minimumMm !== 0 || seismicRest.maximumMm !== 0
-      || Math.abs(seismic.minimumMm - seismic.signedResponseMinimum * seismic.modelMmPerPx) > 1e-12
-      || Math.abs(seismicOppositePhase.maximumMm - seismicOppositePhase.signedResponseMaximum * seismicOppositePhase.modelMmPerPx) > 1e-12
-      || Math.abs(seismic.colorScaleMm - seismicRest.colorScaleMm) > 1e-12) {
-    throw new Error("Shake Table model millimeters or fixed display range do not match the solver");
-  }
-  if (Math.abs(seismic.driveFrequencyHz - seismic.freeDecayFrequencyHz) > 0.12
-    || seismic.driveFrequencyHz !== 1
-    || seismic.highFrequencyAmplitudeRatio !== 0
-    || seismic.signedColorQuantity !== "relativeDisplacement"
-    || seismic.signedColorRange <= 0
-    || seismic.signedColorNeutral !== 0
-    || Math.abs(seismic.signedColorRange - seismicOppositePhase.signedColorRange) > 1e-9
-    || Math.min(seismic.signedResponseMinimum, seismicOppositePhase.signedResponseMinimum) >= -0.05
-    || Math.max(seismic.signedResponseMaximum, seismicOppositePhase.signedResponseMaximum) <= 0.05) {
-    throw new Error(`Shake-table dynamics and signed color scale failed: ${JSON.stringify({ seismic, seismicOppositePhase })}`);
-  }
-  console.log("seismic", JSON.stringify({ seismic, seismicOppositePhase }));
-
-  for (const mode of ["seismic", "softseismic"]) {
-    const samples = [];
-    for (let sample = 0; sample <= 16; sample += 1) {
-      const time = 8 + sample / 4;
-      const motion = await visit(mode, (time + 0.002) / 60);
-      if (motion?.driveFrequencyHz !== 1 || !Number.isFinite(motion.baseDisplacement)) {
-        throw new Error(`${mode} is missing the prescribed 1 Hz base displacement`);
-      }
-      samples.push(motion.baseDisplacement);
-    }
-    for (let i = 0; i <= samples.length - 5; i += 1) {
-      if (Math.abs(samples[i] - samples[i + 4]) > 1e-12
-          || Math.abs(samples[i] + samples[i + 2]) > 1e-12
-          || Math.abs(Math.hypot(samples[i], samples[i + 1]) - 0.11) > 1e-12) {
-        throw new Error(`${mode} does not have a repeating 1 Hz sinusoidal base motion: ${samples}`);
-      }
-    }
-    const crossings = [];
-    for (let i = 1; i < samples.length; i += 1) {
-      if (samples[i - 1] <= 0 && samples[i] > 0) {
-        crossings.push(8 + 0.25 * (i - 1 - samples[i - 1] / (samples[i] - samples[i - 1])));
-      }
-    }
-    if (crossings.length < 3
-        || crossings.slice(1).some((crossing, i) => Math.abs(crossing - crossings[i] - 1) > 1e-12)) {
-      throw new Error(`${mode} does not cross zero once each second: ${crossings}`);
-    }
-    console.log(`${mode} base-motion upward zero crossings (s)`, crossings);
   }
 
+  const a = forward.motion, b = quarter.motion, opposite = reverse.motion, c = fullPeriod.motion;
+  const qa = a.panels[1].tip, qb = b.panels[1].tip;
+  const phaseLag = Math.atan2(a.baseDisplacement * qb - b.baseDisplacement * qa,
+    a.baseDisplacement * qa + b.baseDisplacement * qb);
+  const predictedLag = Math.atan2(2 * 0.08 * 0.93, 0.93 ** 2 - 1);
+  if (calm.motion.signedRelativeMin !== 0 || calm.motion.signedRelativeMax !== 0 || calm.motion.baseShift !== 0
+      || !close(a.baseDisplacement, c.baseDisplacement) || !close(a.baseDisplacement, -opposite.baseDisplacement)
+      || !close(Math.hypot(a.baseDisplacement, b.baseDisplacement), 0.11 / 240)
+      || a.signedRelativeMax <= 0.001 || opposite.signedRelativeMin >= -0.001
+      || !close(a.signedRelativeMax, -opposite.signedRelativeMin, 1e-7)
+      || !close(a.signedRelativeMax, c.signedRelativeMax, 1e-7)
+      || !close(phaseLag, predictedLag, 0.08)
+      || stress.motion.stressQuantity !== "absoluteShearOverG" || stress.motion.stressMax <= 0
+      || stress.legend.title !== "Shear stress |τ| / G"
+      || JSON.stringify(stress.loops) !== JSON.stringify(forward.loops)) {
+    throw new Error(`Shake-table steady phase, sign, or readout failed: ${JSON.stringify({ a, opposite, phaseLag, predictedLag })}`);
+  }
+  console.log(`Shake table: 1.000 Hz, phase lag ${phaseLag.toFixed(3)} rad (model ${predictedLag.toFixed(3)}), matching displacement and stress poses`);
+
+  // Exercise a real rotating clock and spy on the outline path, not a synthetic morph.
+  const transitionAt = Date.parse("2026-01-01T08:09:55.300-05:00");
+  for (const closedCounter of [false, true]) {
+    await page.goto(`http://127.0.0.1:${port}/?ui=0&rate=0.000001&start=${new Date(transitionAt - 57_000).toISOString()}`,
+      { waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const handoff = await page.evaluate(async ({ start, closedCounter }) => {
+      for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
+        option.checked = ["seismic", "optics"].includes(option.value);
+      }
+      const interval = document.getElementById("rotation-minutes");
+      interval.value = "1";
+      interval.dispatchEvent(new Event("change", { bubbles: true }));
+      if (closedCounter) {
+        // The production font has open counters. Put a small, closed counter
+        // inside the first stroke on this fixture to exercise inner-loop capture.
+        const geometry = window.NumeralGeometry;
+        const contours = geometry.contours;
+        geometry.contours = (...args) => {
+          const loops = contours(...args);
+          const outer = loops[0];
+          const top = Math.min(...outer.map(p => p.y)), bottom = Math.max(...outer.map(p => p.y));
+          const y = top + 0.43 * (bottom - top);
+          const crossings = outer.flatMap((a, i) => {
+            const b = outer[(i + 1) % outer.length];
+            return (a.y < y) !== (b.y < y) ? [a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)] : [];
+          }).sort((a, b) => a - b);
+          const x = (crossings[0] + crossings[1]) / 2;
+          const radius = Math.min(4, (crossings[1] - crossings[0]) / 4);
+          return [outer, [{ x: x - radius, y: y - 4 }, { x: x - radius, y: y + 4 },
+            { x: x + radius, y: y + 4 }, { x: x + radius, y: y - 4 }], ...loops.slice(1)];
+        };
+      }
+      await window.__chronoCaptureFrame(start - 1);
+      const api = window.ChronoTransitions;
+      const paint = api.paint;
+      const frames = [];
+      api.paint = (ctx, state, elapsed, ...args) => {
+        const { moveTo, lineTo } = ctx;
+        const points = [];
+        ctx.moveTo = (x, y) => { points.push({ x, y }); moveTo.call(ctx, x, y); };
+        ctx.lineTo = (x, y) => { points.push({ x, y }); lineTo.call(ctx, x, y); };
+        try {
+          const phase = paint(ctx, state, elapsed, ...args);
+          frames.push({ phase, points, source: state.source, from: state.fromMode, to: state.toMode });
+          return phase;
+        } finally {
+          Object.assign(ctx, { moveTo, lineTo });
+        }
+      };
+      try {
+        await window.__chronoCaptureFrame(start);
+        await window.__chronoCaptureFrame(start + 2960);
+        return [frames.find(frame => frame.phase === "withdraw"), frames.find(frame => frame.phase === "recover")];
+      } finally {
+        api.paint = paint;
+      }
+    }, { start: transitionAt, closedCounter });
+    for (const [i, frame] of handoff.entries()) {
+      const source = frame?.source;
+      if (frame?.from !== "seismic" || frame?.to !== "optics" || !source?.continuum || source.cells
+          || source.loops.filter(loop => loop.hole).length !== Number(closedCounter)
+          || !source.loops.every(loop => loop.points.some(point => Math.abs(point.dx) > 0.5))) {
+        throw new Error("Seismic departure did not capture a rounded continuum with the expected moving boundaries");
+      }
+      const expected = source.loops.flatMap(({ points }) => [...points, points[0]].map(p => ({
+        x: p.x + (i === 0 ? p.dx : 0), y: p.y + (i === 0 ? p.dy : 0)
+      })));
+      if (frame.points.length !== expected.length || expected.some((point, j) =>
+          !close(point.x, frame.points[j].x) || !close(point.y, frame.points[j].y))) {
+        throw new Error(`Shake-table outline failed to ${i === 0 ? "start from its deformed material skin" : "return to its rounded rest shape"}`);
+      }
+    }
+  }
+  console.log("Shake-table handoff: exact deformed exterior and counters, then exact rounded rest paths");
 
   const voidCompression = await visit("voidcompression", 0.9, "12:08");
   if (voidCompression?.islandCount !== 0 || voidCompression.strutCount !== 0
