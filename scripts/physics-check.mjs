@@ -943,11 +943,11 @@ try {
   const filled = tankFrames.at(-1);
   if (dry.volume !== 0 || dry.bodies.some(body => !body.floorContact || body.tension !== 0)
       || filled.volume < 0.99 * filled.inletTargetM2
-      || !filled.bodies.some(body => body.risePx > filled.pitchPx * 0.05)
+      || filled.bodies.some(body => body.risePx < filled.pitchPx * 0.02 || body.floorContact)
       || !tankFrames.some(frame => frame.bodies.some(body => body.tension > 0))
       || tankFrames.some((frame, index) => frame.timeScale !== 0.25
         || Math.abs(frame.time - frame.displayTime * 0.25) > 0.041
-        || Math.abs(frame.massResidual) > 1e-9 || Math.abs(frame.gasResidual) > 1e-9
+        || frame.stepFailure || Math.abs(frame.massResidual) > 1e-9 || Math.abs(frame.gasResidual) > 1e-9
         || (index && frame.volume < tankFrames[index - 1].volume - 1e-9)
         || frame.bodies.some(body => !Number.isFinite(body.pressureMomentPerMetre)))) {
     throw new Error("The CFD tank must conserve its phases and lift on pressure before its quarter-speed display ends");
