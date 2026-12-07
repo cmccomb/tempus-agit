@@ -288,11 +288,10 @@
       }
       const support = supportHull(mask, slot, x, massOriginY, unit);
       const shoeTop = Math.max(...support.map(p => p[1])) - 0.004;
-      const shoeLeft = Math.min(-0.11, glyph.footX / unit - x - 0.037);
-      const shoeRight = Math.max(0.11, glyph.footX / unit - x + 0.037);
+      const shoeLeft = Math.min(-0.16, glyph.footX / unit - x - 0.037);
+      const shoeRight = Math.max(0.16, glyph.footX / unit - x + 0.037);
       const foot = shoeTop + 0.019;
       support.push([shoeLeft, foot], [shoeRight, foot]);
-      const attachX = 0;
       // Combine a uniformly light glyph with ballast centered in its thin shoe.
       const spacingUnits = spacing / unit;
       const shoeArea = (shoeRight - shoeLeft) * (foot - shoeTop);
@@ -304,7 +303,9 @@
       const inertia = mass * ((1 - ballastFraction) * (glyph.radius2 / unit ** 2 + ballastOffset ** 2)
         + ballastFraction * (shoeCenterY ** 2 + shoeWidth ** 2 / 12));
       const initialY = rest - foot;
-      const anchorX = x + attachX;
+      const moorings = [shoeLeft, shoeRight].map(localX => ({
+        localX, anchorX: x + localX, length: bottom - rest + 0.060, tension: 0
+      }));
       const rasterRadius = tankMetresPerPitch * Math.max(...support.map(([px, py]) => Math.hypot(px, py)));
       function contains(localX, localY) {
         const px = localX / tankMetresPerPitch, py = localY / tankMetresPerPitch;
@@ -314,7 +315,7 @@
       }
       return { glyph, support, area, mass, inertia, rasterRadius, contains,
         originX: x, originY: massOriginY, y0: initialY, x, y: initialY,
-        shoeLeft, shoeRight, shoeTop, shoeArea, attachX, attachY: foot, anchorX, length: bottom - rest + 0.19,
+        shoeLeft, shoeRight, shoeTop, shoeArea, attachY: foot, moorings,
         angle: 0, vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true };
     });
     const span = width / unit;
@@ -441,12 +442,15 @@
       if (overlap > 0) contact(body, -side, 0, ...extent, overlap);
     }
 
-    const [rx, ry] = rotated(body, body.attachX, body.attachY);
-    const dx = body.x + rx - body.anchorX;
-    const dy = body.y + ry - tank.bottom;
-    const distance = Math.hypot(dx, dy);
-    if (distance >= body.length - 1e-7) {
-      body.tension += contact(body, -dx / distance, -dy / distance, rx, ry, distance - body.length) / dt;
+    for (const mooring of body.moorings) {
+      const [rx, ry] = rotated(body, mooring.localX, body.attachY);
+      const dx = body.x + rx - mooring.anchorX;
+      const dy = body.y + ry - tank.bottom;
+      const distance = Math.hypot(dx, dy);
+      if (distance < mooring.length - 1e-7) continue;
+      const force = contact(body, -dx / distance, -dy / distance, rx, ry, distance - mooring.length) / dt;
+      mooring.tension += force;
+      body.tension += force;
     }
   }
 
@@ -456,6 +460,7 @@
       for (const body of tank.bodies) {
         Object.assign(body, { x: body.originX, y: body.y0, angle: 0,
           vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true });
+        for (const mooring of body.moorings) mooring.tension = 0;
       }
       resetTankFluid(tank);
       tank.waterLayer = null;
@@ -517,6 +522,7 @@
             torque: adapter.load.torque + adapter.headCorrection.torque, faces: adapter.faces.length };
           body.floorContact = false;
           body.tension = 0;
+          for (const mooring of body.moorings) mooring.tension = 0;
           body.vx = adapter.vx / tankMetresPerPitch;
           body.vy = adapter.vy / tankMetresPerPitch;
           body.spin = adapter.spin;
@@ -737,14 +743,14 @@
     };
   }
 
-  function drawChain(ctx, body, bottom, unit, colors) {
-    const [rx, ry] = rotated(body, body.attachX, body.attachY);
-    const ax = body.anchorX;
+  function drawChain(ctx, body, mooring, bottom, unit, colors) {
+    const [rx, ry] = rotated(body, mooring.localX, body.attachY);
+    const ax = mooring.anchorX;
     const ay = bottom;
     const bx = body.x + rx;
     const by = body.y + ry;
     const distance = Math.hypot(bx - ax, by - ay);
-    const bow = 0.5 * Math.sqrt(Math.max(0, body.length ** 2 - distance ** 2));
+    const bow = 0.5 * Math.sqrt(Math.max(0, mooring.length ** 2 - distance ** 2));
     const mx = (ax + bx) / 2 + bow * (ay - by) / Math.max(0.01, distance);
     const my = (ay + by) / 2 + bow * (bx - ax) / Math.max(0.01, distance);
     ctx.strokeStyle = colors.orange;
@@ -778,7 +784,7 @@
     ctx.beginPath();
     line(ctx, 0, bottom * unit, w, bottom * unit);
     for (const body of tank.bodies) {
-      const center = body.anchorX * unit;
+      const center = body.originX * unit;
       const base = rest * unit;
       line(ctx, center - unit * 0.22, base, center + unit * 0.19, base);
       line(ctx, center - unit * 0.19, base, center - unit * 0.23, bottom * unit);
@@ -800,7 +806,7 @@
       // Rigid material covers the bath. The void paint comes from the solver.
       root.CoupledMotion.plate(ctx, geo, body.glyph, { cyan: colors.outline ?? colors.cyan, cyanDim: colors.ink });
       ctx.restore();
-      drawChain(ctx, body, bottom, unit, colors);
+      for (const mooring of body.moorings) drawChain(ctx, body, mooring, bottom, unit, colors);
     }
     const feedX = Math.max(unit * 0.21, w * 0.055);
     const nozzleWidth = Math.max(3, unit * 0.047);
@@ -814,18 +820,23 @@
       return { dx: (body.x + rx) * unit - x, dy: (body.y + ry) * unit - y };
     };
     const values = tank.bodies.map((body, index) => {
-      const [rx, ry] = rotated(body, body.attachX, body.attachY);
+      const tethers = body.moorings.map(mooring => {
+        const [rx, ry] = rotated(body, mooring.localX, body.attachY);
+        return { px: Math.hypot(body.x + rx - mooring.anchorX, body.y + ry - bottom) * unit,
+          limitPx: mooring.length * unit, tension: mooring.tension };
+      });
       const outline = body.support.map(p => rotated(body, ...p));
       const load = tank.load[index];
       return { digit: body.glyph.char, risePx: (body.y0 - body.y) * unit, angle: body.angle,
         vyPitchPerS: body.vy, pressureForceXPerMetre: load.x,
         pressureForceYPerMetre: load.y, pressureMomentPerMetre: load.torque,
         floorContact: body.floorContact, floorGapPx: (rest - body.y - Math.max(...outline.map(p => p[1]))) * unit,
-        tetherPx: Math.hypot(body.x + rx - body.anchorX, body.y + ry - bottom) * unit,
-        limitPx: body.length * unit, tension: body.tension };
+        pressureFaceCount: load.faces, rasterSolidCells: tank.coupling.owners.reduce(
+          (count, owner) => count + Number(owner === index + 1), 0),
+        tethers, tension: body.tension };
     });
     const floating = values.filter(body => !body.floorContact).length;
-    const taut = values.filter(body => body.tension > 0).length;
+    const taut = values.flatMap(body => body.tethers).filter(tether => tether.tension > 0).length;
     const inventory = root.TwoPhaseFlow.inventory(tank.fluid);
     const tankWaterArea = inventory.waterVolume;
     return {
@@ -835,7 +846,7 @@
         gasPockets: chambers, airModel: "moving-wall-two-phase", metresPerPitch: tankMetresPerPitch,
         densityRatio: bodyDensity, pitchPx: unit, bodies: values, ...inventory,
         maximumSpeed: tank.fluid.maximumSpeed, rasterChanges: tank.rasterChanges },
-      readout: `TWO-PHASE FLOW · MOVING RIGID BODIES\n${floating}/${values.length} OFF RESTS · ${taut}/${values.length} TETHERS IN TENSION · ${chambers.length} CLOSED AIR REGIONS`,
+      readout: `TWO-PHASE FLOW · MOVING RIGID BODIES\n${floating}/${values.length} OFF RESTS · ${taut}/${2 * values.length} TETHERS IN TENSION · ${chambers.length} CLOSED AIR REGIONS`,
       legend: { title: "Filling tank", keys: [["square", colors.waterLiquid ?? colors.blue, "Water"],
         ["outline", colors.outline ?? colors.cyan, "Rigid numeral"], ["square", colors.pocketGas ?? colors.ink, "Pocket air"],
         ["line", colors.orange, "Bottom tether"]] }
