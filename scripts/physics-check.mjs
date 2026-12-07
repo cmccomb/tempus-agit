@@ -671,7 +671,11 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   const voidFractureLateSeek = await visit("voidfracture", 0.6, "12:08");
 
-  const liveFracturePage = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+  const liveFracturePage = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: 1,
+    timezoneId: "America/New_York"
+  });
   try {
     await liveFracturePage.addInitScript(() => {
       const pending = [];
@@ -703,23 +707,20 @@ try {
       throw new Error("Live fracture did not catch up within one frame per mechanical step");
     });
     const reactionDifference = Math.abs(recovered.topReactionN - voidFractureLateSeek.topReactionN);
-    const reactionScale = Math.max(1, Math.abs(voidFractureLateSeek.topReactionN));
     if (recovered.solvedThroughSeconds !== voidFractureLateSeek.solvedThroughSeconds
         || recovered.failedBondCount !== voidFractureLateSeek.failedBondCount
         || recovered.gripConnected !== voidFractureLateSeek.gripConnected
-        || reactionDifference / reactionScale > 1e-3) {
+        || reactionDifference > 1e-6) {
       throw new Error(`Live fracture must recover the same complete equilibrium: ${JSON.stringify({
         direct: voidFractureLateSeek,
         recovered,
-        reactionDifference,
-        reactionScale
+        reactionDifference
       })}`);
     }
     console.log("voidfracture-live-catchup", JSON.stringify({
       direct: voidFractureLateSeek,
       recovered,
-      reactionDifference,
-      reactionScale
+      reactionDifference
     }));
   } finally {
     await liveFracturePage.close();
@@ -727,7 +728,7 @@ try {
 
   for (const mode of ["structural", "granular", "granularflow"]) {
     const viewport = { width: 640, height: 380 };
-    const livePage = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+    const livePage = await browser.newPage({ viewport, deviceScaleFactor: 1, timezoneId: "America/New_York" });
     try {
       await livePage.addInitScript(() => {
         const pending = [];
