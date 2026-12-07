@@ -953,7 +953,7 @@ try {
         || late.bubbles >= middle.bubbles || late.ruptures < 1
         || [early, middle, late].some(state => state.area !== early.area
           || state.visibleBubbles !== state.bubbles || Math.abs(state.gas - state.initialGas) > 1e-8)) {
-      throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}`);
+      throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}: ${JSON.stringify({ replay: open === await foamFrame(1.8, foamStart), early, middle, late })}`);
     }
 
     const paint = await page.evaluate(() => new Promise(resolve => {
