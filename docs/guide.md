@@ -4,7 +4,7 @@
 
 ## Experiments
 
-The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [v0.9.0 showcase manifest](media/tempus-agit-animated-contact.manifest.md) lists the 26 modes in the public release.
+The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [animated gallery](gallery.md) shows the 30-mode v0.9.1 development preview. Its [capture manifest](media/tempus-agit-animated-contact.manifest.md) identifies the exact preview source. [Public v0.9.0](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) ships 26 modes. [v0.9.0 guide](https://github.com/cmccomb/tempus-agit/tree/v0.9.0#readme)
 
 | Family | Models |
 | --- | --- |
@@ -15,6 +15,10 @@ The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and meas
 | Fields and optics | Potential solves for electrostatics and magnetostatics, plus Snell-law ray tracing and total internal reflection |
 
 These real-time models reduce the governing physics for visualization and qualitative comparison. Use the legend to distinguish quantities such as temperature, strain, velocity, and damage. The technical view includes solver context and assumptions. The models are intended for visual exploration.
+
+## Preview settings
+
+The v0.9.1 preview starts with all 30 modes enabled. **Select none** leaves the plain `HH MM` clock, and **Select all** restores the complete shuffle. The preview includes Mineral, Oxide, Nocturne, Blueprint, Verdigris, and Plum. Its color editor can adjust the numeral outline and physical color roles such as temperature, grains, and foam films. Palette and interval choices persist across launches.
 
 ## Reproducible browser examples
 

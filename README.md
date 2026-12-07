@@ -1,27 +1,29 @@
 # Tempus Agit
 
-Tempus Agit is a physical clock. Every minute, the four digits become part of a simulation. Waves scatter off their edges, heat diffuses through their strokes, and loaded structures bend or fracture around their outlines.
+Tempus Agit is a clock whose digits shape live physics experiments. Watch waves scatter around the time, heat spread through its strokes, and loaded numerals crack.
 
-[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/latest) · [Run in a browser](#run-in-a-browser) · [Animated gallery](docs/gallery.md) · [Experiment guide](docs/guide.md)
+[Watch the development gallery](docs/gallery.md) · [Download the v0.9.0 Mac app](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) · [Run this checkout in a browser](#run-in-a-browser)
 
 <img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts travel downward and scatter around four clock digits">
 
 ## Experiments in motion
 
-[Open the gallery](docs/gallery.md) to choose an individual animation from the 26 experiments in the public v0.9.0 release.
+Browse 30 experiments captured from the v0.9.1 development branch. The public v0.9.0 download includes 26 experiments. [Development gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0)
 
-<a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 26 Tempus Agit v0.9.0 experiments, labeled by mode. Open the gallery to view an individual animation."></a>
+<a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 30 experiments in the current Tempus Agit preview, labeled by mode. Open the gallery to view an individual animation."></a>
 
 ## Install on macOS
 
-1. Open the [latest public release](https://github.com/cmccomb/tempus-agit/releases/latest) and download the macOS universal ZIP.
-2. Unzip it, move **Tempus Agit.app** to Applications, and open it. The app supports Apple silicon and Intel Macs running macOS 13 or later.
+The public download is a standalone full-screen app for Apple silicon and Intel Macs running macOS 13 or later.
 
-The public download is the standalone full-screen app. It is signed locally and has no Apple notarization. If macOS prompts you on first launch, see [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
+1. Download the macOS universal ZIP from the [v0.9.0 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0).
+2. Unzip it, move **Tempus Agit.app** to Applications, and open it.
+
+The public app is signed locally and has no Apple notarization. If macOS prompts you on first launch, see [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
 
 ## Watch and adjust
 
-The digits show the local time. Each simulation runs for one clock minute, and its legend identifies the quantities on screen. Use **Settings** (⌘,) to choose experiments, set how many minutes a mode stays on screen, and change the palette. One selected mode repeats. Press **Esc** to close Settings and **⌘Q** to quit the Mac app.
+Open Tempus Agit to see your local time and the legend for the active experiment. Each experiment runs for one clock minute. Press **⌘,** to open Settings, choose experiments and palette, and set how long each mode stays on screen. One selected mode repeats. Press **Esc** to close Settings and **⌘Q** to quit the Mac app.
 
 ## Run in a browser
 
