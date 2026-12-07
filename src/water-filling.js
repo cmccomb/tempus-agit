@@ -886,7 +886,7 @@
       ctx.strokeRect(...shoe);
       ctx.translate(-body.originX * unit, -body.originY * unit);
       // Rigid material covers the bath. The void paint comes from the solver.
-      root.CoupledMotion.plate(ctx, geo, body.glyph, { cyan: colors.outline ?? colors.cyan, cyanDim: colors.ink });
+      root.CoupledMotion.plate(ctx, geo, body.glyph, { outline: colors.outline ?? colors.cyan, cyanDim: colors.ink });
       ctx.restore();
       for (const mooring of body.moorings) drawChain(ctx, body, mooring, bottom, unit, colors);
     }
