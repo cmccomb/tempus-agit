@@ -4010,27 +4010,26 @@
     fixtureCtx.save();
     fixtureCtx.strokeStyle = rgba(COLORS.paper, 0.36);
     fixtureCtx.lineWidth = 1.15;
-    const reactions = mask.negativeSpace ? null : relativeTrussReactions(state);
     const grips = state.constraints.flatMap(({ top, bottom, component }) =>
-      [[top, -1, state.topReactionN], [bottom, 1, state.bottomReactionN]]
+      [[top, -1], [bottom, 1]]
         .filter(([nodes]) => nodes.length)
-        .map(([nodes, side, plateReaction]) => ({
+        .map(([nodes, side]) => ({
           ...Forces.midpoint(nodes, renderX, renderY), component, side,
-          fy: reactions ? nodes.reduce((sum, node) => sum + reactions[node], 0) : plateReaction
+          fy: -nodes.reduce((sum, node) => sum + state.telemetryForceY[node], 0)
         })));
-    const forceLength = Math.min(Forces.lengthLimit(w, h),
-      ...grips.map(({ y }) => Math.min(y - 14, h - 65 - y)));
+    // 4.32 kN preserves the former numeral scale of 0.12 times axial stiffness.
+    const reference = mask.negativeSpace ? 8000 : 4320;
+    const forceLength = Forces.gripLengthLimit(w, h, grips, reference);
     for (const { x, y, component, side, fy } of grips) {
       const rail = y + side * 9;
       line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
       Forces.draw(fixtureCtx, {
-        x, y, fy, maxLength: forceLength, reference: mask.negativeSpace ? 8000 : 0.12,
+        x, y, fy, maxLength: forceLength, reference,
         color: COLORS.forceReaction, ink: COLORS.ink
       });
     }
     fixtureCtx.restore();
-    env.legend = Forces.legend(env.legend, COLORS, null,
-      mask.negativeSpace ? "Grip reaction · N" : "Grip reaction · relative");
+    env.legend = Forces.legend(env.legend, COLORS, null, "Grip reaction · N");
 
     const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
     if (mask.negativeSpace) {

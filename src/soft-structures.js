@@ -664,6 +664,7 @@
       return;
     }
     const reactions = fixtureReactions(state, response);
+    const loads = [];
     ctx.save();
     ctx.lineWidth = 1;
     for (const { top, bottom } of state.fixtures) {
@@ -675,15 +676,16 @@
         fixturePlate(ctx, left, right, rail, colors);
         const point = Forces.midpoint(nodes, xAt, yAt);
         const fy = response.factor * nodes.reduce((sum, node) => sum + reactions[2 * node + 1], 0);
-        const clearance = fy < 0 ? point.y - 14 : env.h - 65 - point.y;
-        ctx.globalAlpha = 1;
-        Forces.draw(ctx, {
-          ...point, fy, maxLength: Math.min(limit, clearance),
-          reference: state.spacing * (state.fracture ? 0.24 : 0.40),
-          color: upper && !state.fracture ? colors.forceApplied : colors.forceReaction, ink: colors.ink
+        loads.push({
+          ...point, fy,
+          color: upper && !state.fracture ? colors.forceApplied : colors.forceReaction
         });
       }
     }
+    const reference = state.spacing * (state.fracture ? 0.24 : 0.40);
+    const maxLength = Forces.gripLengthLimit(env.w, env.h, loads, reference);
+    ctx.globalAlpha = 1;
+    for (const load of loads) Forces.draw(ctx, { ...load, reference, maxLength, ink: colors.ink });
     ctx.restore();
   }
 
