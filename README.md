@@ -2,11 +2,15 @@
 
 Tempus Agit is a physical clock. Every minute, the four digits become part of a simulation. Waves scatter off their edges, heat diffuses through their strokes, and loaded structures bend or fracture around their outlines.
 
-[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/latest) · [Run in a browser](#run-in-a-browser) · [Animated showcase](docs/media/tempus-agit-animated-contact.gif) · [Experiment guide](docs/guide.md)
+[Download for macOS](https://github.com/cmccomb/tempus-agit/releases/latest) · [Run in a browser](#run-in-a-browser) · [Animated gallery](docs/gallery.md) · [Experiment guide](docs/guide.md)
 
 <img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts travel downward and scatter around four clock digits">
 
-The animated showcase covers all 26 experiments in the public v0.9.0 release. The [showcase manifest](docs/media/tempus-agit-animated-contact.manifest.md) identifies each example in reading order.
+## Experiments in motion
+
+[Open the gallery](docs/gallery.md) to choose an individual animation from the 26 experiments in the public v0.9.0 release.
+
+<a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 26 Tempus Agit v0.9.0 experiments, labeled by mode. Open the gallery to view an individual animation."></a>
 
 ## Install on macOS
 
