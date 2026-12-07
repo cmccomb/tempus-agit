@@ -83,7 +83,7 @@
       if (slot == null) continue;
       if (!negative) {
         const index = joints.get(cell);
-        skinNodes.set(cell, { key: nodes[index].key, index, x, y, dx: renderX(index) - x, dy: renderY(index) - y, slot });
+        skinNodes.set(cell, { ...nodes[index], index, slot });
       } else {
         const adjacent = [cell - columns, cell + columns, gx > 0 ? cell - 1 : -1, gx + 1 < columns ? cell + 1 : -1];
         const material = adjacent.filter(next => joints.has(next)).map(next => nodes[joints.get(next)]);
@@ -110,7 +110,7 @@
           const indices = face.map(index => joints.get(index));
           const failed = !negative && indices.some(i => indices.some(j => failedNeighbors.get(i)?.has(j)));
           triangles.push({
-            vertices, slot, failed, row: vertices[0].y,
+            vertices, slot, failed, row: originY + (gy + 0.5) * step,
             key: vertices.map(vertex => vertex.key).sort().join("/")
           });
         }
@@ -222,10 +222,14 @@
     if (env.rimShape) return env.rimShape;
     const { mask, w, h, geometry } = env;
     let grid, lattice, cells;
+    const rounded = !geometry.mesh && !geometry.shiftX && mask.contours
+      && (geometry.wall || geometry.rim || !geometry.grid);
+    // A rounded rim depicts the design silhouette. Solver/contact geometry
+    // remains the mode's original physical sample when it differs.
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (geometry.grid && !geometry.wall) {
+    } else if (!rounded && geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
       cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
@@ -238,15 +242,16 @@
           return { x: gx * grid.cellWidth, y: gy * grid.cellHeight, dx, dy: 0 };
         };
       }
-    } else {
+    } else if (!rounded) {
       // Continuous collision walls have no display mesh. Sample only their
       // transition contour, independently of particle/contact resolution.
       const pitch = geometry.pitch || Math.max(2, Math.min(w, h) / 360);
       const origin = geometry.pitch ? Math.floor(pitch / 2) - pitch / 2 : 0;
       grid = sampledGrid(geometry.wall || mask, w, h, pitch, pitch, origin, origin);
     }
-    let boundaries = lattice?.triangles.length ? triangleLoops(lattice.triangles) : gridLoops(grid);
-    if (geometry.wall) {
+    let boundaries = rounded ? mask.contours.map(loop => loop.map(point => ({ ...point })))
+      : lattice?.triangles.length ? triangleLoops(lattice.triangles) : gridLoops(grid);
+    if (geometry.wall && !rounded) {
       // Smooth over the small sampling stair steps of the contact mask. Each
       // closed loop is filtered separately so the counters stay independent.
       boundaries = boundaries.map(points => points.map((p, i) => {
@@ -846,7 +851,7 @@
     if (!anchor || !scene.geometry.steadyEdge) return;
     if (anchor.grid !== scene.geometry.active) {
       anchor.grid = scene.geometry.active;
-      if (anchor.shape.cells.active !== anchor.grid) anchor.shape = capture(scene);
+      if (anchor.shape.cells?.active !== anchor.grid) anchor.shape = capture(scene);
     }
     drawEdge(scene.fg, anchor.shape, anchor.tones, anchor.width);
   }

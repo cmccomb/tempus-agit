@@ -1148,7 +1148,10 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "drivenwave");
     const state = drivenWaveState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.solid, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? COLORS.outline : null
+    });
     const metrics = drawExternalWaveField(env, state, "Vibrating numeral boundaries", 0.38);
     const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.drivenwave = {
@@ -2686,11 +2689,12 @@
       }
       restX[index] = px;
       restY[index] = point.y;
-      x[index] = px;
-      y[index] = point.y;
-      targetX[index] = px;
-      targetY[index] = point.y;
     }
+    const contourFit = globalThis.NumeralGeometry?.fitLattice(mesh.points, restX, restY, mask, step);
+    x.set(restX);
+    y.set(restY);
+    targetX.set(restX);
+    targetY.set(restY);
 
     const strutPairs = [];
     if (mask.negativeSpace && primaryComponent) {
@@ -2865,6 +2869,7 @@
       kind,
       mesh,
       gridStep: step,
+      contourFit,
       fracturePlaneY: voidNotchY,
       loaded,
       loadedComponents,
@@ -4360,6 +4365,18 @@
     }
     const key = `${w}:${h}:${spacing}`;
     if (cache.has(key)) return cache.get(key);
+    if (mask.contours) {
+      const segments = mask.contours.flatMap(loop => loop.flatMap((point, i) => {
+        const next = loop[(i + 1) % loop.length];
+        const count = Math.max(1, Math.ceil(Math.hypot(next.x - point.x, next.y - point.y) / spacing));
+        return Array.from({ length: count }, (_, part) => ({
+          x1: lerp(point.x, next.x, part / count), y1: lerp(point.y, next.y, part / count),
+          x2: lerp(point.x, next.x, (part + 1) / count), y2: lerp(point.y, next.y, (part + 1) / count)
+        }));
+      }));
+      cache.set(key, segments);
+      return segments;
+    }
     const columns = Math.ceil(w / spacing) + 1;
     const rows = Math.ceil(h / spacing) + 1;
     const samples = new Uint8Array(columns * rows);

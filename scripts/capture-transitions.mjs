@@ -31,9 +31,9 @@ const representations = process.argv.includes("--representations");
 const progressive = process.argv.includes("--progressive");
 const crossDomain = process.argv.includes("--cross-domain");
 const examples = crossDomain ? [
-  { ...findChange("optics", "thermal", 1, ["optics", "thermal"], after => after === "12:59"),
+  { ...findChange("optics", "wave", 1, ["optics", "wave"], after => after === "12:59"),
     families: ["rounded", "stair-step"], file: "tempus-agit-rounded-to-stair-step.mp4" },
-  { ...findChange("thermal", "optics", 1, ["thermal", "optics"], after => after === "13:00"),
+  { ...findChange("wave", "optics", 1, ["wave", "optics"], after => after === "13:00"),
     families: ["stair-step", "rounded"], file: "tempus-agit-stair-step-to-rounded.mp4" },
   { ...findChange("optics", "structural", 1, ["optics", "structural"], after => after === "12:59"),
     families: ["rounded", "structural"], file: "tempus-agit-rounded-to-structural.mp4" },
@@ -42,7 +42,7 @@ const examples = crossDomain ? [
 ] : progressive ? [
   { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
     representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
-  { ...findChange("reaction", "thermal", 3, ["reaction", "thermal"], after => after === "13:00"),
+  { ...findChange("reaction", "wave", 3, ["reaction", "wave"], after => after === "13:00"),
     representation: "cells", file: "tempus-agit-progressive-voxels.mp4" }
 ] : representations ? [
   { ...findChange("structural", "fracture", 5, ["structural", "fracture"], after => after === "13:00"),
@@ -50,7 +50,7 @@ const examples = crossDomain ? [
   { ...findChange("optics", "pendulums", 5, ["optics", "pendulums"], after => after === "13:00"),
     representation: "walls", file: "tempus-agit-smooth-transition.mp4" }
 ] : [
-  { ...findChange("reaction", "thermal", 5, ["reaction", "thermal"], after => after === "13:00"), representation: "cells" },
+  { ...findChange("reaction", "wave", 5, ["reaction", "wave"], after => after === "13:00"), representation: "cells" },
   findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
   findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")

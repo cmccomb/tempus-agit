@@ -96,7 +96,10 @@
     requestAnimationFrame(animate);
   }
   // Give the first simulation frame the same glyphs as the on-screen clock.
-  document.fonts.load(`400 1em ${clockFont}`, "0123456789").catch(error => {
+  let roundFontReady = false;
+  document.fonts.load(`400 1em ${clockFont}`, "0123456789").then(faces => {
+    roundFontReady = faces.some(face => face.family.replace(/["']/g, "") === "Tempus Round");
+  }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
     requestAnimationFrame(animate);
@@ -786,8 +789,12 @@
       return slot;
     });
     const slotAt = x => (slots.find(slot => x < slot.right) || slots.at(-1)).index;
+    const middleAscent = maskCtx.measureText(text).actualBoundingBoxAscent;
+    maskCtx.textBaseline = "alphabetic";
+    const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
+    const contours = roundFontReady ? NumeralGeometry.contours(slots, fontSize, baseline) : null;
     maskCache = {
-      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize,
+      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
       font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;

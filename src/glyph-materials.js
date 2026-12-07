@@ -587,7 +587,9 @@
       state.palette = tint;
     }
     if (field.tint !== tint) paintStrayField(field, state.ramp, tint);
-    if (env.geometry) Object.assign(env.geometry, { grid: field, active: field.solid, wall: null });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: field, active: field.solid, wall: null, rim: env.sharedRim ? colors.outline : null
+    });
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
@@ -656,7 +658,7 @@
       fieldLineCount++;
       if (point.gap) gapLineCount++;
     }
-    drawFieldBoundary(ctx, field, colors);
+    if (!env.geometry?.rim) drawFieldBoundary(ctx, field, colors);
     ctx.restore();
 
     return {

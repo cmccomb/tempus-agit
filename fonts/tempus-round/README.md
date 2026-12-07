@@ -11,6 +11,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r fonts/tempus-round/requirements.txt
 .venv/bin/python fonts/tempus-round/build.py
 .venv/bin/python fonts/tempus-round/build.py --check
+.venv/bin/python fonts/tempus-round/export-contours.py
+.venv/bin/python fonts/tempus-round/export-contours.py --check
 ```
 
-Commit the SVG and rebuilt TTF together. The browser loads this TTF for the clock readout and simulation canvas. The macOS build copies the same file into its web resources.
+Commit the SVG, rebuilt TTF, and exported curves together. The browser loads this TTF for the clock readout and simulation canvas. The macOS build copies the same file into its web resources.
