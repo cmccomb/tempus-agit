@@ -58,3 +58,17 @@ test("ALE transport rejects pressure flux that cannot fit a shrinking closed cel
   assert.equal(state.water[0], 0.9);
   assert.equal(state.gasMass[0], initialGas);
 });
+
+test("a water-only diffuser cannot silently turn a rejected water flux into atmospheric gas", () => {
+  const mesh = {
+    active: Uint8Array.of(1), areaOld: Float64Array.of(1), area: Float64Array.of(1),
+    faces: [{ a: 0, b: -1, relativeFlux: -0.2, port: { inflow: 0.2, fill: 1 } }]
+  };
+  const state = TankALETransport.create(mesh);
+  state.water[0] = 0.95;
+  const initialGas = state.gasMass[0];
+  assert.equal(TankALETransport.transport(state, 0.5), false);
+  assert.equal(state.water[0], 0.95);
+  assert.equal(state.gasMass[0], initialGas);
+  assert.equal(state.gasIn, 0);
+});

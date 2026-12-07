@@ -50,7 +50,7 @@
         const face = faces[index];
         const sign = face.b === cell ? 1 : -1;
         const incoming = sign * waterFlux[index];
-        if (incoming <= tolerance) continue;
+        if (incoming <= tolerance || face.b < 0 && Number.isFinite(face.port?.inflow)) continue;
         const correction = repeat ? incoming : Math.min(incoming, excess);
         waterFlux[index] -= sign * correction;
         liquid[cell] -= correction;
