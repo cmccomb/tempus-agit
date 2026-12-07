@@ -49,7 +49,7 @@
     return { x, y, torque, vx: dt * x / body.mass, vy: dt * y / body.mass, omega: dt * torque / body.inertia };
   }
 
-  function assemble(s, dt, bodies, coupleBodies) {
+  function assemble(s, dt, bodies, coupleBodies, guessPressure) {
     const { active, areaOld, area, water, waterVolume, gasMass, pressure, faces,
       indices, bodyFaces, columns, density, storage, compressibilityDefect,
       gcl, divergence, diagonal, bodyDiagonal, rhs, guess, east, south, predicted, conductance } = s;
@@ -79,8 +79,8 @@
       const geometricRate = (area[i] - areaOld[i]) / dt;
       divergence[i] = geometricRate - compressibilityDefect[i];
       diagonal[i] = storage[i];
-      guess[i] = pressure[i] - atmosphere;
-      rhs[i] = storage[i] * guess[i];
+      guess[i] = (guessPressure?.[i] ?? pressure[i]) - atmosphere;
+      rhs[i] = storage[i] * (pressure[i] - atmosphere);
     }
 
     for (let k = 0; k < faces.length; k++) {
@@ -239,9 +239,9 @@
     }
   }
 
-  function project(state, dt, { bodies = [], coupleBodies = true } = {}) {
+  function project(state, dt, { bodies = [], coupleBodies = true, guessPressure } = {}) {
     if (!(dt > 0) || !Number.isFinite(dt)) throw new RangeError("ALE timestep must be positive");
-    assemble(state, dt, bodies, coupleBodies);
+    assemble(state, dt, bodies, coupleBodies, guessPressure);
     solve(state, dt, bodies);
     const { indices, faces, pressure, guess, predicted, conductance, bodyFaces } = state;
     for (const i of indices) pressure[i] = atmosphere + guess[i];

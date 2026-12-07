@@ -499,9 +499,10 @@
     if (geometry && moving) {
       // Contact can change the wall motion after the implicit pressure solve.
       // Correct the earlier predicted fluid flux against exact swept volumes.
+      const predictorPressure = fluid.pressure.slice();
       fluid.pressure.set(priorPressure);
       faces.forEach((face, i) => { face.flux = prediction[i]; });
-      root.TankALEPressure.project(pressure, dt, { coupleBodies: false });
+      root.TankALEPressure.project(pressure, dt, { coupleBodies: false, guessPressure: predictorPressure });
     }
     const validPressure = fluid.pressure.every((value, i) => !fluid.active[i] || Number.isFinite(value) && value > 0);
     const transported = geometry && validPressure && root.TankALETransport.transport(ale, dt);
