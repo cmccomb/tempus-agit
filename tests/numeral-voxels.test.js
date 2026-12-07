@@ -127,8 +127,11 @@ test("structural skin nodes fit the authored contour without inverting adjacent 
   assert(result.gapAfter < result.gapBefore * 0.55);
 });
 
-test("one has a visible right foot without changing its tabular advance", () => {
+test("one has a balanced right foot without changing its tabular advance", () => {
   const [one] = contours([{ char: "1", left: 0, index: 0 }], 925, 925);
-  assert(Math.max(...one.map(point => point.x)) >= 668);
-  assert(Math.min(...one.map(point => point.x)) >= 180);
+  const left = Math.min(...one.map(point => point.x));
+  const right = Math.max(...one.map(point => point.x));
+  assert(right >= 815 && right <= 825);
+  assert(left >= 180);
+  assert(Math.abs((519 - left) - (right - 519)) <= 40);
 });
