@@ -48,6 +48,29 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
+  for (const [width, height] of [[640, 380], [1280, 720], [2560, 720]]) {
+    await page.setViewportSize({ width, height });
+    const reactions = [];
+    for (const progress of [0.15, 0.3, 0.45, 0.6]) {
+      const { layout, stopReactionN } = await visit("springchain", progress, "14:48");
+      const { walls, links, carriageFootprints, actuatorPiston, actuatorHousingEnd } = layout;
+      if (walls[0] !== 0 || walls[1] !== width || links.length !== 5 || links[0].left !== actuatorPiston
+          || actuatorPiston <= actuatorHousingEnd || links.at(-1).right !== width
+          || links.some(({ left, right, activeLeft, activeRight }, index) => left >= right
+            || activeLeft < left || activeRight > right || activeLeft >= activeRight
+            || (index > 0 && left !== links[index - 1].right))
+          || carriageFootprints.some(([left, right], i) => left < 0 || right > width
+            || (i > 0 && left <= carriageFootprints[i - 1][1]))) {
+        throw new Error(`The driven chain must connect to both walls without intersecting at ${width} × ${height}`);
+      }
+      reactions.push(Math.sign(stopReactionN));
+    }
+    if (!reactions.includes(-1) || !reactions.includes(1)) {
+      throw new Error(`The full-width chain lost the reversing wall reaction at ${width} × ${height}`);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   const resolvedNarrowerBores = (bores, strokes) => bores.length === 4 && strokes.length === 4
     && bores.every((bore, index) => bore >= 2 && bore <= 3 && bore < strokes[index]);
   const internalFlow = await visit("internalflow", 1);
