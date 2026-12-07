@@ -16,3 +16,8 @@ test("native window activation follows display mode", () => {
   assert.match(source, /if fullscreen \{\s+NSApp\.setActivationPolicy\(\.accessory\)/);
   assert.match(source, /\} else \{\s+NSApp\.setActivationPolicy\(\.regular\)/);
 });
+
+test("native window exits on Escape or Command-Q", () => {
+  assert.match(source, /event\.keyCode\s*==\s*53/);
+  assert.match(source, /event\.modifierFlags\.contains\(\.command\).*charactersIgnoringModifiers\s*==\s*"q"/);
+});
