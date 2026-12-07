@@ -19,6 +19,8 @@
         cyanDim: "#54747d",
         blue: "#6689a2",
         orange: "#d9925b",
+        forceApplied: "#d9925b",
+        forceReaction: "#9bbfca",
         red: "#b96350",
         sand: "#cbb88d",
         sandDark: "#806f50",
@@ -47,6 +49,8 @@
         cyanDim: "#526b68",
         blue: "#748e9a",
         orange: "#c98555",
+        forceApplied: "#c98555",
+        forceReaction: "#a3b7b1",
         red: "#a95745",
         sand: "#c8aa79",
         sandDark: "#765c3f",
@@ -75,6 +79,8 @@
         cyanDim: "#4c687a",
         blue: "#758ec1",
         orange: "#d69b64",
+        forceApplied: "#d69b64",
+        forceReaction: "#8fb8ca",
         red: "#b76662",
         sand: "#bcae92",
         sandDark: "#6c6557",
@@ -103,6 +109,8 @@
         cyanDim: "#3e7398",
         blue: "#6b9cff",
         orange: "#ffbd69",
+        forceApplied: "#ffbd69",
+        forceReaction: "#80d8ff",
         red: "#ef807d",
         sand: "#ecdb9f",
         sandDark: "#7c744e",
@@ -131,6 +139,8 @@
         cyanDim: "#437c66",
         blue: "#70b4ac",
         orange: "#efaf78",
+        forceApplied: "#efaf78",
+        forceReaction: "#87d9b3",
         red: "#dc7c69",
         sand: "#d9d58d",
         sandDark: "#717543",
@@ -159,6 +169,8 @@
         cyanDim: "#705c98",
         blue: "#879ed8",
         orange: "#ffad8b",
+        forceApplied: "#ffad8b",
+        forceReaction: "#c7b6ef",
         red: "#e781a0",
         sand: "#e3cb9a",
         sandDark: "#865c5b",
@@ -188,6 +200,9 @@
     ]],
     ["Physical scale", [
       ["rampLow", "Low"], ["rampNeutral", "Midpoint"], ["rampHigh", "High"]
+    ]],
+    ["Forces", [
+      ["forceApplied", "Applied load"], ["forceReaction", "Support or grip reaction"]
     ]],
     ["Foam", [
       ["foamFilm", "Films"], ["foamCell", "Cells"]

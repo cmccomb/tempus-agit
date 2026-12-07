@@ -160,6 +160,7 @@ input { font: inherit; }
 .legend-ticks span { white-space: nowrap; }
 .legend-note { color: var(--muted); margin-top: 4px; }
 .legend-key { display: flex; flex-wrap: wrap; gap: 3px 10px; list-style: none; padding: 0; margin: 0; }
+.legend-ticks + .legend-key { margin-top: 5px; }
 .legend-key li { display: inline-flex; align-items: center; gap: 5px; }
 .legend-mark { width: 10px; height: 8px; flex: none; background: var(--mark); border: 1px solid var(--line); }
 .legend-mark-line { height: 2px; border: 0; }
@@ -168,6 +169,7 @@ input { font: inherit; }
 .legend-mark-gap { height: 0; border: 0; background: transparent; border-top: 2px dashed var(--mark); }
 .legend-mark-outline { background: transparent; border-color: var(--mark); }
 .legend-mark-arrow { height: 8px; border: 0; clip-path: polygon(0 38%, 60% 38%, 60% 5%, 100% 50%, 60% 95%, 60% 62%, 0 62%); }
+.legend-mark-force { width: 13px; border: 0; clip-path: polygon(0 40%, 77% 40%, 54% 10%, 64% 0, 100% 50%, 64% 100%, 54% 90%, 77% 60%, 0 60%); }
 
 body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
 

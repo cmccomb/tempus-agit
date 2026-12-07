@@ -24,6 +24,10 @@
     return { masses, x: masses.map(() => 0), v: masses.map(() => 0), step: 0 };
   }
 
+  function linkTension(leftX, leftV, rightX, rightV) {
+    return stiffness * (rightX - leftX) + viscosity * (rightV - leftV);
+  }
+
   function advanceChain(state, time) {
     const target = Math.round(time / dt);
     if (target < state.step) Object.assign(state, newChain(state.masses));
@@ -36,7 +40,7 @@
       for (let i = 0; i <= x.length; i++) {
         const rightX = x[i] ?? 0;
         const rightV = v[i] ?? 0;
-        const tension = stiffness * (rightX - leftX) + viscosity * (rightV - leftV);
+        const tension = linkTension(leftX, leftV, rightX, rightV);
         if (i > 0) forces[i - 1] += tension;
         if (i < x.length) forces[i] = -tension - rollingDrag * rightV;
         leftX = rightX;
@@ -174,7 +178,7 @@
   }
 
   const chains = new WeakMap();
-  function drawChain({ ctx, mask, w, progress, geometry: sceneGeometry }, colors) {
+  function drawChain({ ctx, fg, mask, w, h, progress, geometry: sceneGeometry }, colors) {
     const geometry = glyphGeometry(mask);
     const { glyphs: digits, pitch, bounds } = geometry;
     if (!chains.has(mask)) chains.set(mask, newChain(digits.map((g) => g.mass)));
@@ -251,8 +255,24 @@
       ctx.restore();
     }
     ctx.restore();
+    const sampledDrive = actuator(state.step * dt);
+    const applied = -linkTension(sampledDrive.x, sampledDrive.v, state.x[0], state.v[0]);
+    const reaction = linkTension(state.x.at(-1), state.v.at(-1), 0, 0);
+    const Forces = root.ChronoForces;
+    const forceCtx = fg || ctx;
+    forceCtx.save();
+    forceCtx.globalAlpha = opacity;
+    for (const [x, fx, color] of [[positions[0], applied, colors.forceApplied],
+      [positions.at(-1), reaction, colors.forceReaction]]) {
+      Forces.draw(forceCtx, {
+        x, y: supportY, fx, color, ink: colors.ink, reference: 0.6,
+        maxLength: Forces.lengthLimit(w, h)
+      });
+    }
+    forceCtx.restore();
     return {
-      values: { displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x },
+      values: { displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x,
+        actuatorForceN: applied, stopReactionN: reaction },
       readout: `ACTUATED MASS–SPRING CHAIN · FOUR CARRIAGES · FIVE SPRING–DAMPER LINKS\n${t < 44 ? "FREQUENCY SWEEP" : "FREE DECAY"} · DRIVE ${(100 * drive.x).toFixed(1)} cm · END CARRIAGE ${(100 * state.x[3]).toFixed(1)} cm`
     };
   }

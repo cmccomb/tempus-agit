@@ -637,8 +637,34 @@
     ctx.strokeRect(left, y - 2.5, right - left, 5);
   }
 
-  function drawFixtures(ctx, state, pose, load, colors) {
+  function fixtureReactions(state, response) {
+    if (!state.fracture && state.renderFixtureForces) return state.renderFixtureForces;
+    const forces = state.renderFixtureForces ??= new Float64Array(response.u.length);
+    const links = state.fracture
+      ? state.links.map((link, index) => ({ ...link, damage: response.damaged(index) }))
+      : state.links;
+    // The drawing may be showing an earlier damage state than the solver.
+    multiply({ stiffness: state.stiffness, links }, response.u, forces);
+    return forces;
+  }
+
+  function drawFixtures(env, state, pose, response, colors, faceForce) {
+    const Forces = globalThis.ChronoForces;
+    const ctx = env.fg || env.ctx;
     const { x, y } = pose;
+    const xAt = node => x[node], yAt = node => y[node];
+    const limit = Forces.lengthLimit(env.w, env.h);
+    if (faceForce) {
+      const { topFace, bottomFace, topLength, bottomLength } = state.faceLoad;
+      const style = { color: colors.forceApplied, ink: colors.ink, maxLength: limit, reference: faceForce.reference };
+      for (const [face, traction] of [[topFace, faceForce.resultant / topLength],
+        [bottomFace, -faceForce.resultant / bottomLength]]) {
+        Forces.drawLineLoad(ctx, face.filter(node => node.width > 0).map(node => node.id),
+          xAt, yAt, traction, style);
+      }
+      return;
+    }
+    const reactions = fixtureReactions(state, response);
     ctx.save();
     ctx.lineWidth = 1;
     for (const { top, bottom } of state.fixtures) {
@@ -647,30 +673,16 @@
         const left = Math.min(...nodes.map(id => x[id])) - 9, right = Math.max(...nodes.map(id => x[id])) + 9;
         const height = upper ? Math.min(...nodes.map(id => y[id])) : Math.max(...nodes.map(id => y[id]));
         const rail = height + (upper ? -3.8 : 3.8);
-        if (!state.faceLoad) fixturePlate(ctx, left, right, rail, colors);
-        ctx.beginPath();
-        if (upper || state.fracture || state.faceLoad) {
-          const length = 13 + 18 * load, count = Math.max(1, Math.round((right - left) / 46));
-          const sign = (upper ? 1 : -1) * (state.fracture ? -1 : 1);
-          const outside = upper ? -1 : 1;
-          const near = rail + outside * 5;
-          const tail = Math.min(near, near + outside * length);
-          const tip = Math.max(near, near + outside * length);
-          for (let k = 0; k < count; k++) {
-            const px = left + (k + 0.5) * (right - left) / count;
-            const nearest = state.faceLoad ? nodes.reduce((a, b) => Math.abs(px - x[a]) < Math.abs(px - x[b]) ? a : b) : null;
-            const offset = nearest === null ? 0 : y[nearest] - height;
-            const arrow = (sign > 0 ? tip : tail) + offset;
-            ctx.moveTo(px, tail + offset);
-            ctx.lineTo(px, tip + offset);
-            ctx.moveTo(px - 4, arrow - 5 * sign);
-            ctx.lineTo(px, arrow);
-            ctx.lineTo(px + 4, arrow - 5 * sign);
-          }
-          ctx.strokeStyle = colors.orange;
-          ctx.globalAlpha = 0.55 + load * 0.32;
-        }
-        ctx.stroke();
+        fixturePlate(ctx, left, right, rail, colors);
+        const point = Forces.midpoint(nodes, xAt, yAt);
+        const fy = response.factor * nodes.reduce((sum, node) => sum + reactions[2 * node + 1], 0);
+        const clearance = fy < 0 ? point.y - 14 : env.h - 65 - point.y;
+        ctx.globalAlpha = 1;
+        Forces.draw(ctx, {
+          ...point, fy, maxLength: Math.min(limit, clearance),
+          reference: state.spacing * (state.fracture ? 0.24 : 0.40),
+          color: upper && !state.fracture ? colors.forceApplied : colors.forceReaction, ink: colors.ink
+        });
       }
     }
     ctx.restore();
@@ -781,14 +793,18 @@
       };
     }
     const palette = paintSurface(ctx, state, pose, stress, planeStressLimit, opened, colors, w, h);
-    drawFixtures(fg || ctx, state, pose, response.load, colors);
     const face = state.faceLoad;
     let delta = response.load * (fracture ? tensionStrain : compressionStrain);
     let forces = {};
+    let faceForce = null;
     if (face) {
       const gridStep = referenceGridStep(env);
       const forceScale = 69e9 * 2.8e-5 / gridStep;
       const topResultantN = face.resultant * response.load * forceScale;
+      faceForce = {
+        resultant: topResultantN,
+        reference: face.resultant * forceScale / Math.min(face.topLength, face.bottomLength)
+      };
       const average = (side, length) => side.reduce((sum, { id, width }) => sum + width * state.u[id * 2 + 1], 0) / length;
       const { top, bottom } = state.fixtures[0].region;
       delta = response.load * (average(face.topFace, face.topLength) - average(face.bottomFace, face.bottomLength)) / (bottom - top);
@@ -796,11 +812,14 @@
         topResultantN, bottomResultantN: -topResultantN, nominalTractionNPerPx: topResultantN / face.topLength,
         equilibriumResidual: state.residualNorm, shortening: delta };
     }
+    drawFixtures(env, state, pose, response, colors, faceForce);
     const failures = state.failures.filter(event => event.step <= response.step);
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
     const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
-      legend: stressLegend(palette, "Von Mises stress / E", planeStressLimit),
+      legend: globalThis.ChronoForces.legend(stressLegend(palette, "Von Mises stress / E", planeStressLimit), colors,
+        face ? "Face load · N/px" : fracture ? null : "Applied load · relative",
+        face ? null : fracture ? "Grip reaction · relative" : "Support reaction · relative"),
       values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
