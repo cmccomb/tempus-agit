@@ -289,6 +289,10 @@
         actuatorForceN: applied, stopReactionN: reaction,
         layout: {
           walls: [wall, stop], centers: positions, centeredRest: resting.slice(1, -1),
+          carriageFootprints: digits.map((g, i) => {
+            const dx = positions[i] - g.cx;
+            return [g.minX + dx, g.maxX + dx];
+          }),
           actuatorRest: mount, actuatorPiston: anchors[0], actuatorHousingEnd: cylinderEnd,
           springY, damperY, railY, links
         }
