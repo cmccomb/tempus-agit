@@ -260,8 +260,8 @@ try {
         }
         samples.sort((a, b) => a.level - b.level);
         resolve({ samples: [samples[0], samples.find(sample => sample.level === 0), samples.at(-1)],
-          colors: { neutral: api.COLORS.cyanDim, negative: api.COLORS.blue, positive: api.COLORS.orange },
-          ticks: env.legend.ticks, title: env.legend.title });
+          colors: { neutral: api.COLORS.rampNeutral, negative: api.COLORS.rampLow, positive: api.COLORS.rampHigh },
+          stops: env.legend.stops, ticks: env.legend.ticks, title: env.legend.title });
         return readout;
       };
     }));
@@ -278,6 +278,13 @@ try {
     if (paint.title !== "Lateral displacement (model mm)" || paint.ticks[1] !== "0"
         || !paint.ticks[0].startsWith("≤ −") || !paint.ticks[2].startsWith("≥ +")) {
       throw new Error(`Shake Table needs a signed displacement legend: ${JSON.stringify(paint)}`);
+    }
+    const ramp = [paint.colors.negative, paint.colors.neutral, paint.colors.positive];
+    if (paint.stops.length !== ramp.length || paint.stops.some(([at, color], index) => {
+      const components = color.match(/[\d.]+/g).map(Number);
+      return at !== index / 2 || rgb(ramp[index]).some((component, i) => components[i] !== component);
+    })) {
+      throw new Error(`Shake Table legend does not match the signed paint roles: ${JSON.stringify(paint)}`);
     }
     for (const { level, match } of paint.samples) {
       const neutral = rgb(paint.colors.neutral);
