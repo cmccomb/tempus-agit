@@ -93,3 +93,23 @@ test("light submerged body rises under coupled pressure while weight alone moves
   assert.ok(-body.vy < dt * gravity * (1 / 0.45 - 1)); // Added fluid inertia reduces the free acceleration.
   assert.ok(fluid.pressureResidual < 0.001);
 });
+
+test("half-cell hydrostatic face correction keeps a neutral submerged box at rest", () => {
+  const flow = require("../src/two-phase-flow.js");
+  const { columns, rows, pitch, body, grid, fluid: { active } } = fixture();
+  const dt = 0.006, gravity = 9.81, density = flow.waterDensity;
+  body.free = true;
+  body.mass = grid.owners.reduce((sum, owner) => sum + Number(Boolean(owner)), 0) * pitch ** 2 * density;
+  body.inertia = body.mass * 0.04 ** 2 / 6;
+  const fluid = flow.create({ columns, rows, dx: pitch, active, fill: 1, gravity,
+    gasPressurePa: Float64Array.from(active,
+      (_, i) => flow.atmospherePa + density * gravity * (Math.floor(i / columns) + 0.5) * pitch) });
+  const rigidBodies = coupling.attachPressureFaces(grid, fluid, [body]);
+  const correction = coupling.verticalHeadCorrection(body, fluid, gravity, density);
+  body.vy = dt * (gravity + correction.y / body.mass);
+  body.spin = dt * correction.torque / body.inertia;
+  coupling.updateWallVelocities(grid, [body]);
+  const ports = Array.from({ length: columns }, (_, cell) => ({ cell, direction: "top", pressurePa: flow.atmospherePa, fill: 1 }));
+  flow.step(fluid, dt, { ports, wallU: grid.wallU, wallV: grid.wallV, rigidBodies });
+  assert.ok(Math.abs(body.vy) < 1e-5, `neutral velocity ${body.vy}`);
+});

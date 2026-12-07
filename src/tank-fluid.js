@@ -156,6 +156,43 @@
     return true;
   }
 
+  function wetNewCellFromContinuedLiquid(grid, fluid, cell) {
+    const { owners, nextOwners, columns, rows, queue, visited } = grid;
+    let adjacent = 0, wet = 0;
+    for (let edge = 0; edge < 4; edge++) {
+      const at = cellNeighbor(cell, edge, columns, rows);
+      if (at < 0 || nextOwners[at] || owners[at]) continue;
+      adjacent++;
+      wet += fluid.water[at];
+    }
+    if (!adjacent || wet / adjacent < 0.85) return;
+    let deficit = 1 - fluid.water[cell];
+    if (deficit <= 1e-7) return;
+    const stamp = ++grid.visit;
+    let tail = 1;
+    queue[0] = cell;
+    visited[cell] = stamp;
+    for (let head = 0; head < tail && deficit > 1e-10; head++) {
+      const at = queue[head];
+      const fill = fluid.water[at];
+      // This cell lies in liquid. Its swept fraction comes from the
+      // connected liquid's resolved interface, conserving water rather than
+      // introducing an empty gas voxel into the submerged wall wake.
+      if (at !== cell && fill > 1e-7 && fill < 1 - 1e-7) {
+        const transfer = Math.min(deficit, fill);
+        fluid.water[at] -= transfer;
+        fluid.water[cell] += transfer;
+        deficit -= transfer;
+      }
+      for (let edge = 0; edge < 4; edge++) {
+        const next = cellNeighbor(at, edge, columns, rows);
+        if (next < 0 || owners[next] || nextOwners[next] || visited[next] === stamp || fluid.water[next] <= 1e-7) continue;
+        visited[next] = stamp;
+        queue[tail++] = next;
+      }
+    }
+  }
+
   function equilibrateNewGasCell(grid, fluid, cell) {
     const { owners, nextOwners, columns, rows } = grid;
     const air = 1 - fluid.water[cell];
@@ -203,7 +240,12 @@
     }
     if (changes) {
       for (let cell = 0; cell < grid.owners.length; cell++) {
-        if (grid.owners[cell] && !grid.nextOwners[cell]) equilibrateNewGasCell(grid, fluid, cell);
+        if (grid.owners[cell] && !grid.nextOwners[cell]) {
+          // Gas swept into the wake remains present; only an empty submerged
+          // cell needs the conservative liquid-volume correction.
+          if (fluid.gasMass[cell] <= 1e-10) wetNewCellFromContinuedLiquid(grid, fluid, cell);
+          equilibrateNewGasCell(grid, fluid, cell);
+        }
       }
     }
     const old = grid.owners;
@@ -254,6 +296,19 @@
       }
     }
     return moving;
+  }
+
+  function verticalHeadCorrection(body, fluid, gravity, waterDensity) {
+    let y = 0, torque = 0;
+    for (const { cell, gy, spin } of body.faces) {
+      if (!gy) continue;
+      const wet = fluid.water[cell];
+      const density = wet * waterDensity + fluid.gasMass[cell] / fluid.cellVolume;
+      const halfCellHead = 0.5 * fluid.dy * gravity * density * Math.sign(gy);
+      y += gy * halfCellHead;
+      torque += spin * halfCellHead;
+    }
+    return { y, torque };
   }
 
   function pressureLoads(grid, fluid, bodies) {
@@ -328,6 +383,6 @@
     return { chambers, closed };
   }
 
-  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, pressureLoads, gasPockets };
+  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, verticalHeadCorrection, pressureLoads, gasPockets };
   if (typeof module === "object" && module.exports) module.exports = root.TankFluid;
 })(globalThis);

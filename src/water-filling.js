@@ -500,14 +500,20 @@
           adapter.free = !supported;
           if (adapter.free) adapter.vy += tankGravity * dt;
         }
-        root.TankFluid.updateWallVelocities(coupling, adapters);
         options.rigidBodies = root.TankFluid.attachPressureFaces(coupling, fluid, adapters);
+        for (const body of options.rigidBodies) {
+          body.headCorrection = root.TankFluid.verticalHeadCorrection(body, fluid, tankGravity, tankWaterDensity);
+          body.vy += dt * body.headCorrection.y / body.mass;
+          body.spin += dt * body.headCorrection.torque / body.inertia;
+        }
+        root.TankFluid.updateWallVelocities(coupling, adapters);
         root.TwoPhaseFlow.step(fluid, dt, options);
         tank.load = root.TankFluid.pressureLoads(coupling, fluid, adapters);
         tank.bodies.forEach((body, index) => {
           const adapter = adapters[index];
           if (!adapter.free) return;
-          tank.load[index] = { ...adapter.load, faces: adapter.faces.length };
+          tank.load[index] = { x: adapter.load.x, y: adapter.load.y + adapter.headCorrection.y,
+            torque: adapter.load.torque + adapter.headCorrection.torque, faces: adapter.faces.length };
           body.floorContact = false;
           body.tension = 0;
           body.vx = adapter.vx / tankMetresPerPitch;
