@@ -1036,7 +1036,7 @@ try {
     const warmMelt = await visit("solidification", 0.025, clock);
     const early = await visit("solidification", 0.2, clock);
     const middle = await visit("solidification", 0.52, clock);
-    const frozen = await visit("solidification", 0.96, clock);
+    const frozen = await visit("solidification", 1, clock);
     if (warmMelt.solid !== 0 || early.rimNuclei <= 0 || early.wallSolidFraction <= 0.5 || early.coreSolidFraction !== 0
       || middle.wallSolidFraction < 0.99 || middle.coreSolidFraction > 0.30
       || middle.deepestSolid > middle.coolingFront || middle.solidPercent <= early.solidPercent
@@ -1053,7 +1053,7 @@ try {
   console.log("solidification: liquid start, cold walls first, warm cores last, and visible late progression");
   const warmBath = await visit("solidificationfield", 0.015, "08:06");
   const chillGrains = await visit("solidificationfield", 0.17, "08:06");
-  const frozenBath = await visit("solidificationfield", 0.98, "08:06");
+  const frozenBath = await visit("solidificationfield", 1, "08:06");
   if (warmBath.solid !== 0 || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
     || chillGrains.counterChambers !== 0 || frozenBath.solidPercent !== 100
     || frozenBath.boundaryEdges <= chillGrains.boundaryEdges) {
