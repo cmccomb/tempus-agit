@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
 require("../src/numeral-geometry.js");
 const { atlas } = require("../src/numeral-voxels.js");
-const { contours, proximity } = globalThis.NumeralGeometry;
+const { contours, proximity, gridContours, fitLattice } = globalThis.NumeralGeometry;
 
 function continuousContains(x, y, loops) {
   let inside = false;
@@ -88,4 +88,49 @@ test("zero preserves its vertical mirror and connected upper opening at either a
     assert(!stamp.contains(axis, baseline - size * 0.43), "the inner pocket stays clear");
     assert(stamp.contains(axis, baseline - size * 0.1), "the lower stroke connects the sides");
   }
+});
+
+test("cut-cell contours keep the rounded outline while terminating at native grid lines", () => {
+  const original = contours([{ char: "3", left: 21.25, index: 0 }], 310, 336.5);
+  const cellWidth = 17;
+  const cellHeight = 13;
+  const fitted = gridContours(original, cellWidth, cellHeight);
+  assert(fitted.flat().length > original.flat().length);
+  for (const loop of fitted) {
+    for (let index = 0; index < loop.length; index++) {
+      const a = loop[index];
+      const b = loop[(index + 1) % loop.length];
+      assert(proximity(a.x, a.y, original).distance < 1e-7);
+      for (const [from, to, spacing] of [[a.x, b.x, cellWidth], [a.y, b.y, cellHeight]]) {
+        const low = Math.min(from, to);
+        const high = Math.max(from, to);
+        const first = Math.floor(low / spacing) + 1;
+        const last = Math.ceil(high / spacing) - 1;
+        assert(first > last, `boundary segment crosses a ${spacing}px grid line`);
+      }
+    }
+  }
+});
+
+test("structural skin nodes fit the authored contour without inverting adjacent elements", () => {
+  const outline = contours([{ char: "2", left: 20, index: 0 }], 280, 310);
+  const step = 12;
+  const points = [];
+  for (let gy = 0; gy < 29; gy++) for (let gx = 0; gx < 28; gx++) {
+    const x = gx * step + step / 2;
+    const y = gy * step + step / 2;
+    if (continuousContains(x, y, outline)) points.push({ x, y, gx, gy });
+  }
+  const restX = Float64Array.from(points, point => point.x);
+  const restY = Float64Array.from(points, point => point.y);
+  const result = fitLattice(points, restX, restY, { contours: outline }, step);
+  assert(result.fitted > 20);
+  assert(result.minimumAreaRatio >= 0.34);
+  assert(result.gapAfter < result.gapBefore * 0.55);
+});
+
+test("one has a visible right foot without changing its tabular advance", () => {
+  const [one] = contours([{ char: "1", left: 0, index: 0 }], 925, 925);
+  assert(Math.max(...one.map(point => point.x)) >= 668);
+  assert(Math.min(...one.map(point => point.x)) >= 180);
 });

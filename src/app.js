@@ -707,6 +707,7 @@
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
+    const contourGridCache = new Map();
 
     let left = width;
     let right = 0;
@@ -777,8 +778,15 @@
     maskCtx.textBaseline = "alphabetic";
     const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
     const contours = roundFontReady ? NumeralGeometry.contours(slots, fontSize, baseline) : null;
+    function gridContours(columns, rows) {
+      const key = `${columns}:${rows}`;
+      if (!contourGridCache.has(key)) {
+        contourGridCache.set(key, NumeralGeometry.gridContours(contours, width / columns, height / rows));
+      }
+      return contourGridCache.get(key);
+    }
     maskCache = {
-      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
+      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours, gridContours,
       voxels: roundFontReady ? digitAtlas.layout(slots, fontSize, baseline) : null,
       font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };

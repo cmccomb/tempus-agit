@@ -94,6 +94,7 @@ try {
     await page.evaluate(({ modes, minutes }) => {
       const palette = document.getElementById("color-scheme");
       palette.value = "nocturne";
+      palette.dispatchEvent(new Event("change", { bubbles: true }));
       for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
         option.checked = modes.includes(option.value);
       }
