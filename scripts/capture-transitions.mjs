@@ -1,4 +1,5 @@
 import Core from "../src/core.js";
+import { previewClock, previewTimezone } from "./preview-config.mjs";
 import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -10,14 +11,14 @@ const output = path.resolve(process.env.TEMPUS_OUTPUT || process.env.CHRONO_OUTP
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const fps = 30;
 
-const zone = "America/New_York";
+const zone = previewTimezone;
 process.env.TZ = zone;
 const start = Date.parse("2026-01-01T00:00:00-05:00");
 
 function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
   const interval = Core.rotationIntervalMs(rotationMinutes);
   for (let boundary = start; boundary < start + 14 * 86400000; boundary += interval) {
-    if (!acceptClock(Core.formatClock(new Date(boundary)), Core.formatClock(new Date(boundary - 1)))) continue;
+    if (!acceptClock(previewClock(boundary), previewClock(boundary - 1))) continue;
     if (Core.pickEnabledMode(boundary - 1, rotationMinutes, enabledModes) === from
       && Core.pickEnabledMode(boundary, rotationMinutes, enabledModes) === to) {
       return { boundary, from, to, rotationMinutes, enabledModes };
@@ -28,10 +29,20 @@ function findChange(from, to, rotationMinutes, enabledModes, acceptClock) {
 
 const representations = process.argv.includes("--representations");
 const progressive = process.argv.includes("--progressive");
-const examples = progressive ? [
+const crossDomain = process.argv.includes("--cross-domain");
+const examples = crossDomain ? [
+  { ...findChange("optics", "wave", 1, ["optics", "wave"], after => after === "12:59"),
+    families: ["rounded", "stair-step"], file: "tempus-agit-rounded-to-stair-step.mp4" },
+  { ...findChange("wave", "optics", 1, ["wave", "optics"], after => after === "13:00"),
+    families: ["stair-step", "rounded"], file: "tempus-agit-stair-step-to-rounded.mp4" },
+  { ...findChange("optics", "structural", 1, ["optics", "structural"], after => after === "12:59"),
+    families: ["rounded", "structural"], file: "tempus-agit-rounded-to-structural.mp4" },
+  { ...findChange("structural", "optics", 1, ["structural", "optics"], after => after === "13:00"),
+    families: ["structural", "rounded"], file: "tempus-agit-structural-to-rounded.mp4" }
+] : progressive ? [
   { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
     representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
-  { ...findChange("reaction", "thermal", 3, ["reaction", "thermal"], after => after === "13:00"),
+  { ...findChange("reaction", "wave", 3, ["reaction", "wave"], after => after === "13:00"),
     representation: "cells", file: "tempus-agit-progressive-voxels.mp4" }
 ] : representations ? [
   { ...findChange("structural", "fracture", 5, ["structural", "fracture"], after => after === "13:00"),
@@ -39,7 +50,7 @@ const examples = progressive ? [
   { ...findChange("optics", "pendulums", 5, ["optics", "pendulums"], after => after === "13:00"),
     representation: "walls", file: "tempus-agit-smooth-transition.mp4" }
 ] : [
-  { ...findChange("reaction", "thermal", 5, ["reaction", "thermal"], after => after === "13:00"), representation: "cells" },
+  { ...findChange("reaction", "wave", 5, ["reaction", "wave"], after => after === "13:00"), representation: "cells" },
   findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
   findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
@@ -59,8 +70,8 @@ function encode(frames, target) {
   console.log(target);
 }
 try {
-  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, file } of examples) {
-    const time = Core.formatClock(new Date(boundary));
+  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, families, file } of examples) {
+    const time = previewClock(boundary);
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
     });
@@ -79,18 +90,48 @@ try {
     url.search = new URLSearchParams({
       format: "hhmmss", ui: "0", start: new Date(boundary - (before + 4) * 1000).toISOString()
     });
-    // Apply the same persisted settings and selection policy as normal playback.
-    await page.goto(pathToFileURL(path.join(repo, "index.html")).href + "?mode=thermal&p=0");
-    await page.evaluate(() => window.__tempusOpenSettings());
-    await page.selectOption("#color-scheme", "nocturne");
-    await page.locator("#rotation-minutes").fill(String(rotationMinutes));
-    await page.locator("#rotation-minutes").blur();
-    for (const option of await page.locator('input[name="enabled-mode"]').all()) {
-      await option.setChecked(enabledModes.includes(await option.getAttribute("value")));
-    }
     await page.goto(url.href);
-    await page.waitForFunction(minutes => document.body.dataset.rotationMinutes === String(minutes)
-      && document.body.dataset.colorScheme === "nocturne", rotationMinutes);
+    await page.evaluate(({ modes, minutes }) => {
+      const palette = document.getElementById("color-scheme");
+      palette.value = "nocturne";
+      for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
+        option.checked = modes.includes(option.value);
+      }
+      const interval = document.getElementById("rotation-minutes");
+      interval.value = String(minutes);
+      // Each document starts with the full catalog. Apply this fixture's
+      // selection through the controls in the document being recorded.
+      interval.dispatchEvent(new Event("change", { bubbles: true }));
+    }, { modes: enabledModes, minutes: rotationMinutes });
+    await page.waitForFunction(({ minutes, modes }) => {
+      const { rotationMinutes, colorScheme, enabledModes: enabled } = document.body.dataset;
+      return rotationMinutes === String(minutes) && colorScheme === "nocturne"
+        && enabled?.split(",").length === modes.length && modes.every(mode => enabled.split(",").includes(mode));
+    }, { modes: enabledModes, minutes: rotationMinutes });
+    if (families) {
+      await page.evaluate(() => {
+        const paint = ChronoTransitions.paint;
+        ChronoTransitions.paint = (ctx, state, ...args) => {
+          const phase = paint(ctx, state, ...args);
+          const cross = state.cross;
+          if (state.stage === "registered" && Number(document.body.dataset.frameNow) >= state.boundaryMs && !window.registeredTransition) {
+            queueMicrotask(() => {
+              window.registeredTransition = {
+                source: state.source.text,
+                bridge: cross.bridge.text,
+                target: state.target.text,
+                families: [cross.sourceFamily, cross.targetFamily],
+                selectedMode: document.body.dataset.selectedMode,
+                clock: document.body.dataset.physicalClock,
+                geometry: cross.numerals.representation,
+                fixedSlots: [...cross.numerals.fixedSlots]
+              };
+            });
+          }
+          return phase;
+        };
+      });
+    }
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 88, everyNthFrame: 1 });
     // Relate the compositor's real timestamps to the app clock once. Let
     // playback and mode selection run freely for the entire recorded segment.
@@ -105,8 +146,19 @@ try {
       }, [from, to, phase], { timeout: 15000 });
       if (phase === "morph" && representation) {
         await page.waitForFunction(() => Number(document.body.dataset.transitionProgress) >= 55);
-        const rendered = await page.evaluate(() => document.body.dataset.transitionRepresentation);
+        const rendered = await page.evaluate(() =>
+          document.body.dataset.transitionIdentity || document.body.dataset.transitionRepresentation);
         if (rendered !== representation) throw new Error(`Expected ${representation}, got ${rendered}`);
+      }
+      if (phase === "morph" && families) {
+        await page.waitForFunction(() => Boolean(window.registeredTransition), null, { timeout: 6000 });
+        const midpoint = await page.evaluate(() => window.registeredTransition);
+        if (midpoint.bridge !== midpoint.target || midpoint.bridge === midpoint.source
+          || midpoint.bridge.replaceAll(" ", ":") !== time || midpoint.clock !== time || midpoint.selectedMode !== to
+          || midpoint.families.join("/") !== families.join("/")) {
+          throw new Error(`Unexpected intermediate geometry: ${JSON.stringify(midpoint)}`);
+        }
+        console.log(`${from} → ${to} midpoint ${JSON.stringify(midpoint)}`);
       }
       phases.push(phase);
     }

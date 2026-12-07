@@ -5,16 +5,34 @@ const Catalog = require("../src/modes.js");
 
 test("registers the numeral experiments and the existing physical modes once", () => {
   assert.equal(Core.MODES, Catalog.MODES);
+  assert.equal(new Set(Core.MODES).size, Core.MODES.length);
+  assert.ok(!Core.MODES.some(mode => mode === "waterfill" || mode === "watertank"));
   assert.deepEqual(Core.MODES, Object.keys(Catalog.META));
   for (const { name, quantity, geometry } of Object.values(Catalog.META)) {
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics",
-    "springchain", "optics", "pendulums", "magnetism", "magneticfield", "foam",
-    "solidification", "solidificationfield", "waveguide"]) {
+  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
+    "springchain", "optics", "pendulums", "magneticfield", "foam", "foamfield",
+    "solidification", "solidificationfield", "softvoidcompression", "softstructural",
+    "softvoidfracture", "softfracture", "softseismic"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
+});
+
+test("field-mode labels name the solved quantities that the renderer exposes", () => {
+  assert.equal(Catalog.META.electrostatics.quantity, "ELECTRIC FIELD");
+  assert.equal(Catalog.META.magneticfield.quantity, "MAGNETIC FIELD");
+});
+
+test("the wave family exposes exactly the three distinct physical source cases", () => {
+  assert.deepEqual(
+    Core.MODES.filter(mode => mode.includes("wave")),
+    ["wave", "wavescattering", "drivenwave"]
+  );
+  assert.equal(Catalog.META.wave.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.wavescattering.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.drivenwave.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
 });
 
 test("formats HH:MM without seconds", () => {
@@ -65,8 +83,11 @@ test("calendar buckets include the local UTC offset at repeated hours", () => {
   assert.match(key, /^2026-07-04T12@-?\d+$/);
 });
 
-test("fixed selection returns the requested simulation", () => {
+test("fixed selection uses the requested simulation or the established fallback", () => {
   assert.equal(Core.pickMode(Date.now(), "fixed", "granular"), "granular");
+  for (const removedMode of ["orbital", "magnetism", "waveguide"]) {
+    assert.equal(Core.pickMode(Date.now(), "fixed", removedMode), "structural");
+  }
 });
 
 test("random selection is reproducible inside its bucket", () => {
@@ -118,7 +139,43 @@ test("Coulomb field respects symmetry for equal charges", () => {
   assert.ok(Math.abs(field.y) < 1e-12);
 });
 
-test("settings validation preserves the new independent choices", () => {
+for (const [label, dx, dy] of [
+  ["square", 0.0015, 0.0015],
+  ["rectangular", 0.0015, 0.0009],
+]) {
+  test(`electrostatics solves a known harmonic potential on ${label} cells`, () => {
+    const columns = 29;
+    const rows = 23;
+    const solid = new Uint8Array(columns * rows);
+    const potential = new Float32Array(solid.length);
+    // The opposite curvatures cancel only when the two spacings are honored.
+    const exact = (x, y) => 0.31 + 1.2 * x - 0.7 * y + 18 * (x * x - y * y);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        if (x === 0 || x === columns - 1 || y === 0 || y === rows - 1) {
+          potential[y * columns + x] = exact(x * dx, y * dy);
+        }
+      }
+    }
+
+    const { fieldX, fieldY } = Core.solveElectrostaticField({ columns, rows, solid, potential, dx, dy });
+    let potentialError = 0;
+    let fieldError = 0;
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < columns - 1; x++) {
+        const cell = y * columns + x;
+        const expectedX = -(1.2 + 36 * x * dx);
+        const expectedY = 0.7 + 36 * y * dy;
+        potentialError = Math.max(potentialError, Math.abs(potential[cell] - exact(x * dx, y * dy)));
+        fieldError = Math.max(fieldError, Math.hypot(fieldX[cell] - expectedX, fieldY[cell] - expectedY));
+      }
+    }
+    assert.ok(potentialError < 1e-5, `potential error ${potentialError}`);
+    assert.ok(fieldError < 0.002, `field error ${fieldError}`);
+  });
+}
+
+test("legacy display preferences normalize while other settings persist", () => {
   assert.deepEqual(Core.sanitizeSettings({
     clockFormat: "hhmmss",
     view: "technical",
@@ -126,9 +183,10 @@ test("settings validation preserves the new independent choices", () => {
     enabledModes: ["thermal", "granular", "not-a-mode"],
     rotationMinutes: 7
   }), {
-    clockFormat: "hhmmss",
-    view: "technical",
+    clockFormat: "hhmm",
+    view: "museum",
     colorScheme: "oxide",
+    paletteOverrides: {},
     enabledModes: ["thermal", "granular"],
     rotationMinutes: 7
   });
@@ -151,10 +209,30 @@ test("settings validation safely repairs unknown values", () => {
     fixedMode: "telepathy",
     view: "noisy",
     colorScheme: "infrared",
-    enabledModes: [],
+    enabledModes: ["telepathy"],
     rotationMinutes: -3
   }), Core.DEFAULTS);
 });
+test("palette overrides accept only editable hex colors for known presets", () => {
+  const value = Core.sanitizeSettings({
+    colorScheme: "oxide",
+    paletteOverrides: {
+      oxide: { ink: "#A3B315", rampHigh: "bad", foamFilm: Core.PALETTES.oxide.colors.foamFilm },
+      verdigris: { grainBoundary: "#123456", paper: "#123456" },
+      stalePreset: { ink: "#112233" },
+      plum: 10
+    }
+  });
+  assert.deepEqual(value.paletteOverrides, {
+    oxide: { ink: "#a3b315" },
+    verdigris: { grainBoundary: "#123456" }
+  });
+});
+test("explicitly disabling all modes leaves no selection", () => {
+  assert.deepEqual(Core.sanitizeSettings({ enabledModes: [] }).enabledModes, []);
+  assert.equal(Core.pickEnabledMode(Date.now(), 1, []), null);
+});
+
 test("rotation uses positive whole minutes and real interval boundaries", () => {
   assert.equal(Core.sanitizeRotationMinutes(1.6), 2);
   assert.equal(Core.sanitizeRotationMinutes(0), 1);
@@ -173,6 +251,18 @@ test("rotation selects only enabled modes and changes when more than one is enab
   ));
   assert.ok(selections.every(mode => enabled.includes(mode)));
   assert.ok(selections.slice(1).every((mode, index) => mode !== selections[index]));
+});
+
+test("default rotation covers every active mode without retired selections", () => {
+  const minuteMs = 60_000;
+  const supplied = Date.parse("2026-01-01T12:00:00Z");
+  const suppliedBucket = Math.floor(supplied / minuteMs);
+  const cycleStart = supplied - (suppliedBucket % Core.MODES.length) * minuteMs;
+  const selections = Array.from({ length: Core.MODES.length }, (_, index) => (
+    Core.pickEnabledMode(cycleStart + index * minuteMs, 1, Core.MODES)
+  ));
+  assert.deepEqual(new Set(selections), new Set(Core.MODES));
+  assert.ok(["orbital", "magnetism", "waveguide"].every(mode => !selections.includes(mode)));
 });
 
 test("one enabled mode behaves as a fixed selection", () => {

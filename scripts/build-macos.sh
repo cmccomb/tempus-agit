@@ -29,6 +29,7 @@ cp "$repo_dir/macos/Info.plist" "$app_dir/Contents/Info.plist"
 cp "$repo_dir/index.html" "$repo_dir/styles.css" "$app_dir/Contents/Resources/web/"
 cp "$repo_dir/fonts/tempus-round/TempusRound-Regular.ttf" "$app_dir/Contents/Resources/web/fonts/tempus-round/"
 cp "$repo_dir"/src/*.js "$app_dir/Contents/Resources/web/src/"
+node "$repo_dir/scripts/check-web-assets.mjs" "$app_dir/Contents/Resources/web"
 
 codesign --force --deep --sign - "$app_dir" >/dev/null
 echo "$app_dir"

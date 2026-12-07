@@ -22,13 +22,20 @@
   const settingsPanel = document.getElementById("settings");
   const settingsToggle = document.getElementById("settings-toggle");
   const settingsClose = document.getElementById("settings-close");
-  const clockFormatSelect = document.getElementById("clock-format");
   const colorSchemeSelect = document.getElementById("color-scheme");
+  const paletteRoles = document.getElementById("palette-roles");
+  const resetPalette = document.getElementById("reset-palette");
+  const colorPickers = new Map();
   const rotationMinutesInput = document.getElementById("rotation-minutes");
   const modeOptions = document.getElementById("mode-options");
-  const viewSelect = document.getElementById("view-mode");
+  const modeSelectionCount = document.getElementById("mode-selection-count");
 
+  const legend = window.ChronoLegends.mount(document.getElementById("simulation-legend"));
+  const fullscreenHint = document.getElementById("fullscreen-hint");
+  const nativeFullscreenBridge = window.webkit?.messageHandlers?.fullscreen;
+  let nativeFullscreen = window.__tempusNativeFullscreen === true;
   const params = new URLSearchParams(window.location.search);
+  const technical = params.get("view") === "technical";
   const interpolate = params.get("interpolate") !== "0";
   const STORAGE_KEY = "tempus-agit:v0.8:settings";
   const PREVIOUS_STORAGE_KEY = "tempus-agit:v0.7:settings";
@@ -40,10 +47,12 @@
   let height = 0;
   let dpr = 1;
   let maskCache = null;
+  const digitAtlas = NumeralVoxels.atlas(NumeralGeometry.contours);
   let currentMaskKey = "";
   let lastClockText = "";
   let lastMode = "";
   let lastFrame = performance.now();
+  let lastRenderedNowMs = -Infinity;
   let uiTimer = null;
   let lastPointerMove = performance.now();
   let renderedFrames = 0;
@@ -54,6 +63,7 @@
   let selectedMode = "";
   let lastScene = null;
   let transitionState = null;
+  let steadyEdge = null;
   let plannedSelection = null;
 
   const runtimeStart = performance.now();
@@ -76,6 +86,8 @@
 
   applyQueryOverrides();
   applyColorScheme();
+  buildColorOptions();
+  buildPaletteEditor();
   buildModeOptions();
   syncControls();
   resize();
@@ -85,7 +97,10 @@
     requestAnimationFrame(animate);
   }
   // Give the first simulation frame the same glyphs as the on-screen clock.
-  document.fonts.load(`400 1em ${clockFont}`, "0123456789").catch(error => {
+  let roundFontReady = false;
+  document.fonts.load(`400 1em ${clockFont}`, "0123456789").then(faces => {
+    roundFontReady = faces.some(face => face.family.replace(/["']/g, "") === "Tempus Round");
+  }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
     requestAnimationFrame(animate);
@@ -101,25 +116,91 @@
         || localStorage.getItem(PREVIOUS_STORAGE_KEY)
         || localStorage.getItem(LEGACY_STORAGE_KEY)
         || "{}";
-      return Core.sanitizeSettings(JSON.parse(stored));
+      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.MODES });
     } catch (_) {
       return Core.sanitizeSettings(Core.DEFAULTS);
     }
   }
 
   function saveSettings() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    const { colorScheme, rotationMinutes, paletteOverrides } = settings;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes, paletteOverrides }));
+    } catch (_) {
+      // Storage policy or quota can prevent persistence. Keep session controls usable.
+    }
   }
 
   function applyQueryOverrides() {
     const query = {};
-    if (params.has("format")) query.clockFormat = params.get("format") === "seconds" ? "hhmmss" : params.get("format");
     if (params.get("cadence") === "minute") query.rotationMinutes = 1;
     if (params.get("cadence") === "hour") query.rotationMinutes = 60;
     if (params.get("cadence") === "day") query.rotationMinutes = 1440;
-    if (params.has("view")) query.view = params.get("view");
     settings = Core.sanitizeSettings({ ...settings, ...query });
     if (params.get("ui") === "0") document.body.classList.add("ui-hidden");
+  }
+
+  function buildColorOptions() {
+    for (const [name, { label }] of Object.entries(Core.PALETTES)) {
+      colorSchemeSelect.add(new Option(label, name));
+    }
+  }
+
+  function buildPaletteEditor() {
+    for (const [group, roles] of Core.COLOR_ROLES) {
+      const fields = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = group;
+      fields.append(legend);
+      for (const [role, name] of roles) {
+        const row = document.createElement("div");
+        row.className = "palette-role";
+        const label = document.createElement("label");
+        label.htmlFor = `palette-${role}`;
+        label.textContent = name;
+        const picker = document.createElement("input");
+        picker.type = "color";
+        picker.id = label.htmlFor;
+        const hex = document.createElement("input");
+        hex.type = "text";
+        hex.spellcheck = false;
+        hex.maxLength = 7;
+        hex.pattern = "#[0-9a-fA-F]{6}";
+        hex.setAttribute("aria-label", `${name} hex`);
+        picker.addEventListener("input", () => setColorOverride(role, picker.value));
+        hex.addEventListener("change", () => {
+          const value = Core.normalizeColor(hex.value.trim());
+          if (value) setColorOverride(role, value);
+          else hex.value = picker.value;
+        });
+        row.append(label, picker, hex);
+        fields.append(row);
+        colorPickers.set(role, { picker, hex });
+      }
+      paletteRoles.append(fields);
+    }
+  }
+
+  function syncPaletteEditor() {
+    for (const [role, { picker, hex }] of colorPickers) {
+      picker.value = hex.value = Simulations.COLORS[role];
+    }
+    resetPalette.setAttribute("aria-disabled", String(!settings.paletteOverrides[settings.colorScheme]));
+  }
+
+  function setColorOverride(role, value) {
+    const name = settings.colorScheme;
+    settings.paletteOverrides = Core.sanitizePaletteOverrides({
+      ...settings.paletteOverrides,
+      [name]: { ...settings.paletteOverrides[name], [role]: value }
+    });
+    updatePalette();
+  }
+
+  function updatePalette() {
+    applyColorScheme();
+    syncPaletteEditor();
+    saveSettings();
   }
 
   function buildModeOptions() {
@@ -139,38 +220,67 @@
   }
 
   function syncControls() {
-    clockFormatSelect.value = settings.clockFormat;
     colorSchemeSelect.value = settings.colorScheme;
+    syncPaletteEditor();
     rotationMinutesInput.value = String(settings.rotationMinutes);
-    viewSelect.value = settings.view;
     const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
     for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
-    const onlyMode = settings.enabledModes.length === 1 ? settings.enabledModes[0] : null;
-    for (const input of inputs) input.disabled = input.value === onlyMode;
+    modeSelectionCount.value = `${settings.enabledModes.length} of ${Core.MODES.length} selected`;
   }
 
   function applyColorScheme() {
-    const applied = Simulations.setColorScheme(settings.colorScheme);
-    document.documentElement.dataset.colorScheme = applied;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", Simulations.COLORS.ink);
+    const previousOutline = Simulations.COLORS.outline;
+    const applied = Simulations.setColorScheme(settings.colorScheme, settings.paletteOverrides[settings.colorScheme]);
+    const root = document.documentElement;
+    root.dataset.colorScheme = applied;
+    const colors = Simulations.COLORS;
+    const { ui } = Core.PALETTES[applied];
+    const rgb = hex => hex.match(/[a-f0-9]{2}/gi).map(part => parseInt(part, 16)).join(", ");
+    for (const [role, value] of Object.entries({
+      ink: colors.ink, outline: colors.outline,
+      "ramp-low": colors.rampLow, "ramp-neutral": colors.rampNeutral, "ramp-high": colors.rampHigh,
+      paper: colors.paper, "paper-rgb": rgb(colors.paper),
+      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`,
+      control: ui.control, accent: colors[ui.accent], "stage-glow": `rgba(${rgb(ui.glow)}, 0.25)`
+    })) root.style.setProperty(`--${role}`, value);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colors.ink);
+    if (colors.outline !== previousOutline) Transitions.recolorOutline(transitionState, steadyEdge, colors.outline);
   }
 
   function installEvents() {
     window.addEventListener("resize", resize);
     settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPanel.hidden));
     settingsClose.addEventListener("click", () => setSettingsOpen(false));
-    clockFormatSelect.addEventListener("change", updateFromControls);
-    colorSchemeSelect.addEventListener("change", updateFromControls);
+    colorSchemeSelect.addEventListener("change", () => {
+      settings.colorScheme = colorSchemeSelect.value;
+      updatePalette();
+    });
+    resetPalette.addEventListener("click", () => {
+      delete settings.paletteOverrides[settings.colorScheme];
+      updatePalette();
+    });
     rotationMinutesInput.addEventListener("change", updateFromControls);
     modeOptions.addEventListener("change", updateFromControls);
-    viewSelect.addEventListener("change", updateFromControls);
+    document.getElementById("select-all-modes").addEventListener("click", () => setAllModes(true));
+    document.getElementById("select-no-modes").addEventListener("click", () => setAllModes(false));
     window.addEventListener("pointermove", () => {
       lastPointerMove = performance.now();
       document.body.classList.remove("ui-hidden");
       scheduleUiHide();
     }, { passive: true });
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("fullscreenchange", syncFullscreenHint);
+    syncFullscreenHint();
     scheduleUiHide();
+  }
+
+  window.__tempusSetNativeFullscreen = active => {
+    nativeFullscreen = active === true;
+    syncFullscreenHint();
+  };
+
+  function syncFullscreenHint() {
+    fullscreenHint.hidden = !(nativeFullscreen || document.fullscreenElement) || !settingsPanel.hidden;
   }
 
   function onKeyDown(event) {
@@ -179,18 +289,28 @@
       setSettingsOpen(true);
       return;
     }
-    if (event.key.toLowerCase() === "s") {
+    const isEditing = event.target instanceof Element && event.target.closest("input, select, textarea");
+    if (!isEditing && event.key.toLowerCase() === "s") {
       setSettingsOpen(settingsPanel.hidden);
       return;
     }
-    if (event.key === "Escape" && !settingsPanel.hidden) {
-      setSettingsOpen(false);
+    if (event.key === "Escape") {
+      if (!settingsPanel.hidden) {
+        event.preventDefault();
+        setSettingsOpen(false);
+      } else if (nativeFullscreen && nativeFullscreenBridge) {
+        event.preventDefault();
+        nativeFullscreenBridge.postMessage(false);
+      } else if (document.fullscreenElement) {
+        event.preventDefault();
+        document.exitFullscreen?.();
+      }
       return;
     }
-    if (event.key.toLowerCase() === "f") {
-      if (!document.fullscreenElement) stage.requestFullscreen?.();
+    if (!isEditing && event.key.toLowerCase() === "f") {
+      if (nativeFullscreenBridge) nativeFullscreenBridge.postMessage(!nativeFullscreen);
+      else if (!document.fullscreenElement) stage.requestFullscreen?.();
       else document.exitFullscreen?.();
-      return;
     }
   }
 
@@ -198,6 +318,7 @@
     settingsPanel.hidden = !open;
     settingsToggle.setAttribute("aria-expanded", String(open));
     document.body.dataset.settingsOpen = String(open);
+    syncFullscreenHint();
     if (open) {
       document.body.classList.remove("ui-hidden");
       window.clearTimeout(uiTimer);
@@ -214,18 +335,20 @@
     }, 2800);
   }
 
+  function setAllModes(enabled) {
+    for (const input of modeOptions.querySelectorAll('input[name="enabled-mode"]')) input.checked = enabled;
+    updateFromControls();
+  }
+
   function updateFromControls() {
     const enabledModes = [...modeOptions.querySelectorAll('input[name="enabled-mode"]:checked')]
       .map(input => input.value);
     settings = Core.sanitizeSettings({
-      clockFormat: clockFormatSelect.value,
-      view: viewSelect.value,
-      colorScheme: colorSchemeSelect.value,
+      ...settings,
       enabledModes,
       rotationMinutes: rotationMinutesInput.value
     });
     saveSettings();
-    applyColorScheme();
     syncControls();
     lastMode = "";
     currentMaskKey = "";
@@ -234,6 +357,7 @@
     plannedSelection = null;
     endTransition();
     lastScene = null;
+    steadyEdge = null;
   }
 
   function resize() {
@@ -256,6 +380,7 @@
     clearTransitionMetadata();
     currentMaskKey = "";
     lastScene = null;
+    steadyEdge = null;
   }
 
   function virtualNow(frameTime) {
@@ -277,11 +402,30 @@
 
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
+    if (nowMs < lastRenderedNowMs) {
+      endTransition();
+      plannedSelection = null;
+      lastScene = null;
+      steadyEdge = null;
+    }
     const date = new Date(nowMs);
-    const machineText = Core.formatClock(date, settings.clockFormat);
-    const text = Core.formatDisplayClock(date, settings.clockFormat);
     const physicalClock = Core.formatClock(date, "hhmm");
     const physicalText = Core.formatDisplayClock(date, "hhmm");
+    if (physicalText !== lastClockText) {
+      clock.textContent = physicalText;
+      clock.setAttribute("aria-label", `Current time ${physicalText}`);
+      lastClockText = physicalText;
+    }
+    const clockOnly = settings.enabledModes.length === 0;
+    document.body.classList.toggle("is-clock-only", clockOnly);
+    telemetry.hidden = clockOnly;
+    if (clockOnly) {
+      selectedMode = "";
+      legend(null, null);
+      technicalReadout.hidden = true;
+      publishFrame(frameTime, nowMs, physicalClock, null);
+      return;
+    }
     const nextContract = forcedMode
       ? `forced:${forcedMode}`
       : `${settings.rotationMinutes}:${settings.enabledModes.join(",")}`;
@@ -309,7 +453,7 @@
         // displayed step. Also handles a renderer that missed the lead-in.
         beginTransition(minute, minute, lastScene, selectedMode);
       } else if (upcoming - nowMs <= Transitions.revealMs
-        && lastScene.mode === selectedMode && !["fracture", "voidfracture"].includes(selectedMode)) {
+        && lastScene.mode === selectedMode && !/^(?:soft)?(?:void)?fracture$/.test(selectedMode)) {
         const nextBucket = bucketAt(upcoming);
         if (!plannedSelection && nextBucket !== bucket) {
           plannedSelection = {
@@ -333,6 +477,7 @@
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
     const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
+    if (steadyEdge?.mode !== mode) steadyEdge = null;
     // Capture the incoming domain at its actual initial condition. During
     // pickup the solver advances on the same source clock as steady playback.
     const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
@@ -341,12 +486,6 @@
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
-    if (text !== lastClockText) {
-      clock.textContent = text;
-      clock.setAttribute("aria-label", `Current time ${machineText}`);
-      clock.classList.toggle("seconds", settings.clockFormat === "hhmmss");
-      lastClockText = text;
-    }
     const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = Simulations.COLORS.ink;
@@ -377,31 +516,45 @@
       cadence: "minute",
       selectionContract,
       interpolate,
+      seek: manualNowMs !== null || progressOverride !== null,
+      edgeContinuity: steadyEdge,
+      sharedRim: true,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
+    Transitions.paintSteadyEdge(scene, steadyEdge, Simulations.COLORS);
     if (transitionState) {
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
     }
-    const visibleMode = isModeChange && elapsed < Transitions.revealMs
+    const visibleMode = transitionState && elapsed < transitionState.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
       lastMode = visibleMode;
     }
 
-    const detailsOpacity = isModeChange
-      ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
-    if (!isModeChange || elapsed >= Transitions.revealMs) {
+    const withdrawing = transitionState
+      ? 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
+    const apparatusOpacity = transitionState ? withdrawing + entrance : 1;
+    const quiet = Boolean(transitionState && apparatusOpacity === 0);
+    stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
+    document.body.classList.toggle("transition-outlines-only", quiet);
+    if (!transitionState || elapsed >= transitionState.revealMs) {
+      legend(mode, scene.legend);
       updateTelemetry(mode, experiment, readout);
+    } else if (quiet) {
+      legend(null, null);
     }
-    technicalReadout.style.opacity = detailsOpacity;
-    telemetry.style.opacity = detailsOpacity;
+    lastScene = scene;
+    publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
+  }
+
+  function publishFrame(frameTime, nowMs, physicalClock, cadence) {
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalClock;
     document.body.dataset.selectedMode = selectedMode;
-    document.body.dataset.selectionBucket = String(selectionBucket);
+    document.body.dataset.selectionBucket = selectionBucket === null ? "" : String(selectionBucket);
     document.body.dataset.rotationMinutes = String(settings.rotationMinutes);
     document.body.dataset.enabledModes = settings.enabledModes.join(",");
     document.body.dataset.colorScheme = settings.colorScheme;
@@ -412,46 +565,34 @@
       if (handler) {
         handler.postMessage({
           version: "0.9.0",
-          clock: machineText,
+          clock: physicalClock,
           mode: selectedMode,
           width,
           height,
-          experimentCadence: experiment.cadence
+          experimentCadence: cadence
         });
       }
       playbackReported = true;
     }
-    lastScene = scene;
+    lastRenderedNowMs = nowMs;
     lastFrame = frameTime;
   }
 
   function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
-    let snapshot;
-    if (!nextText) {
-      snapshot = document.createElement("canvas");
-      snapshot.width = canvas.width;
-      snapshot.height = canvas.height;
-      const layer = snapshot.getContext("2d", { alpha: false });
-      layer.drawImage(canvas, 0, 0);
-      layer.drawImage(foreground, 0, 0);
-    }
+    const snapshot = document.createElement("canvas");
+    snapshot.width = canvas.width;
+    snapshot.height = canvas.height;
+    const layer = snapshot.getContext("2d", { alpha: false });
+    layer.drawImage(canvas, 0, 0);
+    layer.drawImage(foreground, 0, 0);
     const source = Transitions.capture(outgoing);
-    const { pitch, slots, bounds } = outgoing.mask;
-    const digits = nextText ? slots.flatMap((slot, index) => {
-      if (slot.index === null || slot.char === nextText[index]) return [];
-      return [{
-        x: slot.left,
-        y: bounds.top - pitch * 0.24,
-        width: slot.right - slot.left,
-        height: bounds.height + pitch * 0.48
-      }];
-    }) : null;
+    const digits = Boolean(nextText);
     transitionState = {
       snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
+      edgeContinuity: digits ? steadyEdge : null,
       revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
-      sourceColors: Transitions.sampleBoundaryColors(source, snapshot ? [snapshot] : [canvas, foreground],
-        width, height, Simulations.COLORS, true)
+      sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
     if (!digits) {
       document.body.classList.add("is-transitioning");
@@ -465,18 +606,8 @@
       transitionState.target = Transitions.capture(scene);
       const state = transitionState;
       state.targetColors = Transitions.sampleBoundaryColors(state.target, [canvas, foreground], width, height, Simulations.COLORS, true);
-      state.representation = Transitions.prepare(state);
-      if (!state.cellMorph && !state.meshMorph && state.representation !== "particles") {
-        const pairs = Transitions.correspond(state.source, state.target);
-        state.byDigit = new Map();
-        for (const slot of new Set(pairs.map(pair => pair.slot))) {
-          state.byDigit.set(slot, {
-            source: state.source.loops.filter(loop => loop.slot === slot),
-            target: state.target.loops.filter(loop => loop.slot === slot),
-            pairs: pairs.filter(pair => pair.slot === slot)
-          });
-        }
-      }
+      Transitions.plan(state, () => captureNewDigits(scene, state));
+      steadyEdge = Transitions.prepareSteadyEdge(state, width, height, dpr, Simulations.COLORS) || steadyEdge;
     }
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
@@ -486,7 +617,29 @@
       document.body.dataset.transitionRepresentation = transitionState.representation;
       document.body.dataset.transitionPhase = phase;
       document.body.dataset.transitionProgress = (elapsed / transitionState.durationMs * 100).toFixed(1);
+      if (transitionState.cross) {
+        document.body.dataset.transitionStage = transitionState.stage;
+        document.body.dataset.transitionIdentity = transitionState.cross.numerals.representation;
+      }
     }
+  }
+
+  function captureNewDigits(scene, state) {
+    function detachedContext() {
+      const layer = document.createElement("canvas");
+      layer.width = scene.w;
+      layer.height = scene.h;
+      return layer.getContext("2d");
+    }
+    const mode = state.fromMode;
+    const minute = Core.bucketFor(state.boundaryMs, "minute");
+    const bridge = {
+      ...scene, ctx: detachedContext(), fg: detachedContext(), dpr: 1, mode, geometry: {}, rimShape: null,
+      nowMs: state.boundaryMs, deltaMs: 0, progress: 0, seek: false,
+      seed: Core.hashString(`${mode}:${minute}:${scene.displayText}`)
+    };
+    Simulations.draw(mode, bridge);
+    return Transitions.capture(bridge);
   }
 
   function endTransition() {
@@ -499,12 +652,15 @@
 
   function clearTransitionMetadata() {
     transitionCanvas.style.opacity = "";
-    document.body.classList.remove("is-transitioning");
+    stage.style.removeProperty("--apparatus-opacity");
+    document.body.classList.remove("is-transitioning", "transition-outlines-only");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;
     delete document.body.dataset.transitionPhase;
     delete document.body.dataset.transitionProgress;
     delete document.body.dataset.transitionRepresentation;
+    delete document.body.dataset.transitionStage;
+    delete document.body.dataset.transitionIdentity;
     delete document.body.dataset.digitTransition;
   }
 
@@ -529,17 +685,17 @@
       label = "SOLIDIFIED";
       measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
     }
-    const waveguide = mode === "waveguide" ? Simulations.getTelemetry(mode) : null;
-    const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
-    if (waveguide) {
-      phaseLabel.textContent = `FIRST-HIT REFLECTIONS ${waveguide.openingReflections} / ${waveguide.emitters}`;
-    } else if (foam) {
-      phaseLabel.textContent = `BUBBLES ${foam.bubbles} / ${foam.initial}`;
-    } else {
-      phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
+    const soft = mode.startsWith("soft") ? Simulations.getTelemetry(mode) : null;
+    if (soft && (mode === "softvoidcompression" || mode === "softstructural")) {
+      label = soft.boundaryControl ? "FACE LOAD" : "COMPRESSION";
+      measuredPercent = soft.load * 100;
     }
+    if (soft && mode.endsWith("fracture")) {
+      label = "OPEN INTERFACE";
+      measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
+    }
+    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
-    const technical = settings.view === "technical";
     technicalReadout.hidden = !technical;
     if (technical) {
       technicalReadout.textContent = `${readout}\nINTERVAL  ONE FULL MINUTE`;
@@ -547,9 +703,7 @@
   }
 
   function digitMask(text) {
-    const fontSize = text.length > 5
-      ? Math.min(height * 0.31, width * 0.134, 258)
-      : Math.min(height * 0.35, width * 0.19, 360);
+    const fontSize = Math.min(height * 0.35, width * 0.19, 360);
     const key = `${width}:${height}:${text}:${fontSize.toFixed(1)}`;
     if (maskCache && key === currentMaskKey) return maskCache;
 
@@ -631,8 +785,13 @@
       return slot;
     });
     const slotAt = x => (slots.find(slot => x < slot.right) || slots.at(-1)).index;
+    const middleAscent = maskCtx.measureText(text).actualBoundingBoxAscent;
+    maskCtx.textBaseline = "alphabetic";
+    const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
+    const contours = roundFontReady ? NumeralGeometry.contours(slots, fontSize, baseline) : null;
     maskCache = {
-      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize,
+      canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
+      voxels: roundFontReady ? digitAtlas.layout(slots, fontSize, baseline) : null,
       font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;

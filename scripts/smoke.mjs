@@ -1,4 +1,5 @@
 import Catalog from "../src/modes.js";
+import Core from "../src/core.js";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -18,17 +19,16 @@ const solverSignatures = {
   thermalfield: "DIRICHLET HEATERS",
   wave: "2D WAVE EQUATION",
   wavescattering: "ACOUSTIC WAVE SCATTERING",
+  drivenwave: "VIBRATING NUMERAL BOUNDARIES",
   reaction: "FITZHUGH–NAGUMO",
   reactionfield: "EXCITABLE FIELD",
-  orbital: "COLLISIONLESS VELOCITY–VERLET",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
-  internalflow: "FOUR DIGIT PIPES",
+  internalflow: "SINGLE SUPPLY",
   optics: "GEOMETRIC OPTICS",
-  waveguide: "INTERNAL NUMERAL WAVEGUIDE",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
-  magnetism: "RANDOM-FIELD ISING MAGNET",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
+  foamfield: "CONNECTED EXTERIOR",
   solidification: "DIRECTIONAL SOLIDIFICATION",
   solidificationfield: "EXTERNAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",
@@ -36,6 +36,11 @@ const solverSignatures = {
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
+  softvoidcompression: "ELASTIC PLANE-STRESS CONTINUUM",
+  softstructural: "ELASTIC PLANE-STRESS CONTINUUM",
+  softvoidfracture: "COHESIVE PLANE-STRESS CONTINUUM",
+  softfracture: "COHESIVE PLANE-STRESS CONTINUUM",
+  softseismic: "DEFORMED MATERIAL SURFACE",
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
   granular: "2D HARD-DISK DEM",
   granularflow: "EXTERNAL 2D HARD-DISK DEM",
@@ -70,7 +75,10 @@ try {
       foregroundWidth: document.querySelector("#foreground")?.width,
       progress: document.querySelector("#progress-bar")?.style.width,
       readout: document.querySelector("#technical-readout")?.textContent,
-      playbackReady: document.body.dataset.playbackReady
+      playbackReady: document.body.dataset.playbackReady,
+      legendCount: document.querySelectorAll(".simulation-legend:not([hidden])").length,
+      legendMode: document.querySelector("#simulation-legend").dataset.mode,
+      legendTitle: document.querySelector(".legend-title")?.textContent
     }));
     if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
     if (state.mode !== Catalog.META[mode].name) throw new Error(`Mode label failed in ${mode}: ${state.mode}`);
@@ -78,6 +86,25 @@ try {
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
+    if (state.legendCount !== 1 || state.legendMode !== mode || !state.legendTitle) {
+      throw new Error(`Missing or stale legend on first rendered mode ${mode}: ${JSON.stringify(state)}`);
+    }
+
+    for (const scheme of ["oxide", "nocturne", "mineral"]) {
+      const key = await page.evaluate(name => {
+        document.documentElement.dataset.colorScheme = window.ChronoSimulations.setColorScheme(name);
+        const at = Number(document.body.dataset.frameNow);
+        return window.__chronoCaptureFrame(at).then(() => {
+          const legend = document.querySelector("#simulation-legend");
+          const bar = legend.querySelector(".legend-bar");
+          const marks = [...legend.querySelectorAll(".legend-mark")];
+          return { mode: legend.dataset.mode, hidden: legend.hidden,
+            colored: bar ? Boolean(bar.style.background) : marks.length > 0
+              && marks.every(mark => Boolean(mark.style.getPropertyValue("--mark"))) };
+        });
+      }, scheme);
+      if (key.mode !== mode || key.hidden || !key.colored) throw new Error(`Legend failed in ${mode} / ${scheme}`);
+    }
 
     // Check the very same draw call whose scene the scheduler captures.
     const shape = await page.evaluate(() => new Promise(resolve => {
@@ -85,7 +112,17 @@ try {
       window.ChronoSimulations.draw = (activeMode, env) => {
         const poses = new Map();
         const strokeText = env.ctx.strokeText;
-        if (activeMode === "pendulums" || activeMode === "springchain") {
+        const rigidPlates = activeMode === "pendulums" || activeMode === "springchain";
+        const foreground = env.fg;
+        const closePath = foreground.closePath;
+        let closedFixtures = 0;
+        if (activeMode.startsWith("soft")) {
+          foreground.closePath = function () {
+            closedFixtures += 1;
+            return closePath.call(this);
+          };
+        }
+        if (rigidPlates) {
           env.ctx.strokeText = function (text, x, y, ...rest) {
             if (/^[0-9]$/.test(text)) poses.set(env.mask.slotAt(x), this.getTransform());
             return strokeText.call(this, text, x, y, ...rest);
@@ -93,16 +130,18 @@ try {
         }
         const readout = draw(activeMode, env);
         env.ctx.strokeText = strokeText;
+        foreground.closePath = closePath;
         window.ChronoSimulations.draw = draw;
         const { loops, lattice } = window.ChronoTransitions.capture(env);
         resolve({
-          platesAligned: !env.geometry.plateDisplacement || (poses.size === 4 && loops.every(loop => {
+          platesAligned: !rigidPlates || (poses.size === 4 && loops.every(loop => {
             const p = loop.points[0];
             const pose = poses.get(loop.slot);
             if (!pose) return false;
             const drawn = pose.transformPoint(new DOMPoint(p.x, p.y));
             return Math.hypot(drawn.x / env.dpr - p.x - p.dx, drawn.y / env.dpr - p.y - p.dy) < 0.001;
           })),
+          closedFixtures,
           slots: new Set(loops.map(loop => loop.slot)).size,
           counters: loops.filter(loop => loop.slot === 3 && loop.hole).length,
           font: env.mask.font,
@@ -115,14 +154,19 @@ try {
           separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           mesh: Boolean(lattice),
-          maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
+          contourFit: env.geometry.mesh?.state.contourFit,
+          maxDisplacement: lattice ? loops.reduce((largest, loop) =>
+            loop.points.reduce((max, p) => Math.max(max, Math.hypot(p.dx, p.dy)), largest), 0) : 0
         });
         return readout;
       };
     }));
+    if (mode.startsWith("soft") && shape.closedFixtures) throw new Error(`Unexpected closed fixture path in ${mode}`);
     if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 0 || shape.separatorSlot !== null
       || !shape.font.includes("Tempus Round") || !shape.fontLoaded || shape.gapWidth >= shape.digitWidth
-      || shape.separatorMaterial || !shape.finite || (shape.mesh && !shape.maxDisplacement)) {
+      || shape.separatorMaterial || !shape.finite || (shape.mesh && (!shape.maxDisplacement
+        || !shape.contourFit?.fitted || shape.contourFit.minimumAreaRatio < 0.34
+        || shape.contourFit.gapAfter >= shape.contourFit.gapBefore))) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
     }
   }
@@ -135,45 +179,166 @@ try {
     }
   }
 
-  await page.goto(`http://127.0.0.1:${port}/?mode=granular&format=seconds&p=0.55&ui=0`, { waitUntil: "networkidle" });
-  await page.waitForFunction(() => /^\d{2} \d{2} \d{2}$/.test(document.querySelector("#clock")?.textContent || ""));
-  const secondsClock = await page.locator("#clock").textContent();
-  if (!/^\d{2} \d{2} \d{2}$/.test(secondsClock || "")) throw new Error(`Seconds clock failed: ${secondsClock}`);
+  await page.goto(`http://127.0.0.1:${port}/?mode=thermal&format=seconds&p=0.55&ui=0&start=${shapeClock}`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const clock = await page.locator("#clock").textContent();
   const physicalClock = await page.evaluate(() => document.body.dataset.physicalClock);
-  if (!/^\d{2}:\d{2}$/.test(physicalClock || "")) throw new Error(`Physical clock changed at second cadence: ${physicalClock}`);
+  if (!/^\d{2} \d{2}$/.test(clock || "") || !/^\d{2}:\d{2}$/.test(physicalClock || "")) {
+    throw new Error(`Retired seconds query changed the minute clock: ${clock} / ${physicalClock}`);
+  }
   if (await page.locator("#selection-cadence").count()) {
     throw new Error("Legacy cadence selector remains in settings");
   }
   const rotationControl = await page.locator("#rotation-minutes").getAttribute("min");
   if (rotationControl !== "1") throw new Error("Rotation minutes must remain positive");
 
+  for (const viewport of [{ width: 960, height: 360 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(
+      `http://127.0.0.1:${port}/?mode=structural&p=0.55&view=technical&ui=0&start=${shapeClock}`,
+      { waitUntil: "networkidle" }
+    );
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const layout = await page.evaluate(() => {
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const stage = rect("#stage");
+      const identity = rect(".identity");
+      const telemetry = rect("#telemetry");
+      const technical = rect("#technical-readout");
+      const legend = rect("#simulation-legend");
+      const clock = rect("#clock");
+      const controls = rect("#settings-toggle");
+      return {
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        stage,
+        identity,
+        telemetry,
+        technical, legend, clock, controls,
+        technicalVisible: getComputedStyle(document.querySelector("#technical-readout")).display !== "none"
+      };
+    });
+    const insideViewport = rect => rect.top >= -0.5 && rect.left >= -0.5
+      && rect.right <= layout.viewportWidth + 0.5 && rect.bottom <= layout.viewportHeight + 0.5;
+    const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5
+      && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    if (Math.abs(layout.stage.height - layout.viewportHeight) > 0.5
+      || Math.abs(layout.stage.width - layout.viewportWidth) > 0.5
+      || !insideViewport(layout.telemetry)
+      || !insideViewport(layout.identity)
+      || !insideViewport(layout.legend)
+      || layout.legend.width <= 0
+      || [layout.telemetry, layout.clock, layout.controls].some(rect => overlaps(layout.legend, rect))
+      || (layout.technicalVisible && (!insideViewport(layout.technical) || overlaps(layout.legend, layout.technical)))) {
+      throw new Error(`Responsive chrome escaped ${viewport.width}x${viewport.height}: ${JSON.stringify(layout)}`);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  const selectForSession = (enabled, minutes) => page.evaluate(({ enabled, minutes }) => {
+    for (const checkbox of document.querySelectorAll('input[name="enabled-mode"]')) {
+      checkbox.checked = enabled.includes(checkbox.value);
+    }
+    const interval = document.getElementById("rotation-minutes");
+    interval.value = String(minutes);
+    interval.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { enabled, minutes });
+
   // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
-  await page.evaluate(() => {
-    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
-      enabledModes: ["structural", "electrostatics"]
-    }));
-  });
-  await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=2026-01-01T12%3A00%3A50.000`, { waitUntil: "networkidle" });
-  const boundary = new Date(2026, 0, 1, 12, 1).getTime();
-  const outgoing = await page.locator("#mode-name").textContent();
+  let boundary = new Date(2026, 0, 1, 12, 1).getTime();
+  while (Core.pickEnabledMode(boundary - 1, 1, ["structural", "electrostatics"]) !== "structural") {
+    boundary += 60_000;
+  }
+  const transitionStart = encodeURIComponent(new Date(boundary - 10_000).toISOString());
+  await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=${transitionStart}`, { waitUntil: "networkidle" });
+  await selectForSession(["structural", "electrostatics"], 1);
+  await page.waitForFunction(() => document.body.dataset.selectedMode === "structural");
   const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
-  const fracture = /FRACTURE/.test(outgoing);
-  const sequenceStart = fracture ? boundary : boundary - 4700;
+  const sequenceStart = boundary - 4700;
+  await page.evaluate(() => {
+    const draw = ChronoSimulations.draw;
+    const paint = ChronoTransitions.paint;
+    let scene, transition;
+    ChronoSimulations.draw = (mode, nextScene) => {
+      if (nextScene.ctx.canvas.id === "simulation") scene = nextScene;
+      return draw(mode, nextScene);
+    };
+    ChronoTransitions.paint = (ctx, state, ...args) => {
+      const methods = ["drawImage", "fill", "fillRect", "stroke"];
+      const originals = methods.map(name => [name, ctx[name]]);
+      const counts = Object.fromEntries(methods.map(name => [name, 0]));
+      for (const [name, method] of originals) {
+        ctx[name] = function (...drawArgs) {
+          counts[name]++;
+          return method.apply(this, drawArgs);
+        };
+      }
+      try {
+        transition = state;
+        return paint(ctx, state, ...args);
+      } finally {
+        for (const [name, method] of originals) ctx[name] = method;
+        window.transitionPrimitives = counts;
+      }
+    };
+    window.measureRimStrength = inTransition => {
+      const shape = inTransition ? transition.source : ChronoTransitions.capture(scene);
+      const combined = document.createElement("canvas");
+      combined.width = scene.ctx.canvas.width;
+      combined.height = scene.ctx.canvas.height;
+      const ctx = combined.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(scene.ctx.canvas, 0, 0);
+      ctx.drawImage(scene.fg.canvas, 0, 0);
+      const layer = document.getElementById("transition");
+      ctx.globalAlpha = Number(getComputedStyle(layer).opacity);
+      ctx.drawImage(layer, 0, 0);
+      const pixels = ctx.getImageData(0, 0, combined.width, combined.height).data;
+      const luma = (x, y) => {
+        const i = 4 * (Math.floor(y) * combined.width + Math.floor(x));
+        return 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      };
+      const profiles = [];
+      const pose = point => [point.x + (inTransition ? 0 : point.dx), point.y + (inTransition ? 0 : point.dy)];
+      // The first numeral is unchanged at this scheduled handoff.
+      for (const loop of shape.loops.filter(item => item.slot === 0)) {
+        for (let j = 0; j < loop.points.length; j++) {
+          const [x, y] = pose(loop.points[j]);
+          const [qx, qy] = pose(loop.points[(j + 1) % loop.points.length]);
+          const length = Math.hypot(qx - x, qy - y);
+          if (length < 1) continue;
+          const normalX = (qy - y) / length, normalY = (x - qx) / length;
+          const sample = distance => luma((x + qx) / 2 + distance * normalX, (y + qy) / 2 + distance * normalY);
+          const shoulders = Math.max(Math.min(sample(-2), sample(-3)), Math.min(sample(2), sample(3)));
+          // Integrate across the ridge so a one-pixel registration change
+          // cannot turn the same subpixel stroke into a false brightness dip.
+          const strength = [-1.5, -0.5, 0.5, 1.5].reduce((sum, distance) =>
+            sum + Math.max(0, sample(distance) - shoulders), 0);
+          profiles.push(strength);
+        }
+      }
+      profiles.sort((a, b) => a - b);
+      return profiles[Math.floor(profiles.length / 2)];
+    };
+  });
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
-  for (const [elapsed, expected] of [[150, "withdraw"], [1900, "recover"], [3900, "morph"], [5300, "reveal"], [7000, undefined]]) {
+  const outgoingContrast = await page.evaluate(() => window.measureRimStrength(false));
+  if (!(outgoingContrast > 1)) throw new Error(`Missing outgoing numeral boundary: ${outgoingContrast}`);
+  for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
-    const state = await page.evaluate(() => ({ ...document.body.dataset }));
+    const state = await page.evaluate(() => ({
+      ...document.body.dataset,
+      legendHidden: document.querySelector("#simulation-legend").hidden,
+      legendMode: document.querySelector("#simulation-legend").dataset.mode,
+      legendOpacity: Number(getComputedStyle(document.querySelector(".playback-footer")).opacity),
+      outlineOpacity: Number(getComputedStyle(document.querySelector("#transition")).opacity),
+      outlinesOnly: document.body.classList.contains("transition-outlines-only")
+    }));
     if (expected === "morph") {
-      const contrast = await page.evaluate(() => {
-        const layer = document.getElementById("transition");
-        const pixels = layer.getContext("2d").getImageData(0, 0, layer.width, layer.height).data;
-        const luma = i => 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
-        const background = luma(0);
-        let peak = background;
-        for (let i = 4; i < pixels.length; i += 4) peak = Math.max(peak, luma(i));
-        return peak - background;
-      });
-      if (contrast < 1 || contrast > 85) throw new Error(`Morph boundary contrast: ${contrast}`);
+      const contrast = await page.evaluate(() => window.measureRimStrength(true));
+      const relative = contrast / outgoingContrast;
+      if (!(relative >= 0.8 && relative <= 1.2)) {
+        throw new Error(`Morph boundary strength ${contrast.toFixed(1)} vs outgoing ${outgoingContrast.toFixed(1)}`);
+      }
     }
     if (expected === "reveal") {
       const opacity = await page.locator("#transition").evaluate(layer => Number(getComputedStyle(layer).opacity));
@@ -182,33 +347,43 @@ try {
     if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
       throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
     }
+    if (expected === "recover" || expected === "morph") {
+      const { fillRect, fill, drawImage, stroke } = await page.evaluate(() => window.transitionPrimitives);
+      if (!state.outlinesOnly || state.legendOpacity !== 0 || state.outlineOpacity !== 1 || !state.legendHidden
+          || fillRect !== 1 || fill || drawImage || !stroke) {
+        throw new Error(`Simulation overlays remained visible during the outline phase: ${JSON.stringify(state)}`);
+      }
+    } else if ((expected === "reveal" || !expected)
+        && (state.legendHidden || state.legendMode !== state.selectedMode)) {
+      throw new Error(`The incoming legend did not return with its simulation: ${JSON.stringify(state)}`);
+    }
     if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
       || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
       throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);
     }
   }
 
-  await page.evaluate(() => {
-    localStorage.setItem("tempus-agit:v0.8:settings", JSON.stringify({
-      enabledModes: ["thermal"],
-      rotationMinutes: 3
-    }));
-  });
   const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  await selectForSession(["wave"], 3);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
   const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
-  const sameMode = await page.evaluate(() => ({ ...document.body.dataset }));
+  const sameMode = await page.evaluate(() => ({
+    ...document.body.dataset,
+    outlinesOnly: document.body.classList.contains("transition-outlines-only"),
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
   if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
-    || sameMode.selectedMode !== "thermal" || sameMode.rotationMinutes !== "3"
-    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells") {
+    || sameMode.selectedMode !== "wave" || sameMode.rotationMinutes !== "3"
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells"
+    || !sameMode.outlinesOnly || !sameMode.legendHidden) {
     throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes and optional seconds display`);
+  console.log(`Tempus Agit browser smoke passed: ${modes.length} full-minute modes with legends and minute display`);
 } finally {
   server.kill("SIGTERM");
 }

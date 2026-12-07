@@ -4,7 +4,7 @@
 
 ## Experiments
 
-The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [animated gallery](gallery.md) shows the 30-mode v0.9.1 development preview. Its [capture manifest](media/tempus-agit-animated-contact.manifest.md) identifies the exact preview source. [Public v0.9.0](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) ships 26 modes. [v0.9.0 guide](https://github.com/cmccomb/tempus-agit/tree/v0.9.0#readme)
+The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [animated gallery](gallery.md) shows the current 30-mode v0.9.1 preview. Its [capture manifest](media/tempus-agit-animated-contact.manifest.md) identifies the exact preview source. [Public v0.9.0](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) ships 26 modes. [v0.9.0 guide](https://github.com/cmccomb/tempus-agit/tree/v0.9.0#readme)
 
 | Family | Models |
 | --- | --- |
@@ -43,6 +43,7 @@ npm run test:browser
 npm run test:settings
 npm run test:physics
 npm run build:mac
+npm run build:saver
 open "build/Tempus Agit.app"
 ```
 

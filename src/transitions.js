@@ -1,16 +1,22 @@
 (function (root, factory) {
-  const api = factory(root.ChronoCore);
+  const api = factory(root.ChronoCore, root.ChronoSmoothContours);
   if (typeof module === "object" && module.exports) module.exports = api;
   root.ChronoTransitions = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Smooth) {
   "use strict";
 
   // Times are elapsed display milliseconds at a selection boundary.
   const revealMs = 4700;
   const durationMs = 6700;
   const digitMorphMs = 820;
+  const modelWithdrawalMs = 1150;
+  const digitWithdrawalMs = 150;
   const digitDurationMs = 1180;
   const mix = (a, b, t) => a + (b - a) * t;
+  const rimWidth = 1.4;
+  // The ink underlay separates the fine boundary from moving field pixels.
+  const rimBacking = 3.4;
+  const rimCache = new WeakMap();
 
   function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
     const columns = Math.ceil((w - originX) / cellWidth);
@@ -68,11 +74,84 @@
       const mean = key => touching.reduce((sum, node) => sum + node[key], 0) / touching.length;
       return { x: mix(x, mean("x"), 0.88), y: mix(y, mean("y"), 0.88), dx: mean("dx"), dy: mean("dy"), broken };
     };
-    const members = negative ? state.bonds : state.bonds.filter(bond =>
-      slotAt(nodes[bond.ia].x) != null && slotAt(nodes[bond.ib].x) != null);
-    return { grid, nodes, bonds: members.map(bond => ({
-      a: bond.ia, b: bond.ib, failed: bond.damage >= 0.985
-    })) };
+    const skinNodes = new Map();
+    for (let cell = 0; cell < active.length; cell++) {
+      if (!active[cell]) continue;
+      const gx = cell % columns, gy = Math.floor(cell / columns);
+      const x = originX + (gx + 0.5) * step, y = originY + (gy + 0.5) * step;
+      const slot = slotAt(x);
+      if (slot == null) continue;
+      if (!negative) {
+        const index = joints.get(cell);
+        skinNodes.set(cell, { ...nodes[index], index, slot });
+      } else {
+        const adjacent = [cell - columns, cell + columns, gx > 0 ? cell - 1 : -1, gx + 1 < columns ? cell + 1 : -1];
+        const material = adjacent.filter(next => joints.has(next)).map(next => nodes[joints.get(next)]);
+        const displacement = axis => material.reduce((sum, node) => sum + node[axis], 0) / Math.max(1, material.length);
+        skinNodes.set(cell, { key: `${gx + left}:${gy + top}`, x, y, dx: displacement("dx"), dy: displacement("dy"), slot });
+      }
+    }
+
+    // Split occupied lattice squares along a real diagonal. A partial square
+    // with three native joints contributes its one complete right triangle.
+    const triangles = [];
+    for (let gy = 0; gy + 1 < rows; gy++) {
+      for (let gx = 0; gx + 1 < columns; gx++) {
+        const cell = gy * columns + gx;
+        const corners = [cell, cell + 1, cell + columns + 1, cell + columns];
+        const occupied = corners.filter(index => skinNodes.has(index));
+        if (occupied.length < 3) continue;
+        const faces = occupied.length === 3 ? [occupied]
+          : [[corners[0], corners[1], corners[2]], [corners[0], corners[2], corners[3]]];
+        for (const face of faces) {
+          const vertices = face.map(index => skinNodes.get(index));
+          const slot = vertices[0].slot;
+          if (slot == null || vertices.some(vertex => vertex.slot !== slot)) continue;
+          const indices = face.map(index => joints.get(index));
+          const failed = !negative && indices.some(i => indices.some(j => failedNeighbors.get(i)?.has(j)));
+          triangles.push({
+            vertices, slot, failed, row: originY + (gy + 0.5) * step,
+            key: vertices.map(vertex => vertex.key).sort().join("/")
+          });
+        }
+      }
+    }
+    return { grid, triangles, skinNodes };
+  }
+
+  function triangleLoops(triangles) {
+    const exterior = new Map();
+    for (const { vertices } of triangles) {
+      for (let i = 0; i < vertices.length; i++) {
+        const from = vertices[i], to = vertices[(i + 1) % vertices.length];
+        if (!exterior.delete(to.key + "/" + from.key)) exterior.set(from.key + "/" + to.key, { from, to });
+      }
+    }
+    const byStart = new Map();
+    for (const edge of exterior.values()) {
+      if (!byStart.has(edge.from.key)) byStart.set(edge.from.key, new Set());
+      byStart.get(edge.from.key).add(edge);
+    }
+    const angle = (from, to) => Math.atan2(to.y - from.y, to.x - from.x);
+    const turn = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+    const loops = [];
+    while (exterior.size) {
+      const first = exterior.values().next().value;
+      const points = [];
+      let edge = first;
+      while (edge) {
+        const { from, to } = edge;
+        points.push(from);
+        byStart.get(from.key).delete(edge);
+        exterior.delete(from.key + "/" + to.key);
+        if (to.key === first.from.key) break;
+        const incoming = angle(from, to);
+        edge = Array.from(byStart.get(to.key) || []).sort((a, b) =>
+          turn(incoming, angle(b.from, b.to)) - turn(incoming, angle(a.from, a.to)))[0];
+      }
+      if (edge && points.length >= 3) loops.push(points);
+    }
+    return loops;
   }
 
   // Walk oriented cell edges. At a diagonal contact turn right to stay on the
@@ -140,15 +219,20 @@
   }
 
   function capture(env) {
+    if (env.rimShape) return env.rimShape;
     const { mask, w, h, geometry } = env;
     let grid, lattice, cells;
+    const rounded = geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
+      && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
+    // A rounded rim depicts the design silhouette. Solver/contact geometry
+    // remains the mode's original physical sample when it differs.
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (geometry.grid) {
+    } else if (!rounded && geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
-      if (!geometry.wall) cells = { ...grid, slotAt: mask.slotAt, shifts: geometry.shiftX
+      cells = { ...grid, slotAt: mask.slotAt, detailed: geometry.grid.detailed, shifts: geometry.shiftX
         ? Float32Array.from(grid.active, (active, index) => active ? geometry.shiftX(index) : 0)
         : null };
       if (geometry.shiftX) {
@@ -158,15 +242,16 @@
           return { x: gx * grid.cellWidth, y: gy * grid.cellHeight, dx, dy: 0 };
         };
       }
-    } else {
+    } else if (!rounded) {
       // Continuous collision walls have no display mesh. Sample only their
       // transition contour, independently of particle/contact resolution.
       const pitch = geometry.pitch || Math.max(2, Math.min(w, h) / 360);
       const origin = geometry.pitch ? Math.floor(pitch / 2) - pitch / 2 : 0;
       grid = sampledGrid(geometry.wall || mask, w, h, pitch, pitch, origin, origin);
     }
-    let boundaries = gridLoops(grid);
-    if (geometry.wall) {
+    let boundaries = rounded ? rounded.map(loop => loop.map(point => ({ ...point })))
+      : lattice?.triangles.length ? triangleLoops(lattice.triangles) : gridLoops(grid);
+    if (geometry.wall && !rounded) {
       // Smooth over the small sampling stair steps of the contact mask. Each
       // closed loop is filtered separately so the counters stay independent.
       boundaries = boundaries.map(points => points.map((p, i) => {
@@ -181,14 +266,15 @@
         for (const p of loop.points) Object.assign(p, geometry.plateDisplacement(loop.slot, p.x, p.y));
       }
     }
-    const particles = geometry.particles?.filter(p => p.active !== false).map(p => ({
-      x: p.x, y: p.y, r: p.radius ?? 1.25, slot: mask.slotAt(p.x), accent: p.accent,
-      key: geometry.particleKind === "mass" ? `${p.gx}:${p.gy}` : null
-    }));
+    const continuum = geometry.continuum || (env.mode?.startsWith("soft") && Boolean(geometry.plateDisplacement));
+    // The continuum exposes the aperture skin, which bounds a void.
+    const plate = continuum && env.mode.startsWith("softvoid") && geometry.plate
+      ? { ...geometry.plate, filled: false } : geometry.plate;
     return {
-      loops, lattice, cells, particles, text: mask.text, particleKind: geometry.particleKind,
-      wall: geometry.wall, plate: geometry.plate,
-      edgeWidth: geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
+      loops, lattice, cells, text: mask.text,
+      wall: geometry.wall, plate, continuum, slots: mask.slots,
+      steadyEdge: geometry.steadyEdge, rim: geometry.rim,
+      edgeWidth: geometry.rim ? rimWidth : geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
   }
 
@@ -207,7 +293,12 @@
     // Sample both native occupied regions on the finer existing lattice.
     // With equal pitches this is a cell-for-cell handoff.
     const grid = a.active.length >= b.active.length ? a : b;
-    const { columns, rows, cellWidth, cellHeight } = grid;
+    const { columns, cellWidth } = grid;
+    // Subdivide vertical strips only. At each endpoint their union is exactly
+    // the visible native cells, with no invented boundary or solver volume.
+    const subdivision = grid.detailed && !a.shifts && !b.shifts ? 2 : 1;
+    const rows = grid.rows * subdivision;
+    const cellHeight = grid.cellHeight / subdivision;
     const unchanged = [0, 1, 3, 4].map(index =>
       source.text && target.text && source.text[index] === target.text[index]);
     const from = new Uint8Array(columns * rows);
@@ -243,29 +334,36 @@
 
   function paintCells(ctx, state, morph, recover, erosion, build, ink) {
     const { active, digits, from, to, firstChangedRow, lastChangedRow, cellWidth, cellHeight } = state.cellMorph;
-    const seam = Math.min(1, Math.min(cellWidth, cellHeight) * 0.15);
-    // Keep a whole row on one side of the front. Material common to both
-    // silhouettes is present even as the front crosses its row.
+    if (state.exactRim) {
+      drawEdge(ctx, state.target, state.edgeContinuity.tones, state.edgeContinuity.width,
+        state.sharedRim ? ink : null);
+      return;
+    }
+    // The active units still erode and build as complete rows. Draw a face
+    // of a pixel only where its neighbor is absent, including counter walls.
     const rowAt = progress => firstChangedRow - 0.5 + progress * (lastChangedRow - firstChangedRow + 1);
     const eroded = rowAt(erosion), built = rowAt(build);
     for (const digit of digits) for (const { at, row } of digit) {
       active[at] = from[at] ? to[at] || row > eroded : to[at] && row <= built;
     }
+    ctx.lineJoin = "round";
     for (let slot = 0; slot < digits.length; slot++) {
       const a = state.sourceColors.get(slot) || state.targetColors.get(slot);
       if (!a) continue;
       const b = state.targetColors.get(slot) || a;
-      const tone = blendColor(a, b, morph);
-      for (const border of [false, true]) {
-        ctx.fillStyle = cssColor(blendColor(ink, tone, border ? 0.62 : 0.23));
-        ctx.beginPath();
-        for (const cell of digits[slot]) {
-          if (!active[cell.at] || cell.neighbors.some(next => !active[next]) !== border) continue;
-          ctx.rect(cell.x + cell.shift * (1 - recover) + seam / 2, cell.y + seam / 2,
-            cellWidth - seam, cellHeight - seam);
-        }
-        ctx.fill();
+      const tone = state.edgeContinuity?.tones.get(slot) || blendColor(a, b, morph);
+      ctx.beginPath();
+      for (const { at, x, y, shift, neighbors } of digits[slot]) {
+        if (!active[at]) continue;
+        const left = x + shift * (1 - recover);
+        const right = left + cellWidth, bottom = y + cellHeight;
+        if (!active[neighbors[0]]) { ctx.moveTo(left, y); ctx.lineTo(left, bottom); }
+        if (!active[neighbors[1]]) { ctx.moveTo(right, y); ctx.lineTo(right, bottom); }
+        if (!active[neighbors[2]]) { ctx.moveTo(left, y); ctx.lineTo(right, y); }
+        if (!active[neighbors[3]]) { ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); }
       }
+      const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+      strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
     }
   }
 
@@ -284,6 +382,7 @@
   // The local peak finds fine struts and walls. A per-glyph median rejects
   // isolated highlights, arrows and cracks. Only the numeral bounds are read.
   function sampleBoundaryColors(shape, layers, w, h, palette, displaced) {
+    if (shape.rim || palette.outlineCustomized) return rimTones(palette);
     const ink = rgb(palette.ink);
     const fallback = blendColor(ink, rgb(palette.cyanDim), 0.32);
     const sites = shape.loops.flatMap(loop => loop.points.map(p => ({
@@ -374,14 +473,45 @@
     return best;
   }
 
-  function correspond(source, target) {
+  function cornerPairs(a, b, phase) {
+    function measure(points) {
+      const distances = [0];
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i], q = points[(i + 1) % points.length];
+        distances.push(distances[i] + Math.hypot(q.x - p.x, q.y - p.y));
+      }
+      return distances.map(distance => distance / distances[points.length]);
+    }
+    const aLengths = measure(a), bLengths = measure(b);
+    const wrap = t => (t + 1) % 1;
+    const samples = [...new Set([...aLengths.slice(0, -1), ...bLengths.slice(0, -1).map(t => wrap(t - phase))])].sort((x, y) => x - y);
+    function pointAt(points, lengths, t) {
+      let left = 0, right = points.length;
+      while (left + 1 < right) {
+        const middle = (left + right) >> 1;
+        if (t < lengths[middle]) right = middle;
+        else left = middle;
+      }
+      const p = points[left], q = points[right % points.length];
+      const ratio = (t - lengths[left]) / (lengths[right] - lengths[left] || 1);
+      return Object.fromEntries(["x", "y", "dx", "dy"].map(key => [key, mix(p[key] || 0, q[key] || 0, ratio)]));
+    }
+    return {
+      from: samples.map(t => pointAt(a, aLengths, t)),
+      to: samples.map(t => pointAt(b, bLengths, wrap(t + phase)))
+    };
+  }
+
+  function correspond(source, target, preserveCorners = false) {
     const pairs = [];
     function pair(a, b) {
       const count = Math.max(32, Math.min(1400, 4 * Math.max(a?.points.length || 0, b?.points.length || 0)));
       const from = a ? arcSamples(a.points, count) : Array(count).fill(anchor(b, source.loops));
       const to = b ? arcSamples(b.points, count) : Array(count).fill(anchor(a, target.loops));
       const offset = a && b ? closestPhase(from, to) : 0;
-      pairs.push({ slot: (a || b).slot, from, to: to.slice(offset).concat(to.slice(0, offset)) });
+      const aligned = preserveCorners && a && b ? cornerPairs(a.points, b.points, offset / count)
+        : { from, to: to.slice(offset).concat(to.slice(0, offset)) };
+      pairs.push({ slot: (a || b).slot, ...aligned });
     }
     const candidates = [];
     for (const a of source.loops) for (const b of target.loops) {
@@ -402,164 +532,143 @@
     return pairs;
   }
 
-  function recoverLattice(ctx, lattice, recovery, opacity, colors) {
-    if (!lattice || opacity <= 0) return;
-    const nodes = lattice.nodes.map(p => ({ x: p.x + p.dx * (1 - recovery), y: p.y + p.dy * (1 - recovery) }));
-    ctx.lineWidth = 1;
-    for (const failed of [false, true]) {
-      ctx.beginPath();
-      for (const bond of lattice.bonds) {
-        if (bond.failed !== failed) continue;
-        const a = nodes[bond.a], b = nodes[bond.b];
-        ctx.moveTo(a.x, a.y);
-        if (failed) {
-          ctx.lineTo(mix(a.x, b.x, recovery / 2), mix(a.y, b.y, recovery / 2));
-          ctx.moveTo(mix(b.x, a.x, recovery / 2), mix(b.y, a.y, recovery / 2));
-        }
-        ctx.lineTo(b.x, b.y);
-      }
-      ctx.strokeStyle = colors;
-      ctx.globalAlpha = opacity * (failed ? 0.92 : 0.74);
-      ctx.stroke();
-    }
-  }
-
   function prepare(state) {
     const { source, target } = state;
-    if (source.lattice && target.lattice) {
-      const nodes = new Map();
-      const members = new Map();
+    if (source.lattice?.triangles?.length && target.lattice?.triangles?.length) {
+      const triangles = new Map();
       for (const [end, mesh] of [["from", source.lattice], ["to", target.lattice]]) {
-        for (const node of mesh.nodes) {
-          if (!nodes.has(node.key)) nodes.set(node.key, {});
-          nodes.get(node.key)[end] = node;
-        }
-        for (const bond of mesh.bonds) {
-          const a = mesh.nodes[bond.a].key, b = mesh.nodes[bond.b].key;
-          const key = a < b ? a + "/" + b : b + "/" + a;
-          if (!members.has(key)) members.set(key, { a, b });
-          members.get(key)[end] = bond;
+        for (const triangle of mesh.triangles) {
+          const fixed = state.fixedSlots?.has(triangle.slot);
+          if (fixed && end === "to") continue;
+          if (!triangles.has(triangle.key)) triangles.set(triangle.key, {});
+          const pair = triangles.get(triangle.key);
+          pair[end] = triangle;
+          if (fixed) pair.to = { ...triangle, failed: false };
         }
       }
-      const rows = [...nodes.values()].map(pair => (pair.from || pair.to).y);
-      const top = Math.min(...rows), bottom = Math.max(...rows);
+      const rows = [...triangles.values()].map(({ from, to }) => (from || to).row);
       const rowHeight = Math.max(source.lattice.grid.cellHeight, target.lattice.grid.cellHeight);
-      state.meshMorph = { nodes, members: [...members.values()], top, bottom, rowHeight };
+      state.meshMorph = { top: Math.min(...rows), bottom: Math.max(...rows), rowHeight, triangles };
       return "lattice";
     }
     state.cellMorph = cellMorph(source, target);
     if (state.cellMorph) return "cells";
-    if (source.particleKind && source.particleKind === target.particleKind) {
-      state.particlePairs = matchParticles(source, target);
+    return source.wall && target.wall ? "walls" : "contours";
+  }
+
+  function representationOf(shape) {
+    if (shape.lattice) return "structural";
+    if (shape.cells) return "stair-step";
+    return "rounded";
+  }
+
+  function pairContours(state, continuous = false, preserveCorners = false) {
+    const { source, target, fixedSlots } = state;
+    const targetLoops = fixedSlots ? [
+      ...target.loops.filter(loop => !fixedSlots.has(loop.slot)),
+      ...source.loops.filter(loop => fixedSlots.has(loop.slot)).map(loop => ({
+        ...loop, points: loop.points.map(point => ({ ...point, dx: 0, dy: 0 }))
+      }))
+    ] : target.loops;
+    state.byDigit = new Map();
+    for (const slot of new Set([...source.loops, ...targetLoops].map(loop => loop.slot))) {
+      const curves = {
+        source: source.loops.filter(loop => loop.slot === slot),
+        target: targetLoops.filter(loop => loop.slot === slot)
+      };
+      const registration = source.slots?.find(item => item.index === slot);
+      if (continuous && Smooth && registration) {
+        curves.field = Smooth.prepare(curves.source, curves.target, registration);
+      } else {
+        curves.pairs = correspond({ loops: curves.source }, { loops: curves.target }, preserveCorners);
+      }
+      state.byDigit.set(slot, curves);
     }
-    if (source.wall && target.wall) return state.particlePairs ? "walls-and-grains" : "walls";
-    return state.particlePairs ? "particles" : "contours";
+  }
+
+  function preparePair(state) {
+    state.representation = prepare(state);
+    const family = representationOf(state.source);
+    if (!state.cellMorph && !state.meshMorph) {
+      pairContours(state, family === "rounded" && family === representationOf(state.target));
+    }
+    return state;
+  }
+
+  function plan(state, captureNewDigits) {
+    const sourceFamily = representationOf(state.source);
+    const targetFamily = representationOf(state.target);
+    if (state.digits) {
+      state.fixedSlots = unchangedSlots(state.source, state.target);
+      return preparePair(state);
+    }
+    // The bridge is a third geometry capture, on the incoming clock with
+    // the outgoing drawer. Neither endpoint's display image defines it.
+    const bridge = state.source.text === state.target.text ? state.source : captureNewDigits();
+    if (!bridge || representationOf(bridge) !== sourceFamily || bridge.text !== state.target.text) {
+      return preparePair(state);
+    }
+    const fixedSlots = unchangedSlots(state.source, bridge);
+    const numerals = preparePair({
+      source: state.source, target: bridge, sourceColors: state.sourceColors, targetColors: state.sourceColors,
+      fixedSlots
+    });
+    const conversion = {
+      source: bridge, target: state.target, sourceColors: state.sourceColors, targetColors: state.targetColors
+    };
+    pairContours(conversion, sourceFamily === "rounded" && targetFamily === "rounded", true);
+    const leadIn = state.boundaryMs - state.startMs;
+    const numeralEnd = leadIn || 3350;
+    const numeralStart = numeralEnd - 1700;
+    state.revealMs = leadIn ? 5700 : 5000;
+    state.representation = "cross-domain";
+    state.cross = {
+      sourceFamily, targetFamily, bridge, numerals, conversion,
+      numeralStart, numeralEnd, conversionStart: numeralEnd + 240, reveal: state.revealMs,
+      arrival: preparePair({
+        source: state.target, target: state.target, sourceColors: state.targetColors, targetColors: state.targetColors
+      })
+    };
+    return state;
+  }
+
+  function unchangedSlots(source, target) {
+    return new Set([0, 1, 3, 4].flatMap((index, slot) =>
+      source.text[index] === target.text[index] ? [slot] : []));
   }
 
   function paintMesh(ctx, state, morph, recover, erosion, build, colors) {
-    const { nodes, members, top, bottom, rowHeight } = state.meshMorph;
-    const frontY = progress => mix(top - rowHeight, bottom + rowHeight, progress);
-    const eroded = frontY(erosion), built = frontY(build);
-    const atRow = (y, front) => Core.smoothstep(y - rowHeight * 0.8, y + rowHeight * 0.8, front);
-    const positions = new Map();
-    for (const [key, pair] of nodes) {
-      const a = pair.from || pair.to, b = pair.to || pair.from;
-      const shared = Boolean(pair.from && pair.to);
-      const visibility = shared ? 1 : pair.from ? 1 - atRow(a.y, eroded) : atRow(b.y, built);
-      // Register matched joints on the incoming native lattice during
-      // recovery. They hold those positions through both passes.
-      positions.set(key, {
-        x: mix(a.x + a.dx, b.x + (pair.to ? b.dx : 0), recover),
-        y: mix(a.y + a.dy, b.y + (pair.to ? b.dy : 0), recover),
-        restY: b.y, slot: a.slot, shared, visibility
-      });
+    const { top, bottom, rowHeight, triangles } = state.meshMorph;
+    const rowAt = progress => mix(top - rowHeight, bottom + rowHeight, progress);
+    const eroded = rowAt(erosion), built = rowAt(build);
+    // A unit survives when it is common to both shapes or still on the
+    // material side of its old or new front. Trace the union's boundary.
+    const active = [];
+    for (const { from, to } of triangles.values()) {
+      const piece = from && to ? (recover < 1 ? from : to)
+        : from && from.row > eroded ? from : to && to.row <= built ? to : null;
+      if (piece && (recover === 1 || !piece.failed)) active.push(piece);
     }
-    ctx.lineWidth = 0.92;
-    ctx.lineCap = "round";
-    for (const slot of [0, 1, 2, 3, null]) {
-      const a = state.sourceColors.get(slot) || rgb(colors.cyanDim);
-      const b = state.targetColors.get(slot) || a;
-      const tone = blendColor(rgb(colors.ink), blendColor(a, b, morph), slot == null ? 0.32 : 0.78);
-      ctx.strokeStyle = cssColor(tone);
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.beginPath();
-      for (const bond of members) {
-        const p = positions.get(bond.a), q = positions.get(bond.b);
-        if ((p.slot ?? q.slot) !== slot) continue;
-        const from = bond.from ? (bond.from.failed ? recover : 1) : 0;
-        const to = bond.to && !bond.to.failed ? 1 : 0;
-        const row = (p.restY + q.restY) / 2;
-        const span = bond.from && to ? from
-          : from ? from * (1 - atRow(row, eroded)) : to * atRow(row, built);
-        if (span <= 0) continue;
-        // New members extend from the assembled side of the front and old
-        // members retract toward the side that remains. Prefer a shared joint.
-        const aFirst = p.restY < q.restY || (p.restY === q.restY && p.x <= q.x);
-        const keepA = p.shared !== q.shared ? p.shared : (to > from ? aFirst : !aFirst);
-        const anchor = keepA ? p : q, tip = keepA ? q : p;
-        ctx.moveTo(anchor.x, anchor.y);
-        ctx.lineTo(mix(anchor.x, tip.x, span), mix(anchor.y, tip.y, span));
-      }
-      ctx.stroke();
-      ctx.beginPath();
-      for (const p of positions.values()) {
-        if (p.slot !== slot || !p.visibility) continue;
-        const r = 0.9 * p.visibility;
-        ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
-      }
-      ctx.fill();
-    }
-  }
-
-  function matchParticles(source, target) {
-    const remaining = new Set(target.particles);
-    const pairs = source.particles.map(a => {
-      let nearest, best = 24 ** 2;
-      for (const b of remaining) {
-        if (b.slot !== a.slot || b.accent !== a.accent) continue;
-        if (a.key && a.key !== b.key) continue;
-        const distance = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
-        if (distance >= best) continue;
-        // Match nearby disks on the same side of both endpoint walls.
-        const clear = [source.wall, target.wall].every(wall => {
-          if (!wall) return true;
-          const inside = wall.contains(a.x, a.y);
-          return [0.25, 0.5, 0.75, 1].every(t =>
-            wall.contains(mix(a.x, b.x, t), mix(a.y, b.y, t)) === inside);
-        });
-        if (clear) { nearest = b; best = distance; }
-      }
-      if (nearest) remaining.delete(nearest);
-      return [a, nearest];
-    });
-    for (const b of remaining) pairs.push([null, b]);
-    return pairs;
-  }
-
-  function paintParticles(ctx, state, morph, colors) {
-    const mass = state.source.particleKind === "mass";
+    const displacement = state.targetPose ? 1 : 1 - recover;
     const ink = rgb(colors.ink);
-    for (const accent of [false, true]) {
-      const material = rgb(mass ? colors.cyan : accent ? colors.orange : colors.sand);
-      ctx.fillStyle = cssColor(blendColor(ink, material, mass ? 0.27 : 0.32));
-      ctx.beginPath();
-      for (const [from, to] of state.particlePairs) {
-        const a = from || to, b = to || from;
-        if (Boolean(a.accent) !== accent) continue;
-        const r = mix(from ? from.r : 0, to ? to.r : 0, morph);
-        if (r <= 0) continue;
-        const x = mix(a.x, b.x, morph), y = mix(a.y, b.y, morph);
-        if (mass) ctx.rect(x - r, y - r, r * 2, r * 2);
-        else {
-          ctx.moveTo(x + r, y);
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-        }
-      }
-      ctx.fill();
+    const loops = new Map();
+    for (const points of triangleLoops(active)) {
+      const { slot } = points[0];
+      if (!loops.has(slot)) loops.set(slot, []);
+      loops.get(slot).push({ points });
+    }
+    ctx.lineJoin = "round";
+    for (const [slot, boundaries] of loops) {
+      const from = state.sourceColors.get(slot) || rgb(colors.outline);
+      const to = state.targetColors.get(slot) || from;
+      const tone = blendColor(from, to, morph);
+      contours(ctx, boundaries, displacement);
+      const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+      strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
     }
   }
 
-  function contours(ctx, loops, displacement, filled) {
+  function contours(ctx, loops, displacement) {
     ctx.beginPath();
     for (const loop of loops) {
       const start = loop.points[0];
@@ -575,73 +684,244 @@
         }
         ctx.lineTo(x, y);
       }
-      if (filled) ctx.closePath();
     }
-    if (filled) ctx.fill("evenodd");
+  }
+
+  function paintNative(ctx, state, colors, morph, recover, front) {
+    // Leave the intersection visible on its own before assembly begins.
+    const erosion = Core.clamp(front / 0.45);
+    const build = Core.clamp((front - 0.55) / 0.45);
+    if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
+    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, erosion, build, colors);
+    else paintContours(ctx, state, colors, morph, recover);
+  }
+
+  function strokeRim(ctx, tone, width, backing) {
+    if (backing) {
+      ctx.strokeStyle = cssColor(backing);
+      ctx.lineWidth = rimBacking;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = cssColor(tone);
+    ctx.lineWidth = width;
     ctx.stroke();
+  }
+
+  function drawEdge(ctx, shape, tones, width, backing, displacement = 0) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    for (const [slot, tone] of tones) {
+      contours(ctx, shape.loops.filter(loop => loop.slot === slot), displacement);
+      strokeRim(ctx, tone, width, backing);
+    }
+    ctx.restore();
+  }
+
+  // Raster coverage of the real strokes, including thin subpixel walls at
+  // the current display scale. Use the middle of each native edge segment
+  // so brighter joins do not set the entire numeral's exposure.
+  function edgeCoverage(shape, w, h, dpr) {
+    const layer = document.createElement("canvas");
+    layer.width = Math.round(w * dpr);
+    layer.height = Math.round(h * dpr);
+    const ctx = layer.getContext("2d", { willReadFrequently: true });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const tones = new Map([...new Set(shape.loops.map(loop => loop.slot))].map(slot => [slot, [255, 255, 255]]));
+    drawEdge(ctx, shape, tones, shape.edgeWidth);
+    const pixels = ctx.getImageData(0, 0, layer.width, layer.height).data;
+    const perDigit = new Map();
+    for (const loop of shape.loops) {
+      if (!perDigit.has(loop.slot)) perDigit.set(loop.slot, []);
+      const values = perDigit.get(loop.slot);
+      for (let index = 0; index < loop.points.length; index++) {
+        const a = loop.points[index], b = loop.points[(index + 1) % loop.points.length];
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        if (length < 1) continue;
+        const nx = (b.y - a.y) / length, ny = (a.x - b.x) / length;
+        const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+        let peak = 0;
+        for (let offset = -2; offset <= 2; offset++) {
+          const px = Math.round((x + nx * offset) * dpr), py = Math.round((y + ny * offset) * dpr);
+          peak = Math.max(peak, pixels[(py * layer.width + px) * 4 + 3] || 0);
+        }
+        values.push(peak / 255);
+      }
+    }
+    for (const [slot, values] of perDigit) {
+      values.sort((a, b) => a - b);
+      perDigit.set(slot, Math.max(0.25, values[Math.floor(values.length / 2)] || 0.5));
+    }
+    return perDigit;
+  }
+
+  function tintAtContrast(ink, tone, contrast) {
+    const scale = contrast / Math.max(1, luma(tone) - luma(ink));
+    return blendColor(ink, tone, scale).map(channel => Core.clamp(channel, 0, 255));
+  }
+
+  function rimTones(colors) {
+    const tone = rgb(colors.outline);
+    return new Map([0, 1, 2, 3].map(slot => [slot, tone]));
+  }
+
+  function prepareSteadyEdge(state, w, h, dpr, colors) {
+    const cross = state.cross;
+    if (cross && state.source.rim) {
+      // Identity is still drawn in the outgoing appearance even when the
+      // incoming simulation supplies its own boundary renderer.
+      cross.numerals.sharedRim = true;
+      cross.numerals.edgeContinuity = { tones: state.sourceColors, width: rimWidth };
+    }
+    if (state.source.rim && state.target.rim) {
+      const { sourceColors: source, targetColors: target } = state;
+      Object.assign(state, { sourceColors: source, targetColors: target, sharedRim: true });
+      const outgoingEdge = { tones: source, width: rimWidth };
+      const incomingEdge = { tones: target, width: rimWidth };
+      state.edgeContinuity = outgoingEdge;
+      if (cross) {
+        Object.assign(cross.numerals, { sourceColors: source, targetColors: source, sharedRim: true, edgeContinuity: outgoingEdge });
+        Object.assign(cross.conversion, { sourceColors: source, targetColors: target, sharedRim: true });
+        Object.assign(cross.arrival, { sourceColors: target, targetColors: target, sharedRim: true, edgeContinuity: incomingEdge, exactRim: true, targetPose: true });
+      }
+      return null;
+    }
+    if (cross && state.source.rim && state.source.lattice && state.target.lattice && !state.target.rim) {
+      // Keep the quiet structural perimeter through the geometry change and
+      // let the upcoming strain-colored lattice enter in the normal reveal.
+      // The live fracture renderer still draws its own broken members.
+      const tones = state.sourceColors;
+      const edgeContinuity = { tones, width: rimWidth };
+      Object.assign(cross.conversion, { targetColors: tones, edgeContinuity, sharedRim: true });
+      Object.assign(cross.arrival, { sourceColors: tones, targetColors: tones, edgeContinuity, sharedRim: true, targetPose: true });
+      return null;
+    }
+    if (!cross || !state.target.steadyEdge || cross.targetFamily !== "stair-step"
+      || cross.sourceFamily !== "rounded") return null;
+    const ink = rgb(colors.ink);
+    const sourceCoverage = edgeCoverage(cross.bridge, w, h, dpr);
+    const targetCoverage = edgeCoverage(state.target, w, h, dpr);
+    const source = state.sourceColors, target = state.targetColors;
+    const tones = new Map(), levels = new Map();
+    for (const [slot, coverage] of targetCoverage) {
+      const a = source.get(slot) || target.get(slot) || rgb(colors.cyanDim);
+      const b = target.get(slot) || a;
+      const contrast = (luma(a) - luma(ink)) * (sourceCoverage.get(slot) || 1);
+      levels.set(slot, contrast);
+      tones.set(slot, tintAtContrast(ink, b, contrast / coverage));
+    }
+    const anchor = { mode: state.toMode, width: state.target.edgeWidth, tones, levels, shape: state.target };
+    cross.conversion.targetColors = tones;
+    cross.arrival.edgeContinuity = anchor;
+    cross.arrival.exactRim = true;
+    return anchor;
+  }
+
+
+  function recolorOutline(state, steadyEdge, outline) {
+    // Existing transition maps are also referenced by its planned stages.
+    // Update the stored pigments without rebuilding the geometry or timeline.
+    const tint = rgb(outline);
+    const stages = [state, state?.cross?.numerals, state?.cross?.conversion, state?.cross?.arrival];
+    const maps = new Set([steadyEdge?.tones]);
+    for (const stage of stages) {
+      if (stage) {
+        maps.add(stage.sourceColors);
+        maps.add(stage.targetColors);
+        maps.add(stage.edgeContinuity?.tones);
+      }
+    }
+    for (const map of maps) {
+      if (map) for (const slot of map.keys()) map.set(slot, tint);
+    }
+  }
+
+  function paintSteadyEdge(scene, anchor, colors) {
+    if ((!anchor || !scene.geometry.steadyEdge) && scene.geometry.rim) {
+      const { active, wall, mesh, rim } = scene.geometry;
+      const key = active || wall || mesh.state;
+      if (!rimCache.has(key)) rimCache.set(key, capture(scene));
+      scene.rimShape = { ...rimCache.get(key), rim };
+      if (mesh) {
+        for (const point of scene.rimShape.lattice.skinNodes.values()) {
+          point.dx = mesh.renderX(point.index) - point.x;
+          point.dy = mesh.renderY(point.index) - point.y;
+        }
+      }
+      const ink = rgb(colors.ink);
+      drawEdge(scene.fg, scene.rimShape, rimTones(colors), rimWidth, ink, mesh ? 1 : 0);
+      return;
+    }
+    if (!anchor || !scene.geometry.steadyEdge) return;
+    if (anchor.grid !== scene.geometry.active) {
+      anchor.grid = scene.geometry.active;
+      if (anchor.shape.cells?.active !== anchor.grid) anchor.shape = capture(scene);
+    }
+    drawEdge(scene.fg, anchor.shape, anchor.tones, anchor.width);
+  }
+
+  function paintCross(ctx, cross, elapsed, colors) {
+    const { numeralStart, numeralEnd, conversionStart, reveal } = cross;
+    if (elapsed <= conversionStart) {
+      const progress = Core.clamp((elapsed - numeralStart) / (numeralEnd - numeralStart));
+      const recover = Core.smoothstep(modelWithdrawalMs, numeralStart - 40, elapsed);
+      paintNative(ctx, cross.numerals, colors, Core.smoothstep(0, 1, progress), recover, progress);
+      return elapsed >= numeralEnd ? "registered" : elapsed >= numeralStart ? "numerals" : "";
+    }
+    const progress = Core.smoothstep(conversionStart, reveal, elapsed);
+    if (progress === 1) paintNative(ctx, cross.arrival, colors, 1, 1, 1);
+    else paintContours(ctx, cross.conversion, colors, progress, 1);
+    return "representation";
+  }
+
+  function withdrawalEnd(state) {
+    return state.digits ? digitWithdrawalMs : modelWithdrawalMs;
   }
 
   function paint(ctx, state, elapsed, w, h, colors) {
     const local = state.digits;
-    const depart = local ? 1 : Core.smoothstep(0, 1150, elapsed);
-    const progressive = state.cellMorph || state.meshMorph;
-    const morphStart = local ? 120 : progressive ? 2350 : 2800;
-    const morphEnd = local ? digitMorphMs : revealMs;
-    const recover = local ? Core.smoothstep(0, progressive ? morphStart : 360, elapsed)
-      : Core.smoothstep(900, morphStart - 50, elapsed);
+    const withdrawal = withdrawalEnd(state);
+    const depart = Core.smoothstep(0, withdrawal, elapsed);
+    const morphStart = local ? 220 : state.cross ? state.cross.numeralStart : 2350;
+    const morphEnd = state.revealMs ?? (local ? digitMorphMs : revealMs);
+    const recover = Core.smoothstep(withdrawal, morphStart, elapsed);
     const morph = Core.smoothstep(morphStart, morphEnd, elapsed);
     const front = Core.clamp((elapsed - morphStart) / (morphEnd - morphStart));
-    // Leave the intersection visible on its own before assembly begins.
-    const erosion = Core.clamp(front / 0.45);
-    const build = Core.clamp((front - 0.55) / 0.45);
     ctx.save();
-    if (local) {
-      ctx.beginPath();
-      for (const { x, y, width, height } of local) ctx.rect(x, y, width, height);
-      ctx.clip();
-    }
     // The entire opaque outline layer will be composited over the live scene
     // with one opacity. Intersecting contours cannot add light to the reveal.
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
-    if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
-    else if (state.meshMorph) paintMesh(ctx, state, morph, recover, erosion, build, colors);
-    else {
-      if (state.representation !== "particles") paintContours(ctx, state, elapsed, colors, morph, recover);
-      if (state.particlePairs) paintParticles(ctx, state, morph, colors);
-    }
+    if (state.cross) state.stage = paintCross(ctx, state.cross, elapsed, colors);
+    else paintNative(ctx, state, colors, morph, recover, front);
     if (depart < 1) {
       ctx.globalAlpha = 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
     ctx.restore();
-    return local ? (elapsed < digitMorphMs ? "morph" : "reveal")
-      : elapsed < 1150 ? "withdraw" : elapsed < morphStart ? "recover" : elapsed < revealMs ? "morph" : "reveal";
+    return elapsed < withdrawal ? "withdraw" : elapsed < morphStart ? "recover"
+      : elapsed < morphEnd ? "morph" : "reveal";
   }
 
-  function paintContours(ctx, state, elapsed, colors, morph, recover) {
+  function paintContours(ctx, state, colors, morph, recover) {
     const sourceColors = state.sourceColors;
-    const tones = [...sourceColors.values()];
-    const latticeTone = tones.length
-      ? [0, 1, 2].map(i => tones.reduce((sum, tone) => sum + tone[i], 0) / tones.length)
-      : blendColor(rgb(colors.ink), rgb(colors.cyanDim), 0.32);
-    if (state.source.lattice) {
-      recoverLattice(ctx, state.source.lattice, recover, 1 - Core.smoothstep(1850, 2780, elapsed), cssColor(latticeTone));
-    }
-    ctx.lineWidth = mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const ink = rgb(colors.ink);
     ctx.lineJoin = "round";
-    ctx.globalAlpha = state.source.lattice ? Core.smoothstep(0.1, 0.9, recover) : 1;
     for (const [slot, curves] of state.byDigit) {
       const a = sourceColors.get(slot) || state.targetColors.get(slot);
       const b = state.targetColors.get(slot) || a;
       const tone = blendColor(a, b, morph);
-      const plate = state.source.plate && state.target.plate;
-      const fill = plate && mix(state.source.plate.filled ? 0.36 : 0, state.target.plate.filled ? 0.36 : 0, morph);
-      ctx.strokeStyle = cssColor(tone);
-      if (fill) ctx.fillStyle = cssColor(blendColor(rgb(colors.ink), tone, fill));
-      if (morph === 0) contours(ctx, curves.source, 1 - recover, fill);
-      else if (morph === 1) contours(ctx, curves.target, 1, fill);
+      if (morph === 0 && state.source.continuum && !state.source.plate) {
+        // A material skin can recover along its captured displacement without
+        // resampling on the contour-morph grid, including its inner loops.
+        contours(ctx, curves.source, 1 - recover);
+      } else if (curves.field && ((morph > 0 && morph < 1) || recover < 1)) {
+        Smooth.trace(ctx, curves.field, morph, recover);
+      } else if (morph === 0) contours(ctx, curves.source, 1 - recover);
+      else if (morph === 1) contours(ctx, curves.target, 1);
       else {
         ctx.beginPath();
         for (const { from, to } of curves.pairs) {
@@ -654,12 +934,12 @@
           }
           ctx.closePath();
         }
-        if (fill) ctx.fill("evenodd");
-        ctx.stroke();
       }
+      strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
     }
   }
 
-  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, paint,
+  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
+    prepareSteadyEdge, paintSteadyEdge, recolorOutline, withdrawalEnd,
     revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

@@ -1,6 +1,6 @@
 {
   "name": "tempus-agit",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": false,
   "description": "A physical clock in which numerals become solved fields, domains, and structures.",
   "type": "commonjs",
@@ -9,12 +9,14 @@
     "test:browser": "node scripts/smoke.mjs",
     "test:settings": "node scripts/settings-check.mjs",
     "test:physics": "node scripts/physics-check.mjs",
+    "test:assets": "node scripts/check-web-assets.mjs",
     "serve": "python3 -m http.server 4173",
     "capture": "node scripts/capture.mjs",
     "capture:all": "node scripts/capture-all.mjs",
     "capture:transitions": "node scripts/capture-transitions.mjs",
     "review": "node scripts/review.mjs",
-    "build:mac": "bash scripts/build-macos.sh"
+    "build:mac": "bash scripts/build-macos.sh",
+    "build:saver": "bash scripts/build-macos-saver.sh"
   },
   "devDependencies": {
     "playwright-core": "^1.57.0"

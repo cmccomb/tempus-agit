@@ -9,8 +9,8 @@
   const bathResolution = 43;
   const scaleKelvinPerSecond = 3;
   const growthAcceleration = 0.81;
-  const columnStart = 0.3;
-  const rimStart = 0.82;
+  const rimEnd = 0.17;
+  const columnEnd = 0.65;
   const edgeMoves = [
     [1, 0],
     [0, 1],
@@ -110,62 +110,18 @@
     }
   }
 
-  // In a numeral, normalize distance from the walls by the largest local
-  // interior disk so thin branches and wide joins both have a stroke core.
-  function strokeProfile(grid, components) {
+  // Every mold-contact contour, including a counter wall, is a cold boundary.
+  // Absolute distance on this clock gives wider joins a later liquidus crossing.
+  function strokeProfile(grid) {
     const { ids, cells, cols, rows } = grid;
-    const distance = Float32Array.from(ids, (id) => (id < 0 ? 0 : Infinity));
+    const distance = Float32Array.from(ids, id => id < 0 ? 0 : Infinity);
     propagateDistance(distance, cols, rows);
-    const radius = Float32Array.from(cells, ({ row, col }) => distance[row * cols + col]);
-    const coverage = new Int32Array(cells.length).fill(-1);
-    const chamber = new Int32Array(cells.length);
-    components.forEach((component, i) =>
-      component.forEach((site) => {
-        chamber[site] = i;
-      })
+    const indices = cells.map(({ row, col }) => row * cols + col);
+    const farthest = indices.reduce((limit, i) => Math.max(limit, distance[i]), 1);
+    const depth = Float64Array.from(indices, i => clamp((distance[i] - 1) / Math.max(1, farthest - 1)));
+    const direction = Float64Array.from(indices, i =>
+      Math.atan2(distance[i + cols] - distance[i - cols], distance[i + 1] - distance[i - 1])
     );
-    for (const component of components) {
-      const sorted = [...component].sort((a, b) => radius[b] - radius[a] || a - b);
-      for (const site of sorted) {
-        const { row, col } = cells[site],
-          reach = radius[site];
-        const larger = coverage[site];
-        if (larger >= 0) {
-          const { row: y, col: x } = cells[larger];
-          if (Math.hypot(col - x, row - y) + reach <= radius[larger] + 0.08) continue;
-        }
-        for (
-          let y = Math.max(1, Math.floor(row - reach));
-          y <= Math.min(rows - 2, Math.ceil(row + reach));
-          y++
-        ) {
-          for (
-            let x = Math.max(1, Math.floor(col - reach));
-            x <= Math.min(cols - 2, Math.ceil(col + reach));
-            x++
-          ) {
-            const next = ids[y * cols + x];
-            if (
-              next >= 0 &&
-              chamber[next] === chamber[site] &&
-              coverage[next] < 0 &&
-              (x - col) ** 2 + (y - row) ** 2 <= (reach + 0.22) ** 2
-            )
-              coverage[next] = site;
-          }
-        }
-      }
-    }
-    const depth = Float64Array.from(radius, (local, i) => {
-      const halfWidth = Math.max(local, radius[coverage[i]] ?? 0);
-      return clamp(1 - (local - 1) / Math.max(0.25, halfWidth - 1));
-    });
-    const direction = Float64Array.from(cells, ({ row, col }) => {
-      const k = row * cols + col;
-      const dx = distance[k - 1] - distance[k + 1];
-      const dy = distance[k - cols] - distance[k + cols];
-      return Math.atan2(dy, dx);
-    });
     return { depth, direction };
   }
 
@@ -208,10 +164,12 @@
     return { depth, direction, counters, counterChambers };
   }
 
-  // A prescribed center-first cycle gives the core, middle, and rim time
-  // to develop as separate populations. Position is normalized by local stroke width.
+  // Prescribed molded cooling. All walls cross the liquidus first, and the
+  // deepest material crosses last. The clock does not solve heat or latent heat.
   function liquidusTime(depth) {
-    return 3 + 13 * depth + 13 * smoothstep(0.18, 0.34, depth) + 15 * smoothstep(0.7, 0.86, depth);
+    // Walls reach liquidus at the same onset. Spread the fall in
+    // temperature through the middle thickness before the last core freezes.
+    return 3 + 25 * depth + 24 * smoothstep(0.08, 0.70, depth);
   }
 
   function bathLiquidusTime(depth) {
@@ -243,7 +201,7 @@
     const random = generator(seed);
     const components = connectedMaterial(grid);
     const profile = coldWall ? bathLiquidusTime : liquidusTime;
-    const geometry = coldWall ? bathProfile(grid, coldWall, components) : strokeProfile(grid, components);
+    const geometry = coldWall ? bathProfile(grid, coldWall, components) : strokeProfile(grid);
     const { depth, direction } = geometry;
     const liquidus = Float64Array.from(depth, profile);
     const bands = coldWall
@@ -253,9 +211,9 @@
           ["core", 0.62, 1]
         ]
       : [
-          ["core", 0, columnStart],
-          ["columnar", columnStart, rimStart],
-          ["rim", rimStart, 1]
+          ["rim", 0, rimEnd],
+          ["columnar", rimEnd, columnEnd],
+          ["core", columnEnd, 1]
         ];
     const intervals = Object.fromEntries(bands.map(([family, lo, hi]) => [family, [lo, hi]]));
     const bandOfSite = Array.from(depth, (value) =>
@@ -311,9 +269,9 @@
           core: [() => true, 10, 5.2, 4.6]
         }
       : {
-          core: [(i) => depth[i] <= 0.17, 15, 0.65, 1.65],
-          columnar: [alongFirstBand, 2.35, 1.5, 2.0],
-          rim: [() => true, 3.4, 1.8, 2.2]
+          rim: [(i) => depth[i] < 0.095, 3.3, 1.8, 2.2],
+          columnar: [alongFirstBand, 5.3, 2.6, 3.2],
+          core: [() => true, 12, 4.9, 4.2]
         };
     for (const region of connectedMaterial(grid, bandOfSite)) {
       const family = bandOfSite[region[0]];
@@ -351,7 +309,7 @@
         const mismatch = Math.max(lo - position, position - hi);
         // A narrow overlap allows differently oriented fronts to impinge.
         // Local nucleation and the favored morphology dominate the rest of each band.
-        const bandMobility = 1 - (coldWall ? 0.94 : 0.998) * smoothstep(0, 0.055, mismatch);
+        const bandMobility = 1 - (coldWall ? 0.94 : 0.97) * smoothstep(0, 0.055, mismatch);
         queue.push({
           site: next,
           grain,
@@ -402,18 +360,20 @@
     return { cells, pixels, layer: layerCanvas.getContext("2d") };
   }
 
-  function meltDomain({ mask, w, h }, geo) {
-    const padX = geo.pitch * 0.51;
-    const padY = geo.pitch * 0.56;
-    const left = Math.max(w * 0.05, geo.bounds.left - padX);
-    const right = Math.min(w * 0.95, geo.bounds.right + padX);
-    const top = Math.max(h * 0.17, geo.bounds.top - padY);
-    const bottom = Math.min(h * 0.81, geo.bounds.bottom + padY);
-    const bounds = { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
-    return {
-      bounds,
-      contains: (x, y) => x >= left && x < right && y >= top && y < bottom && !mask.contains(x, y)
-    };
+  function meltGrid({ mask, w, h }, pitch) {
+    // Use square cells throughout the viewport. Center the fractional excess
+    // so the outermost cells straddle the canvas edges without any rescaling.
+    const resolution = Math.min(bathResolution, pitch / Math.sqrt(w * h / 140000));
+    const cell = Math.max(1, pitch / resolution);
+    const width = Math.ceil(w / cell) * cell;
+    const height = Math.ceil(h / cell) * cell;
+    const left = (w - width) / 2;
+    const top = (h - height) / 2;
+    return materialGrid({
+      bounds: { left: left + cell / 2, top: top + cell / 2, width, height },
+      contains: (x, y) => x > left && x < left + width && y > top && y < top + height
+        && !mask.contains(x, y)
+    }, pitch, resolution);
   }
 
   function draw(env, colors, bath = false) {
@@ -423,7 +383,7 @@
     let instance = cache.get(mask);
     if (instance?.seed !== seed) {
       const grid = bath
-        ? materialGrid(meltDomain(env, geo), geo.pitch, bathResolution)
+        ? meltGrid(env, geo.pitch)
         : materialGrid(mask, geo.pitch, simulationResolution);
       const state = solve(grid, seed, bath ? mask.contains : null);
       const sheen = Float32Array.from(grid.cells, ({ x, y }, i) => {
@@ -436,23 +396,20 @@
     const { state, view, sheen } = instance;
     const { grid, time, liquidus, orientations, labels, parent, edges, sites, counters } = state;
     const t = 60 * progress;
-    const frameChanged = t !== view.time || view.palette !== colors.cyan;
-    const opacity = root.CoupledMotion.apparatusOpacity(progress);
+    const palette = [colors.liquidHot, colors.liquidCool, colors.grainAccent,
+      colors.grainBoundary, colors.phaseFront].join(":");
+    const frameChanged = t !== view.time || view.palette !== palette;
+    const opacity = bath ? 1 : root.CoupledMotion.apparatusOpacity(progress);
     if (frameChanged) {
       const { cells, pixels, layer } = view;
-      if (view.palette !== colors.cyan) {
-        const palettes = {
-          core: [colors.sand, colors.violet, colors.sand, colors.cyan],
-          columnar: [colors.cyan, colors.blue, colors.paper, colors.cyan],
-          rim: [colors.violet, colors.sand, colors.blue, colors.paper]
-        };
-        view.hot = channels(colors.orange);
-        view.cool = channels(colors.violet);
+      if (view.palette !== palette) {
+        view.hot = channels(colors.liquidHot);
+        view.cool = channels(colors.liquidCool);
+        const grain = channels(colors.grainAccent);
         view.grainTints = orientations.map((angle, i) => {
-          const tones = palettes[sites[i].family];
-          return channels(tones[i % tones.length]).map(
-            (value) => value * (0.72 + 0.2 * Math.sin(1.8 + 6 * angle + i * 2.4))
-          );
+          const facet = 0.66 + 0.29 * Math.cos(2 * angle - 0.8) ** 2;
+          const identity = 0.77 + 0.23 * (0.5 + 0.5 * Math.sin(1.8 + i * 2.4));
+          return grain.map(value => value * facet * identity);
         });
       }
       const { hot, cool, grainTints } = view;
@@ -461,13 +418,25 @@
         rimNuclei = 0,
         counterCells = 0,
         counterSolid = 0,
-        deepest = 0;
+        deepest = 0,
+        wallCells = 0,
+        wallSolid = 0,
+        coreCells = 0,
+        coreSolid = 0;
       for (const [i, { row, col }] of grid.cells.entries()) {
         const index = 4 * (row * grid.cols + col);
         const frozen = t >= time[i];
         if (counters?.[i]) {
           counterCells++;
           if (frozen) counterSolid++;
+        }
+        if (!bath && state.depth[i] <= 0.10) {
+          wallCells++;
+          if (frozen) wallSolid++;
+        }
+        if (!bath && state.depth[i] >= 0.68) {
+          coreCells++;
+          if (frozen) coreSolid++;
         }
         if (frozen) {
           solid++;
@@ -509,11 +478,11 @@
         if (atBoundary) boundaryEdges++;
       }
       layer.lineCap = "round";
-      layer.strokeStyle = colors.ink;
+      layer.strokeStyle = colors.grainBoundary;
       layer.globalAlpha = 0.9;
       layer.lineWidth = Math.max(1.18, grid.cell * 0.61);
       layer.stroke(boundaries);
-      layer.strokeStyle = colors.paper;
+      layer.strokeStyle = colors.phaseFront;
       layer.globalAlpha = 0.86;
       layer.lineWidth = Math.max(1.05, grid.cell * 0.55);
       layer.stroke(front);
@@ -523,7 +492,7 @@
       layer.restore();
 
       view.time = t;
-      view.palette = colors.cyan;
+      view.palette = palette;
       view.values = {
         cells: grid.cells.length,
         solid,
@@ -535,6 +504,8 @@
         counterCells,
         counterSolid,
         deepestSolid: deepest,
+        wallSolidFraction: wallSolid / Math.max(1, wallCells),
+        coreSolidFraction: coreSolid / Math.max(1, coreCells),
         solidPercent: (100 * solid) / Math.max(1, grid.cells.length)
       };
     }
@@ -551,7 +522,7 @@
       values: v,
       readout: bath
         ? `EXTERNAL SOLIDIFICATION · NUMERAL SURFACES CHILL THE MELT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.counterChambers} ENCLOSED MELT CHAMBERS`
-        : `DIRECTIONAL SOLIDIFICATION · PRESCRIBED CORE–TO–WALL COOLING\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.rimNuclei} NUCLEATED NEAR THE WALLS`
+        : `DIRECTIONAL SOLIDIFICATION · PRESCRIBED MOLD-WALL COOLING\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.rimNuclei} NUCLEATED NEAR THE WALLS`
     };
   }
 

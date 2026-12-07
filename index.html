@@ -22,13 +22,22 @@
       <time id="clock" class="compact-clock">00 00</time>
     </header>
 
-    <section id="telemetry" class="telemetry" aria-live="polite">
-      <div class="progress-track"><span id="progress-bar"></span></div>
-      <div class="telemetry-row">
-        <span id="phase-label">LOAD 0%</span>
-        <span id="elapsed-label">00 s / 60 s</span>
+    <footer class="playback-footer">
+      <div class="playback-status">
+        <section id="telemetry" class="telemetry" aria-live="polite">
+          <div class="progress-track"><span id="progress-bar"></span></div>
+          <div class="telemetry-row">
+            <span id="phase-label">LOAD 0%</span>
+            <span id="elapsed-label">00 s / 60 s</span>
+          </div>
+        </section>
+        <p id="fullscreen-hint" class="fullscreen-hint" hidden>ESC to exit full screen</p>
       </div>
-    </section>
+      <div class="playback-key">
+        <div id="technical-readout" class="technical-readout" hidden></div>
+        <figure id="simulation-legend" class="simulation-legend" hidden></figure>
+      </div>
+    </footer>
 
     <button id="settings-toggle" class="settings-toggle" type="button" aria-label="Open settings" aria-expanded="false">•••</button>
 
@@ -42,21 +51,16 @@
       </div>
 
       <label>
-        <span>Clock</span>
-        <select id="clock-format">
-          <option value="hhmm">HH MM</option>
-          <option value="hhmmss">HH MM SS</option>
-        </select>
+        <span>Color scheme</span>
+        <select id="color-scheme"></select>
       </label>
 
-      <label>
-        <span>Color scheme</span>
-        <select id="color-scheme">
-          <option value="mineral">Mineral</option>
-          <option value="oxide">Oxide</option>
-          <option value="nocturne">Nocturne</option>
-        </select>
-      </label>
+      <details id="palette-editor" class="palette-editor">
+        <summary>Customize colors</summary>
+        <div class="palette-preview" aria-hidden="true"><span>12 48</span><i></i></div>
+        <div id="palette-roles" class="palette-roles"></div>
+        <button id="reset-palette" class="settings-action" type="button">Reset this preset</button>
+      </details>
 
       <label>
         <span>Minutes between simulation changes</span>
@@ -66,34 +70,36 @@
 
       <fieldset class="mode-selection" aria-describedby="mode-selection-note">
         <legend>Included simulations</legend>
+        <div class="mode-selection-actions">
+          <button class="settings-action" id="select-all-modes" type="button" aria-controls="mode-options">Select all</button>
+          <button class="settings-action" id="select-no-modes" type="button" aria-controls="mode-options">Select none</button>
+          <output id="mode-selection-count" aria-live="polite"></output>
+        </div>
         <div id="mode-options" class="mode-options"></div>
-        <p id="mode-selection-note" class="control-note">At least one simulation must remain enabled.</p>
+        <p id="mode-selection-note" class="control-note">Choices apply until the next launch. Select none to display the clock by itself.</p>
       </fieldset>
 
-      <label>
-        <span>View</span>
-        <select id="view-mode">
-          <option value="museum">Museum</option>
-          <option value="technical">Technical</option>
-        </select>
-      </label>
-
-      <p class="settings-note">Press S or ⌘, to configure · F enters fullscreen</p>
+      <p class="settings-note">S or ⌘, opens Settings · F toggles full screen</p>
     </aside>
 
-    <div id="technical-readout" class="technical-readout" hidden></div>
   </main>
   <script src="src/modes.js"></script>
   <script src="src/core.js"></script>
+  <script src="src/numeral-curves.js"></script>
+  <script src="src/numeral-geometry.js"></script>
+  <script src="src/numeral-voxels.js"></script>
+  <script src="src/force-arrows.js"></script>
   <script src="src/coupled-motion.js"></script>
   <script src="src/pendulums.js"></script>
   <script src="src/glass-optics.js"></script>
   <script src="src/glyph-materials.js"></script>
-  <script src="src/waveguide.js"></script>
   <script src="src/foam.js"></script>
   <script src="src/solidification.js"></script>
+  <script src="src/soft-structures.js"></script>
   <script src="src/simulations.js"></script>
+  <script src="src/smooth-contours.js"></script>
   <script src="src/transitions.js"></script>
+  <script src="src/legends.js"></script>
   <script src="src/app.js"></script>
 </body>
 </html>

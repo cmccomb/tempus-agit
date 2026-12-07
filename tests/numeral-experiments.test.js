@@ -34,27 +34,82 @@ test("the driven chain transmits motion, loses energy after release, and replays
   assert.deepEqual(chain.x, original);
 });
 
-test("matched pendulums exchange energy through their spring and conserve it without damping", () => {
-  const plate = { x: 10, y: 30, mass: 0.7, radius2: 60, minX: 0, maxX: 20 };
-  const pair = pendulums.newPair(plate, { ...plate, x: 40, minX: 30, maxX: 50 }, 30);
-  const bodyEnergy = (i) => {
-    const p = pair.bodies[i];
-    return 0.5 * p.inertia * pair.v[i] ** 2 + p.g.mass * 9.81 * p.d * (1 - Math.cos(pair.theta[i]));
-  };
-  const total = () => {
-    const [a, b] = pair.bodies.map((p, i) => pendulums.joint(p, pair.theta[i]));
-    return bodyEnergy(0) + bodyEnergy(1) + 0.5 * pair.k * (Math.hypot(a.x - b.x, a.y - b.y) - pair.rest) ** 2;
-  };
-  const initial = total();
-  let transfer = 0,
-    drift = 0;
-  for (let n = 1; n <= 360; n++) {
-    pendulums.advance(pair, n / 10, false);
-    transfer = Math.max(transfer, bodyEnergy(1) / initial);
-    drift = Math.max(drift, Math.abs(total() / initial - 1));
+test("the pendulum chain transmits an hour-side impulse through the gap and preserves energy without damping", () => {
+  const plates = [10, 40, 83, 113].map(x => ({ x, y: 30, mass: 0.7, radius2: 60, minX: x - 10, maxX: x + 10 }));
+  const chain = pendulums.newChain(plates, 30);
+  const disconnected = pendulums.newChain(plates, 30);
+  disconnected.links.splice(1, 1);
+  assert.deepEqual(chain.links.map(({ a, b }) => [a + 1, b + 1]), [[1, 2], [2, 3], [3, 4]]);
+  assert.ok(chain.links[1].rest > chain.links[0].rest);
+  assert.equal(chain.v[2], 0);
+  assert.equal(chain.v[3], 0);
+  const initial = pendulums.energy(chain);
+  let farSwing = 0;
+  let drift = 0;
+  for (let n = 1; n <= 450; n++) {
+    pendulums.advance(chain, n / 10, false);
+    farSwing = Math.max(farSwing, Math.abs(chain.theta[3]));
+    drift = Math.max(drift, Math.abs(pendulums.energy(chain) / initial - 1));
   }
-  assert.ok(transfer > 0.95, String(transfer));
+  pendulums.advance(disconnected, 45, false);
+  assert.deepEqual(disconnected.theta.slice(2), [0, 0]);
+  assert.ok(farSwing > 0.035, String(farSwing));
   assert.ok(drift < 0.025, String(drift));
+  const damped = pendulums.newChain(plates, 30);
+  pendulums.advance(damped, 60);
+  assert.ok(pendulums.energy(damped) < initial * 0.01);
+});
+
+test("one physical rail preserves real centroid offsets and all three rest-height joints", () => {
+  const pitch = 100;
+  const glyphs = [[120, 310, 0.62, 900], [220, 322, 0.86, 1300],
+    [365, 311, 0.78, 1100], [465, 340, 0.98, 1600]].map(([x, y, mass, radius2]) =>
+    ({ x, y, mass, radius2, minX: x - 35, maxX: x + 35 }));
+  const chain = pendulums.newChain(glyphs, pitch);
+  for (const [i, body] of chain.bodies.entries()) {
+    assert.equal(body.py, chain.railY);
+    assert.equal(pendulums.joint(body, 0).y, chain.springY);
+    const { y, mass, radius2 } = glyphs[i];
+    const centroidDistance = y / pitch - chain.railY;
+    assert.equal(body.d, centroidDistance);
+    assert.equal(body.inertia, mass * (radius2 / pitch ** 2 + centroidDistance ** 2));
+  }
+  assert.ok(new Set(chain.bodies.map(body => body.natural)).size > 1);
+  assert.ok(chain.initialVelocity[0] > 0);
+  assert.deepEqual(chain.initialVelocity.slice(1), [0, 0, 0]);
+  const initial = pendulums.energy(chain);
+  let peakFourth = 0, worstEnergyError = 0;
+  for (let frame = 1; frame <= 2700; frame++) {
+    pendulums.advance(chain, frame / 60, false);
+    peakFourth = Math.max(peakFourth, Math.abs(chain.theta[3]));
+    worstEnergyError = Math.max(worstEnergyError, Math.abs(pendulums.energy(chain) / initial - 1));
+  }
+  assert.ok(peakFourth > 0.01, String(peakFourth));
+  assert.ok(worstEnergyError < 0.025, String(worstEnergyError));
+});
+
+test("a pendulum rod meets the first material on a shoulder beside an open notch", () => {
+  const origin = { x: 30, y: 4 };
+  const mask = {
+    pitch: 50,
+    bounds: { top: 19 },
+    contains(x, y) {
+      const shoulders = y >= 20 && y < 45 && ((x >= 17 && x <= 22) || (x >= 38 && x <= 43));
+      const lowerBridge = y >= 45 && y <= 53 && x >= 17 && x <= 43;
+      return shoulders || lowerBridge;
+    }
+  };
+  const contact = pendulums.suspensionAnchor(mask, { minX: 17, maxX: 43, bottom: 53 }, origin);
+  assert.ok(contact);
+  assert.ok(Math.abs(contact.x - 30) >= 7.9);
+  assert.ok(contact.y >= 19.98 && contact.y <= 20.02);
+  assert.ok(!mask.contains(contact.x, contact.y));
+  const outside = 1.002;
+  assert.ok(mask.contains(origin.x + outside * (contact.x - origin.x), origin.y + outside * (contact.y - origin.y)));
+  for (let i = 1; i < 100; i++) {
+    const t = i / 100;
+    assert.ok(!mask.contains(origin.x + t * (contact.x - origin.x), origin.y + t * (contact.y - origin.y)));
+  }
 });
 
 test("ray tracing through a parallel slab preserves direction and gives the Snell-law offset", () => {
@@ -122,6 +177,71 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   assert.ok(Math.abs(gasLeft() - before) < 1e-8);
   assert.ok(Math.abs(model.gas.reduce((n, q) => n + q, 0) - model.initialGas) < 1e-8);
   assert.ok(grid.cells.every((p, i) => left.has(model.labels[i]) === p.x < 26));
+  const labels = model.labels.slice();
+  foam.advanceFoam(model, 12);
+  foam.advanceFoam(model, 720);
+  assert.deepEqual(model.labels, labels);
+});
+
+test("exterior foam coarsens around a rigid wall and reaches only the open counter", () => {
+  const w = 192, h = 120;
+  const mask = {
+    bounds: { left: 30, right: 155, top: 30, bottom: 85 },
+    contains(x, y) {
+      if (y < 30 || y > 85) return false;
+      if (x >= 30 && x <= 80) {
+        return (x < 35 || x > 75 || y < 35 || y > 80)
+          && !(y < 35 && x > 50 && x < 61);
+      }
+      return x >= 105 && x <= 155 && (x < 110 || x > 150 || y < 35 || y > 80);
+    }
+  };
+  const grid = foam.exteriorGrid(mask, w, h);
+  const { cells, neighbors } = grid;
+  assert.ok(grid.excludedPocketSites > 100);
+  assert.ok(cells.some(p => p.x > 45 && p.x < 65 && p.y > 45 && p.y < 65));
+  assert.ok(!cells.some(p => p.x > 110 && p.x < 150 && p.y > 35 && p.y < 80));
+  for (const [i, a] of cells.entries()) {
+    assert.ok(!mask.contains(a.x, a.y));
+    for (let side = 0; side < 8; side++) {
+      const j = neighbors[i * 8 + side];
+      if (j < 0) continue;
+      const reverse = side < 4 ? (side + 2) % 4 : 4 + (side - 2) % 4;
+      assert.equal(neighbors[j * 8 + reverse], i);
+      const b = cells[j];
+      for (let t = 0; t <= 1; t += 0.1) {
+        assert.ok(!mask.contains(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+      }
+    }
+  }
+  const model = foam.newFoam(grid, 181);
+  assert.equal(model.chambers, 1);
+  assert.ok(model.initial > 300);
+  foam.advanceFoam(model, 720);
+  assert.ok(model.area.filter(Boolean).length < model.initial / 2);
+  assert.equal(model.area.reduce((sum, area) => sum + area, 0), cells.length);
+  assert.ok(model.gas.every(amount => amount >= 0));
+  assert.ok(Math.abs(model.gas.reduce((sum, amount) => sum + amount, 0) - model.initialGas) < 1e-8);
+  const seen = new Uint8Array(cells.length);
+  const components = new Set();
+  for (let i = 0; i < cells.length; i++) {
+    if (seen[i]) continue;
+    const label = model.labels[i];
+    assert.ok(!components.has(label), `Fragmented bubble ${label}`);
+    components.add(label);
+    const queue = [i];
+    seen[i] = 1;
+    for (let n = 0; n < queue.length; n++) {
+      for (let side = 0; side < 4; side++) {
+        const j = neighbors[queue[n] * 8 + side];
+        if (j >= 0 && !seen[j] && model.labels[j] === label) {
+          seen[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+    assert.equal(queue.length, model.area[label]);
+  }
   const labels = model.labels.slice();
   foam.advanceFoam(model, 12);
   foam.advanceFoam(model, 720);
