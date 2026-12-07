@@ -322,39 +322,6 @@
     ctx.restore();
   }
 
-  function sampleScalarFlux(state, field, x, y, w, h, isValid, isSampleValid = isValid) {
-    const gx = x / w * state.columns - 0.5;
-    const gy = y / h * state.rows - 0.5;
-    const x0 = Math.floor(gx);
-    const y0 = Math.floor(gy);
-    const tx = gx - x0;
-    const ty = gy - y0;
-    let fluxX = 0;
-    let fluxY = 0;
-    let weightSum = 0;
-    for (let offsetY = 0; offsetY <= 1; offsetY += 1) {
-      for (let offsetX = 0; offsetX <= 1; offsetX += 1) {
-        const gridX = x0 + offsetX;
-        const gridY = y0 + offsetY;
-        if (gridX < 0 || gridX >= state.columns || gridY < 0 || gridY >= state.rows) continue;
-        const index = gridY * state.columns + gridX;
-        if (!isValid(index)) continue;
-        const center = field[index];
-        const sample = (sampleX, sampleY) => {
-          if (sampleX < 0 || sampleX >= state.columns || sampleY < 0 || sampleY >= state.rows) return center;
-          const sampleIndex = sampleY * state.columns + sampleX;
-          return isSampleValid(sampleIndex) ? field[sampleIndex] : center;
-        };
-        const weight = (offsetX ? tx : 1 - tx) * (offsetY ? ty : 1 - ty);
-        fluxX -= (sample(gridX + 1, gridY) - sample(gridX - 1, gridY)) * 0.5 * weight;
-        fluxY -= (sample(gridX, gridY + 1) - sample(gridX, gridY - 1)) * 0.5 * weight;
-        weightSum += weight;
-      }
-    }
-    if (weightSum < 1e-6) return null;
-    return { x: fluxX / weightSum, y: fluxY / weightSum };
-  }
-
   function thermalTipPairs(grid) {
     const { active, columns, rows } = grid;
     const { componentForCell, components, sites } = intrinsicDistalSites(active, columns, rows);

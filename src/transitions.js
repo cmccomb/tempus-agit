@@ -803,15 +803,14 @@
     const sourceCoverage = edgeCoverage(cross.bridge, w, h, dpr);
     const targetCoverage = edgeCoverage(state.target, w, h, dpr);
     const source = state.sourceColors, target = state.targetColors;
-    const tones = new Map(), levels = new Map();
+    const tones = new Map();
     for (const [slot, coverage] of targetCoverage) {
       const a = source.get(slot) || target.get(slot) || rgb(colors.cyanDim);
       const b = target.get(slot) || a;
       const contrast = (luma(a) - luma(ink)) * (sourceCoverage.get(slot) || 1);
-      levels.set(slot, contrast);
       tones.set(slot, tintAtContrast(ink, b, contrast / coverage));
     }
-    const anchor = { mode: state.toMode, width: state.target.edgeWidth, tones, levels, shape: state.target };
+    const anchor = { mode: state.toMode, width: state.target.edgeWidth, tones, shape: state.target };
     cross.conversion.targetColors = tones;
     cross.arrival.edgeContinuity = anchor;
     cross.arrival.exactRim = true;
