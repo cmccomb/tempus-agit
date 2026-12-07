@@ -481,15 +481,15 @@
   }
 
   function stressPalette(state, colors) {
-    const key = [colors.ink, colors.cyanDim, colors.blue, colors.sand, colors.paper].join();
+    const key = [colors.ink, colors.rampLow, colors.rampNeutral, colors.rampHigh].join();
     if (state.palette?.key === key) return state.palette;
     const rgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
-    const ink = rgb(colors.ink), low = rgb(colors.cyanDim);
+    const ink = rgb(colors.ink), low = rgb(colors.rampLow);
     const stops = [
       { at: 0, rgb: low.map((value, i) => value * 0.72 + ink[i] * 0.28) },
-      { at: 0.23, rgb: rgb(colors.blue) },
-      { at: 0.57, rgb: rgb(colors.sand) },
-      { at: 1, rgb: rgb(colors.paper) }
+      { at: 0.18, rgb: low },
+      { at: 0.5, rgb: rgb(colors.rampNeutral) },
+      { at: 1, rgb: rgb(colors.rampHigh) }
     ];
     const table = new Uint8ClampedArray(256 * 3);
     for (let i = 0; i < 256; i++) {
@@ -616,7 +616,7 @@
     ctx.drawImage(texture, 0, 0, w, h);
     ctx.restore();
     ctx.globalAlpha = 0.68;
-    ctx.strokeStyle = colors.paper;
+    ctx.strokeStyle = colors.outline;
     ctx.lineWidth = 1.1;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";

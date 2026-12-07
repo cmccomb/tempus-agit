@@ -131,7 +131,7 @@
     ctx.fillText(glyph.char, glyph.cx, geometry.baseline);
     ctx.globalAlpha = alpha;
     if (outline) {
-      ctx.strokeStyle = colors.cyan;
+      ctx.strokeStyle = colors.outline;
       ctx.lineWidth = Math.max(0.9, geometry.pitch * 0.009);
       ctx.strokeText(glyph.char, glyph.cx, geometry.baseline);
     }

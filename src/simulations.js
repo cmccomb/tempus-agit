@@ -13,7 +13,7 @@
 
   function setColorScheme(name, overrides = {}) {
     const key = Object.prototype.hasOwnProperty.call(COLOR_SCHEMES, name) ? name : "mineral";
-    Object.assign(COLORS, COLOR_SCHEMES[key], overrides);
+    Object.assign(COLORS, COLOR_SCHEMES[key], overrides, { outlineCustomized: Object.hasOwn(overrides, "outline") });
     return key;
   }
 
@@ -3513,19 +3513,19 @@
     const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
     const stressAlpha = mask.negativeSpace ? 0.54 : 0.46;
     env.legend = signedLegend("Axial member strain (%)", strainLimit * 100, [
-      [0, rgba(COLORS.cyan, baseAlpha + stressAlpha)],
-      [0.5, rgba(COLORS.cyanDim, baseAlpha)],
-      [1, rgba(COLORS.orange, baseAlpha + stressAlpha)]
+      [0, rgba(COLORS.rampLow, baseAlpha + stressAlpha)],
+      [0.5, rgba(COLORS.rampNeutral, baseAlpha)],
+      [1, rgba(COLORS.rampHigh, baseAlpha + stressAlpha)]
     ], "− compression · + tension");
 
     ctx.save();
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       const normalized = Core.clamp(Math.abs(bond.strain) / strainLimit);
-      const color = bond.strain < 0 ? COLORS.cyan : COLORS.orange;
+      const color = bond.strain < 0 ? COLORS.rampLow : COLORS.rampHigh;
       ctx.strokeStyle = bond.strut
         ? mixColor(COLORS.paper, color, normalized, 0.38 + normalized * 0.38)
-        : mixColor(COLORS.cyanDim, color, normalized, baseAlpha + normalized * stressAlpha);
+        : mixColor(COLORS.rampNeutral, color, normalized, baseAlpha + normalized * stressAlpha);
       ctx.lineWidth = bond.strut ? 0.78 + meshStrokeIncrement : memberWidth;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
       if (index % 17 === 0) {
@@ -3893,7 +3893,7 @@
         // Color is current tensile strain, not stored damage. Once a ligament
         // unloads it returns to the material tone; the open free surfaces are
         // the only crack mark.
-        material.fillStyle = mixColor(COLORS.cyanDim, COLORS.orange, stress, 0.22 + stress * 0.14);
+        material.fillStyle = mixColor(COLORS.rampNeutral, COLORS.rampHigh, stress, 0.22 + stress * 0.14);
         material.beginPath();
         face.indices.forEach((index, faceIndex) => {
           if (faceIndex === 0) material.moveTo(renderX(index), renderY(index));
@@ -3917,7 +3917,7 @@
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       if (!state.loaded.has(bond.component)) {
-        ctx.strokeStyle = rgba(COLORS.cyan, mask.negativeSpace ? 0.045 : 0.19);
+        ctx.strokeStyle = rgba(COLORS.rampLow, mask.negativeSpace ? 0.045 : 0.19);
         ctx.lineWidth = (mask.negativeSpace ? 0.65 : 0.82) + meshStrokeIncrement;
         line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
         continue;
@@ -3935,12 +3935,12 @@
       if (mask.negativeSpace) {
         // The filled faces carry the plate. Only a real island-support strut
         // remains explicit; ordinary solver bonds never become a crack mark.
-        ctx.strokeStyle = rgba(COLORS.cyanDim, 0.12 + strainLevel * 0.12);
+        ctx.strokeStyle = rgba(COLORS.rampNeutral, 0.12 + strainLevel * 0.12);
         ctx.lineWidth = memberWidth;
       } else {
         ctx.strokeStyle = bond.strut
-          ? mixColor(COLORS.paper, COLORS.orange, intensity, 0.28 + intensity * 0.48)
-          : mixColor(COLORS.cyan, COLORS.orange, intensity, 0.24 + intensity * 0.58);
+          ? mixColor(COLORS.paper, COLORS.rampHigh, intensity, 0.28 + intensity * 0.48)
+          : mixColor(COLORS.rampLow, COLORS.rampHigh, intensity, 0.24 + intensity * 0.58);
         ctx.lineWidth = bond.strut
           ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
           : memberWidth + bond.damage * 0.8;
@@ -4128,7 +4128,7 @@
 
   function seismicDisplacementColor(level) {
     const magnitude = Math.abs(level);
-    return mixColor(COLORS.cyanDim, level < 0 ? COLORS.blue : COLORS.orange,
+    return mixColor(COLORS.rampNeutral, level < 0 ? COLORS.rampLow : COLORS.rampHigh,
       magnitude, 0.22 + magnitude * 0.48);
   }
 
@@ -5349,7 +5349,7 @@
   };
   const fractureKey = {
     title: "Cohesive fracture",
-    keys: [["line", "cyan", "Intact"], ["line", "orange", "Strain or damage"], ["gap", "paper", "Failed gap"]],
+    keys: [["line", "rampLow", "Intact"], ["line", "rampHigh", "Strain or damage"], ["gap", "paper", "Failed gap"]],
     note: "Gap at damage ≥ 0.985"
   };
   const solidificationKey = {
