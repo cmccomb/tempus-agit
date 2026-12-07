@@ -16,13 +16,31 @@
     return Math.min(44, 0.10 * Math.min(w, h));
   }
 
+  function lengthFraction(magnitude, reference) {
+    return magnitude / (reference + magnitude);
+  }
+
+  // Fit the visible arrows above the footer and below the header with one
+  // length scale. Independent clipping would change the ratio between loads.
+  function gripLengthLimit(w, h, loads, reference) {
+    const maximum = lengthLimit(w, h);
+    let limit = maximum;
+    for (const { y, fy } of loads) {
+      const fraction = lengthFraction(Math.abs(fy), reference);
+      if (maximum * fraction < 2) continue;
+      const clearance = fy < 0 ? y - 14 : h - 65 - y;
+      limit = Math.min(limit, Math.max(0, clearance) / fraction);
+    }
+    return limit;
+  }
+
   // Start at the point of application and point in the direction of force on
   // the object. The reference gives half the available length. Very small
   // forces do not leave a directionally ambiguous dot. A wall contact may
   // keep the head at the actual application point if the arrow points out.
   function draw(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink, horizontalBounds }) {
     const magnitude = Math.hypot(fx, fy);
-    const length = maxLength * magnitude / (reference + magnitude);
+    const length = maxLength * lengthFraction(magnitude, reference);
     if (!(length >= 2)) return;
     const scale = length / magnitude;
     const dx = fx * scale;
@@ -71,5 +89,5 @@
     return { ...definition, keys };
   }
 
-  root.ChronoForces = { arrow, draw, drawLineLoad, legend, lengthLimit, midpoint };
+  root.ChronoForces = { arrow, draw, drawLineLoad, gripLengthLimit, legend, lengthLimit, midpoint };
 })(globalThis);
