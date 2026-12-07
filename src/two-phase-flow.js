@@ -57,7 +57,8 @@
       flatVelocity: faces(), open: new Uint8Array(face.length), byFace: new Map(), portFlows: new Map(),
       indices: [], interiorFaces: [], wetted: cells(), density: cells(), gasDensity: cells(),
       divergence: cells(), diagonal: cells(), rhs: cells(), guess: cells(),
-      residual: cells(), direction: cells(), product: cells(), donor: cells(), receiver: cells()
+      residual: cells(), direction: cells(), product: cells(), donor: cells(), receiver: cells(),
+      inversePivot: cells(), triangular: cells(), east: cells(), south: cells()
     };
   }
 
@@ -109,6 +110,11 @@
     }
   }
 
+  function portResistance(port, waterFraction) {
+    const resistance = port.resistance ?? 0;
+    return port.gasOnly ? resistance / Math.max(0.02, 1 - waterFraction) : resistance;
+  }
+
   function predictedMomentum(state, dt, wallU, wallV) {
     const { face, active, u, v, flatVelocity, predicted, cellFaces, open, byFace } = state;
     const damp = Math.exp(-state.drag * dt);
@@ -147,7 +153,7 @@
         const inward = aOpen ? -1 : 1;
         const cell = aOpen ? a : b;
         const inertia = state.density[cell] * distance * 0.5 / dt;
-        const mobility = inertia / (inertia + (port.resistance ?? 0));
+        const mobility = inertia / (inertia + portResistance(port, state.water[cell]));
         open[k] = Number.isFinite(port.velocity) ? 2 : 1;
         predicted[k] = open[k] === 2 ? inward * port.velocity
           : mobility * (damp * flatVelocity[k] + (axis ? state.gravity * dt : 0));
@@ -161,11 +167,14 @@
   function project(state, dt) {
     const { active, indices, face, density, pressure, wetted, open, byFace, predicted,
       conductance, divergence, diagonal, rhs, guess, residual, direction, product,
-      donor: preconditioned, interiorFaces } = state;
+      donor: preconditioned, interiorFaces, inversePivot, triangular, east, south, columns } = state;
     const { cellVolume } = state;
     divergence.fill(0);
     conductance.fill(0);
     interiorFaces.length = 0;
+    east.fill(0);
+    south.fill(0);
+    inversePivot.fill(0);
     diagonal.fill(0);
     rhs.fill(0);
     for (let k = 0; k < face.length; k++) {
@@ -181,9 +190,12 @@
       conductance[k] = 0;
       if (open[k] !== 1) continue;
       const correction = aOpen && bOpen ? dt / ((density[a] + density[b]) * 0.5 * distance)
-        : 1 / (density[cell] * distance * 0.5 / dt + (port.resistance ?? 0));
+        : 1 / (density[cell] * distance * 0.5 / dt + portResistance(port, state.water[cell]));
       conductance[k] = correction * area;
-      if (aOpen && bOpen) interiorFaces.push(k);
+      if (aOpen && bOpen) {
+        interiorFaces.push(k);
+        (face[k].axis ? south : east)[a] = -conductance[k];
+      }
       if (aOpen) diagonal[a] += conductance[k];
       if (bOpen) diagonal[b] += conductance[k];
       if (port) rhs[cell] += conductance[k] * (port.pressurePa - atmospherePa);
@@ -195,6 +207,33 @@
       rhs[i] += storage * old - divergence[i];
       guess[i] = old;
     }
+    // Modified incomplete Cholesky on the five-point stencil. This preserves
+    // the near-null pressure mode in low-Mach air, where diagonal-only PCG
+    // leaves small divergence errors large enough to corrupt gas transport.
+    for (const i of indices) {
+      const l = i - 1;
+      const t = i - columns;
+      const left = (east[l] || 0) * (inversePivot[l] || 0);
+      const top = (south[t] || 0) * (inversePivot[t] || 0);
+      const correction = left * (south[l] || 0) * (inversePivot[l] || 0)
+        + top * (east[t] || 0) * (inversePivot[t] || 0);
+      const pivot = diagonal[i] - left * left - top * top - 0.97 * correction;
+      inversePivot[i] = 1 / Math.sqrt(Math.max(tiny, pivot < 0.25 * diagonal[i] ? diagonal[i] : pivot));
+    }
+    function precondition() {
+      for (const i of indices) {
+        const l = i - 1;
+        const t = i - columns;
+        triangular[i] = (residual[i] - (east[l] || 0) * (inversePivot[l] || 0) * (triangular[l] || 0)
+          - (south[t] || 0) * (inversePivot[t] || 0) * (triangular[t] || 0)) * inversePivot[i];
+      }
+      for (let k = indices.length - 1; k >= 0; k--) {
+        const i = indices[k];
+        preconditioned[i] = (triangular[i] - inversePivot[i]
+          * (east[i] * (preconditioned[i + 1] || 0) + south[i] * (preconditioned[i + columns] || 0))) * inversePivot[i];
+      }
+    }
+
     function apply(x, out) {
       for (const i of indices) out[i] = diagonal[i] * x[i];
       for (const k of interiorFaces) {
@@ -209,10 +248,12 @@
     let source = 0;
     for (const i of indices) {
       residual[i] = rhs[i] - product[i];
-      preconditioned[i] = residual[i] / Math.max(tiny, diagonal[i]);
+      source += rhs[i] ** 2 / Math.max(tiny, diagonal[i]);
+    }
+    precondition();
+    for (const i of indices) {
       direction[i] = preconditioned[i];
       rr += residual[i] * preconditioned[i];
-      source += rhs[i] ** 2 / Math.max(tiny, diagonal[i]);
     }
     let iteration = 0;
     const threshold = Math.max(1e-14, source * 1e-12);
@@ -226,9 +267,9 @@
       for (const i of indices) {
         guess[i] += step * direction[i];
         residual[i] -= step * product[i];
-        preconditioned[i] = residual[i] / Math.max(tiny, diagonal[i]);
-        nextRR += residual[i] * preconditioned[i];
       }
+      precondition();
+      for (const i of indices) nextRR += residual[i] * preconditioned[i];
       const ratio = nextRR / rr;
       for (const i of indices) direction[i] = preconditioned[i] + ratio * direction[i];
       rr = nextRR;
@@ -264,6 +305,10 @@
       flux, waterFlux, gasFlux, donor, receiver } = state;
     donor.fill(0);
     for (let k = 0; k < face.length; k++) {
+      if (!flux[k]) {
+        waterFlux[k] = 0;
+        continue;
+      }
       const { a, b, axis } = face[k];
       const port = byFace.get(k);
       const positive = flux[k] >= 0;
@@ -303,7 +348,8 @@
         const amount = waterFlux[k];
         if (!amount) continue;
         const { a, b } = face[k];
-        const [from, to] = amount > 0 ? [a, b] : [b, a];
+        const from = amount > 0 ? a : b;
+        const to = amount > 0 ? b : a;
         if (active[from]) donor[from] += Math.abs(amount);
         if (active[to]) receiver[to] += Math.abs(amount);
       }
@@ -325,6 +371,10 @@
     }
     donor.fill(0);
     for (let k = 0; k < face.length; k++) {
+      if (!flux[k]) {
+        gasFlux[k] = 0;
+        continue;
+      }
       const { a, b } = face[k];
       const port = byFace.get(k);
       const from = flux[k] >= 0 ? a : b;
