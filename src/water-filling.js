@@ -540,9 +540,9 @@
     paint.clearRect(0, 0, canvas.width, canvas.height);
     paint.save();
     paint.translate(left - leftPx, top - topPx);
-    paint.fillStyle = colors.ink;
+    paint.fillStyle = colors.pocketGas;
     paint.fillRect(0, 0, columns * cell, rows * cell);
-    paint.fillStyle = colors.blue;
+    paint.fillStyle = colors.waterLiquid;
     paint.beginPath();
     let occupied = 0;
     let amount = 0;
@@ -604,7 +604,7 @@
       const end = volume.y - mask.pitch * 0.060;
       nozzle(overlay, volume.x, end - mask.pitch * 0.18, end, neck, colors, flowing);
       if (!flowing) continue;
-      overlay.strokeStyle = colors.cyan;
+      overlay.strokeStyle = colors.outline;
       overlay.lineWidth = neck * 0.64;
       overlay.beginPath();
       line(overlay, volume.x, end, volume.x, volume.y);
@@ -669,8 +669,8 @@
         })),
         inletRate: state.volumes.reduce((sum, v) => sum + v.rate, 0) },
       readout: `PRESSURE-DRIVEN FRONTS · ISOTHERMAL AIR\nWATER ${(100 * occupied / capacity).toFixed(0)}% · TRAPPED AIR ${(100 * trappedVolume / capacity).toFixed(0)}% \n${dryOutlets}/${state.volumes.length} DRY MEMBRANE VENTS · AIR +${maxGauge.toFixed(1)} KPA · SUPPLY +${state.inletGauge} KPA`,
-      legend: { title: "Numeral filling", keys: [["square", colors.blue, "Water"], ["square", colors.ink, "Air"],
-        ["outline", colors.cyan, "Vessel wall"], ["line", colors.paper, "Water–air interface"],
+      legend: { title: "Numeral filling", keys: [["square", colors.waterLiquid, "Water"], ["square", colors.pocketGas, "Air"],
+        ["outline", colors.outline, "Vessel wall"], ["line", colors.paper, "Water–air interface"],
         ["line", colors.sand, "Gas-only membrane vent"]] }
     };
   }
@@ -712,7 +712,7 @@
     const surface = tank.surface * unit;
     ctx.save();
     if (tank.volume > 0) {
-      ctx.fillStyle = colors.blue;
+      ctx.fillStyle = colors.waterLiquid;
       ctx.globalAlpha = 0.65;
       ctx.fillRect(0, surface, w, bottom * unit - surface);
       ctx.globalAlpha = 0.84;
@@ -749,7 +749,7 @@
       ctx.strokeRect(...shoe);
       ctx.translate(-body.originX * unit, -body.originY * unit);
       // Rigid material covers the bath. The void paint comes from the solver.
-      root.CoupledMotion.plate(ctx, geo, body.glyph, { cyan: colors.cyan, cyanDim: colors.ink });
+      root.CoupledMotion.plate(ctx, geo, body.glyph, { cyan: colors.outline, cyanDim: colors.ink });
       ctx.restore();
       drawChain(ctx, body, bottom, unit, colors);
     }
@@ -795,8 +795,8 @@
         volume: tank.volume, massResidual: tank.residual, airModel: "planar-pocket-hydrostatics", metresPerPitch: root.TankAir.metresPerPitch,
         densityRatio: bodyDensity, pitchPx: unit, time, bodies: values },
       readout: `PLANAR FILLING TANK · AIR DISPLACEMENT + RIGID-BODY BUOYANCY\n${floating}/${values.length} OFF RESTS · ${taut}/${values.length} TETHERS IN TENSION · ${retained.length} RETAINED AIR POCKETS`,
-      legend: { title: "Filling tank", keys: [["square", colors.blue, "Water"], ["line", colors.paper, "Water surface"],
-        ["outline", colors.cyan, "Rigid numeral"], ["outline", colors.paper, "Retained air"], ["line", colors.orange, "Bottom tether"]] }
+      legend: { title: "Filling tank", keys: [["square", colors.waterLiquid, "Water"], ["line", colors.paper, "Water surface"],
+        ["outline", colors.outline, "Rigid numeral"], ["square", colors.pocketGas, "Retained air"], ["line", colors.orange, "Bottom tether"]] }
     };
   }
 

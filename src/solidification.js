@@ -396,23 +396,20 @@
     const { state, view, sheen } = instance;
     const { grid, time, liquidus, orientations, labels, parent, edges, sites, counters } = state;
     const t = 60 * progress;
-    const frameChanged = t !== view.time || view.palette !== colors.cyan;
+    const palette = [colors.liquidHot, colors.liquidCool, colors.grainAccent,
+      colors.grainBoundary, colors.phaseFront].join(":");
+    const frameChanged = t !== view.time || view.palette !== palette;
     const opacity = bath ? 1 : root.CoupledMotion.apparatusOpacity(progress);
     if (frameChanged) {
       const { cells, pixels, layer } = view;
-      if (view.palette !== colors.cyan) {
-        const palettes = {
-          core: [colors.sand, colors.violet, colors.sand, colors.cyan],
-          columnar: [colors.cyan, colors.blue, colors.paper, colors.cyan],
-          rim: [colors.violet, colors.sand, colors.blue, colors.paper]
-        };
-        view.hot = channels(colors.orange);
-        view.cool = channels(colors.violet);
+      if (view.palette !== palette) {
+        view.hot = channels(colors.liquidHot);
+        view.cool = channels(colors.liquidCool);
+        const grain = channels(colors.grainAccent);
         view.grainTints = orientations.map((angle, i) => {
-          const tones = palettes[sites[i].family];
-          return channels(tones[i % tones.length]).map(
-            (value) => value * (0.72 + 0.2 * Math.sin(1.8 + 6 * angle + i * 2.4))
-          );
+          const facet = 0.66 + 0.29 * Math.cos(2 * angle - 0.8) ** 2;
+          const identity = 0.77 + 0.23 * (0.5 + 0.5 * Math.sin(1.8 + i * 2.4));
+          return grain.map(value => value * facet * identity);
         });
       }
       const { hot, cool, grainTints } = view;
@@ -481,11 +478,11 @@
         if (atBoundary) boundaryEdges++;
       }
       layer.lineCap = "round";
-      layer.strokeStyle = colors.ink;
+      layer.strokeStyle = colors.grainBoundary;
       layer.globalAlpha = 0.9;
       layer.lineWidth = Math.max(1.18, grid.cell * 0.61);
       layer.stroke(boundaries);
-      layer.strokeStyle = colors.paper;
+      layer.strokeStyle = colors.phaseFront;
       layer.globalAlpha = 0.86;
       layer.lineWidth = Math.max(1.05, grid.cell * 0.55);
       layer.stroke(front);
@@ -495,7 +492,7 @@
       layer.restore();
 
       view.time = t;
-      view.palette = colors.cyan;
+      view.palette = palette;
       view.values = {
         cells: grid.cells.length,
         solid,

@@ -4847,7 +4847,7 @@
       const motion = Core.clamp(Math.hypot(particle.vx, particle.vy) / Math.max(4, state.maximumSpeed * 0.72));
       ctx.fillStyle = particle.accent
         ? rgba(COLORS.orange, 0.80 + motion * 0.18)
-        : rgba(COLORS.sand, 0.58 + motion * 0.32);
+        : rgba(COLORS.particle, 0.58 + motion * 0.32);
       ctx.beginPath();
       ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
       ctx.fill();
@@ -4859,7 +4859,7 @@
       ctx.fill();
     }
     const outlineAlpha = 0.42;
-    drawSmoothMaskContour(ctx, contours, rgba(COLORS.paper, outlineAlpha), skipsOutlet);
+    drawSmoothMaskContour(ctx, contours, rgba(COLORS.outline, outlineAlpha), skipsOutlet);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.28);
     ctx.lineWidth = 0.85;
     line(ctx, state.groundLeft, state.groundY + 0.5, state.groundRight, state.groundY + 0.5);
@@ -5065,13 +5065,13 @@
       const speedLevel = Core.clamp(speed / Math.max(4, state.maximumSpeed * 0.72));
       ctx.fillStyle = particle.accent
         ? rgba(COLORS.orange, 0.6 + speedLevel * 0.3)
-        : rgba(COLORS.sand, 0.4 + speedLevel * 0.4);
+        : rgba(COLORS.particle, 0.4 + speedLevel * 0.4);
       ctx.beginPath();
       ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
       ctx.fill();
     }
     const outlineAlpha = 0.54;
-    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.paper, outlineAlpha));
+    drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.outline, outlineAlpha));
     ctx.restore();
     simulationTelemetry.granularflow = {
       catchingUp: state.catchingUp,
@@ -5354,8 +5354,8 @@
   };
   const solidificationKey = {
     title: "Solidification",
-    keys: [["square", "orange", "Warm liquid"], ["square", "violet", "Cool liquid"], ["line", "paper", "Freezing front"],
-      ["outline", "sand", "Separate grains"]]
+    keys: [["square", "liquidHot", "Warm liquid"], ["square", "liquidCool", "Cool liquid"], ["line", "phaseFront", "Freezing front"],
+      ["square", "grainAccent", "Grain interiors"], ["line", "grainBoundary", "Grain boundaries"]]
   };
   const keyedLegends = {
     reaction: reactionKey,
@@ -5364,12 +5364,12 @@
     voidfracture: fractureKey,
     granular: {
       title: "Granular vessel",
-      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral wall"], ["line", "sandDark", "Collector"]],
+      keys: [["dot", "particle", "Grains"], ["line", "outline", "Numeral wall"], ["line", "sandDark", "Collector"]],
       note: "Brighter grains move faster"
     },
     granularflow: {
       title: "Granular stream",
-      keys: [["dot", "sand", "Grains"], ["line", "paper", "Numeral obstacle"], ["line", "sandDark", "Collector"]],
+      keys: [["dot", "particle", "Grains"], ["line", "outline", "Numeral obstacle"], ["line", "sandDark", "Collector"]],
       note: "Brighter grains move faster"
     },
     springchain: {
@@ -5387,7 +5387,7 @@
     },
     foam: {
       title: "Soap foam",
-      keys: [["line", "cyan", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "blue", "Other bubbles"]],
+      keys: [["line", "foamFilm", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "foamCell", "Other bubbles"]],
       note: "Warmth increases below 72% of starting area"
     },
     magneticfield: {
