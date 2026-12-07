@@ -4231,225 +4231,25 @@
     return readout.replace("EQUILIBRATED COHESIVE NUMERAL LATTICES", "COHESIVE PLATE FRACTURE FROM NUMERAL-VOID STRESS CONCENTRATIONS");
   }
 
-  let seismicSolverCache = null;
-  const seismicModelWidthM = 0.24;
-
   function seismicDisplacementColor(level) {
     const magnitude = Math.abs(level);
     return mixColor(COLORS.rampNeutral, level < 0 ? COLORS.rampLow : COLORS.rampHigh,
       magnitude, 0.22 + magnitude * 0.48);
   }
 
-  const shakeDriveHz = 1;
-  const shakeDriveAmplitude = 0.11;
-
-  function groundMotion(timeSeconds, seed) {
-    const phase = seeded(seed, 0, "ground-motion-phase") * TAU;
-    const rise = Core.smoothstep(0, 4, timeSeconds);
-    const fall = 1 - Core.smoothstep(53, 60, timeSeconds);
-    const envelope = rise * fall;
-    const displacement = envelope * shakeDriveAmplitude * Math.sin(TAU * shakeDriveHz * timeSeconds + phase);
-    return { displacement, envelope };
-  }
-
-  function createSeismicSolver(mask, seed, w, h) {
-    const columns = 192;
-    const rows = Math.max(96, Math.round(columns * h / w));
-    const grid = buildMaskGrid(mask, w, h, columns, rows);
-    const base = new Uint8Array(grid.active.length);
-    const componentForCell = new Int16Array(grid.active.length);
-    componentForCell.fill(-1);
-    const components = connectedGridComponents(grid.active, columns, rows).map((cells) => {
-      const xs = cells.map((cell) => cell % columns);
-      const ys = cells.map((cell) => Math.floor(cell / columns));
-      const component = {
-        cells,
-        left: Math.min(...xs),
-        right: Math.max(...xs),
-        top: Math.min(...ys),
-        bottom: Math.max(...ys)
-      };
-      for (const cell of cells) {
-        if (Math.floor(cell / columns) >= component.bottom - 2) base[cell] = 1;
-      }
-      return component;
-    });
-    const referenceHeight = Math.max(1, ...components.map((component) => component.bottom - component.top + 1));
-    const dampingRatio = 0.08;
-    const modes = components.map((component, componentIndex) => {
-      for (const cell of component.cells) componentForCell[cell] = componentIndex;
-      const height = Math.max(1, component.bottom - component.top + 1);
-      const naturalFrequency = Core.clamp(0.93 * referenceHeight / height, 0.82, 1.18);
-      return {
-        naturalFrequency,
-        dampedFrequency: naturalFrequency * Math.sqrt(1 - dampingRatio * dampingRatio),
-        displacement: 0,
-        velocity: 0
-      };
-    });
-    const driveOmega = TAU * shakeDriveHz;
-    const colorDisplacementRange = Math.max(0.12, ...modes.map((mode) => {
-      const naturalOmega = TAU * mode.naturalFrequency;
-      const forcingAmplitude = 4 / Math.PI * shakeDriveAmplitude * driveOmega * driveOmega;
-      const dynamicStiffness = Math.hypot(
-        naturalOmega * naturalOmega - driveOmega * driveOmega,
-        2 * dampingRatio * naturalOmega * driveOmega
-      );
-      return forcingAmplitude / Math.max(1e-6, dynamicStiffness) * 1.15;
-    }));
-    return {
-      key: `${seed}:${w}:${h}`,
-      seed,
-      ...grid,
-      base,
-      components,
-      componentForCell,
-      modes,
-      dampingRatio,
-      driveFrequency: shakeDriveHz,
-      colorDisplacementRange,
-      current: new Float32Array(grid.active.length),
-      previous: new Float32Array(grid.active.length),
-      dt: 1 / 120,
-      totalSteps: 7200,
-      step: 0,
-      progress: 0,
-      baseDisplacement: 0,
-      baseAccelerationG: 0,
-      maximumDisplacement: 0,
-      minimumSignedDisplacement: 0,
-      maximumSignedDisplacement: 0,
-      maximumStrain: 0
-    };
-  }
-
-  function seismicState(mask, seed, w, h, progress) {
-    const key = `${seed}:${w}:${h}`;
-    if (!seismicSolverCache || seismicSolverCache.key !== key || progress < seismicSolverCache.progress) {
-      seismicSolverCache = createSeismicSolver(mask, seed, w, h);
-    }
-    const state = seismicSolverCache;
-    const targetStep = Math.floor(Core.clamp(progress) * state.totalSteps);
-    while (state.step < targetStep) {
-      const time = (state.step + 1) * state.dt;
-      const previousMotion = groundMotion(time - state.dt, seed);
-      const motion = groundMotion(time, seed);
-      const nextMotion = groundMotion(time + state.dt, seed);
-      const baseAccelerationPx = (nextMotion.displacement - 2 * motion.displacement + previousMotion.displacement)
-        / (state.dt * state.dt);
-      for (const mode of state.modes) {
-        const omega = TAU * mode.naturalFrequency;
-        const acceleration = -4 / Math.PI * baseAccelerationPx
-          - 2 * state.dampingRatio * omega * mode.velocity
-          - omega * omega * mode.displacement;
-        mode.velocity += acceleration * state.dt;
-        mode.displacement += mode.velocity * state.dt;
-      }
-      state.baseDisplacement = motion.displacement;
-      state.baseAccelerationG = baseAccelerationPx * (seismicModelWidthM / w) / 9.80665;
-      state.step += 1;
-    }
-    let maximumDisplacement = 0;
-    let minimumSignedDisplacement = Infinity;
-    let maximumSignedDisplacement = -Infinity;
-    let maximumStrain = 0;
-    const cellHeight = h / state.rows;
-    for (let cell = 0; cell < state.active.length; cell += 1) {
-      if (!state.active[cell]) continue;
-      const componentIndex = state.componentForCell[cell];
-      const component = state.components[componentIndex];
-      const mode = state.modes[componentIndex];
-      const y = Math.floor(cell / state.columns);
-      const normalizedHeight = Core.clamp((component.bottom - y) / Math.max(1, component.bottom - component.top));
-      const shape = Math.sin(Math.PI * 0.5 * normalizedHeight);
-      state.current[cell] = shape * mode.displacement;
-      state.previous[cell] = shape * (mode.displacement - mode.velocity / 60);
-      maximumDisplacement = Math.max(maximumDisplacement, Math.abs(state.current[cell]));
-      minimumSignedDisplacement = Math.min(minimumSignedDisplacement, state.current[cell]);
-      maximumSignedDisplacement = Math.max(maximumSignedDisplacement, state.current[cell]);
-      maximumStrain = Math.max(
-        maximumStrain,
-        Math.abs(mode.displacement) * Math.PI / (2 * Math.max(cellHeight, component.bottom - component.top + 1) * cellHeight)
-      );
-    }
-    state.maximumDisplacement = maximumDisplacement;
-    state.minimumSignedDisplacement = Number.isFinite(minimumSignedDisplacement) ? minimumSignedDisplacement : 0;
-    state.maximumSignedDisplacement = Number.isFinite(maximumSignedDisplacement) ? maximumSignedDisplacement : 0;
-    state.maximumStrain = maximumStrain;
-    state.progress = progress;
-    return state;
-  }
-
-  function drawSeismic(env) {
-    const { ctx, fg, w, h, progress, mask, seed } = env;
-    const highlightCtx = fg || ctx;
-    const state = seismicState(mask, seed, w, h, progress);
-    prepareScene(env, "seismic");
-    const motionScale = 22;
-    const cellWidth = w / state.columns;
-    const cellHeight = h / state.rows;
-    const baseShift = state.baseDisplacement * motionScale;
-    const modelMmPerPx = 1000 * seismicModelWidthM / w;
-    const rangeMm = state.colorDisplacementRange * modelMmPerPx;
-    env.legend = signedLegend("Lateral displacement (model mm)", rangeMm,
-      [-1, 0, 1].map(level => [(level + 1) * 0.5, seismicDisplacementColor(level)]),
-      "Relative to the base · left / right");
-    if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.active, shiftX: cell => baseShift + state.current[cell] * motionScale
-    });
-    ctx.save();
-    for (let y = 0; y < state.rows; y += 1) {
-      for (let x = 0; x < state.columns; x += 1) {
-        const index = y * state.columns + x;
-        if (!state.active[index]) continue;
-        const displacement = state.current[index];
-        const signedLevel = Core.clamp(displacement / state.colorDisplacementRange, -1, 1);
-        ctx.fillStyle = seismicDisplacementColor(signedLevel);
-        ctx.fillRect(
-          x * cellWidth + baseShift + displacement * motionScale,
-          y * cellHeight,
-          cellWidth + 0.7,
-          cellHeight + 0.7
-        );
-      }
-    }
-    ctx.restore();
-
-    highlightCtx.save();
-    highlightCtx.strokeStyle = rgba(COLORS.paper, 0.34);
-    highlightCtx.fillStyle = rgba(COLORS.paper, 0.09);
-    highlightCtx.lineWidth = 1;
-    for (const component of state.components) {
-      if (component.bottom - component.top < state.rows * 0.08) continue;
-      const left = component.left * cellWidth;
-      const right = (component.right + 1) * cellWidth;
-      const tableY = (component.bottom + 1) * cellHeight + 15;
-      highlightCtx.fillRect(left - 10 + baseShift, tableY, right - left + 20, 6);
-      line(highlightCtx, left - 14, tableY + 10, right + 14, tableY + 10);
-      const direction = state.baseDisplacement >= 0 ? 1 : -1;
-      highlightCtx.strokeStyle = rgba(COLORS.cyan, 0.56);
-      arrow(highlightCtx, (left + right) * 0.5 - direction * 22 + baseShift, tableY + 25,
-        (left + right) * 0.5 + direction * 22 + baseShift, tableY + 25, 7);
-      highlightCtx.strokeStyle = rgba(COLORS.paper, 0.34);
-    }
-    highlightCtx.restore();
-    const fundamentalFrequency = Math.min(...state.modes.map((mode) => mode.dampedFrequency));
-    simulationTelemetry.seismic = {
-      freeDecayFrequencyHz: fundamentalFrequency,
-      driveFrequencyHz: state.driveFrequency,
-      highFrequencyAmplitudeRatio: 0,
-      baseDisplacement: state.baseDisplacement,
-      signedColorQuantity: "relativeDisplacement",
-      signedColorRange: state.colorDisplacementRange,
-      signedColorNeutral: 0,
-      signedResponseMinimum: state.minimumSignedDisplacement,
-      signedResponseMaximum: state.maximumSignedDisplacement,
-      colorScaleMm: rangeMm,
-      minimumMm: state.minimumSignedDisplacement * modelMmPerPx,
-      maximumMm: state.maximumSignedDisplacement * modelMmPerPx,
-      modelMmPerPx
-    };
-    return `FIRST-MODE SHEAR CONTINUUM · BASE EXCITATION ${state.driveFrequency.toFixed(3)} Hz · FREE-DECAY f₁ ${fundamentalFrequency.toFixed(2)} Hz · MOTION ×${motionScale}\nBASE ${(state.baseDisplacement * modelMmPerPx).toFixed(3)} mm · ag ${state.baseAccelerationG.toFixed(4)} g\nRELATIVE LATERAL RANGE ${(state.minimumSignedDisplacement * modelMmPerPx).toFixed(3)} TO ${(state.maximumSignedDisplacement * modelMmPerPx).toFixed(3)} MODEL mm`;
+  function drawShakeTable(env) {
+    prepareScene(env, env.mode);
+    const displacementView = env.mode === "seismic";
+    const { values, readout, legend } = globalThis.SoftStructures.drawShear(
+      env, COLORS, displacementView ? seismicDisplacementColor : null
+    );
+    env.legend = displacementView
+      ? signedLegend("Lateral displacement (%H)", 100 * values.signedColorRange,
+        [-1, 0, 1].map(level => [(level + 1) * 0.5, seismicDisplacementColor(level)]),
+        "Relative to base · H = tallest digit")
+      : legend;
+    simulationTelemetry[env.mode] = values;
+    return readout;
   }
 
   let granularSolverCache = null;
@@ -5440,7 +5240,7 @@
     foam: experimentDrawer(globalThis.NumeralFoam.draw),
     solidification: experimentDrawer(globalThis.DirectionalSolidification.draw),
     solidificationfield: experimentDrawer(globalThis.DirectionalSolidification.drawExternal),
-    seismic: drawSeismic,
+    seismic: drawShakeTable,
     voidcompression: drawVoidCompression,
     voidfracture: drawVoidFracture,
     structural: drawStructural,
@@ -5449,11 +5249,7 @@
     softstructural: drawSoftStructure("softstructural", false, false),
     softvoidfracture: drawSoftStructure("softvoidfracture", true, true),
     softfracture: drawSoftStructure("softfracture", false, true),
-    softseismic: experimentDrawer((env, colors) => {
-      prepareScene(env, "softseismic");
-      const state = seismicState(env.mask, env.seed, env.w, env.h, env.progress);
-      return globalThis.SoftStructures.drawShear(env, colors, state);
-    }),
+    softseismic: drawShakeTable,
     granular: drawGranular,
     granularflow: drawGranularFlow,
     electrostatics: drawElectrostatics

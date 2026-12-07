@@ -222,8 +222,8 @@
     if (env.rimShape) return env.rimShape;
     const { mask, w, h, geometry } = env;
     let grid, lattice, cells;
-    const rounded = !geometry.mesh && !geometry.shiftX && mask.contours
-      && (geometry.wall || geometry.rim || !geometry.grid);
+    const rounded = geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
+      && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
     // A rounded rim depicts the design silhouette. Solver/contact geometry
     // remains the mode's original physical sample when it differs.
     if (geometry.mesh) {
@@ -249,7 +249,7 @@
       const origin = geometry.pitch ? Math.floor(pitch / 2) - pitch / 2 : 0;
       grid = sampledGrid(geometry.wall || mask, w, h, pitch, pitch, origin, origin);
     }
-    let boundaries = rounded ? mask.contours.map(loop => loop.map(point => ({ ...point })))
+    let boundaries = rounded ? rounded.map(loop => loop.map(point => ({ ...point })))
       : lattice?.triangles.length ? triangleLoops(lattice.triangles) : gridLoops(grid);
     if (geometry.wall && !rounded) {
       // Smooth over the small sampling stair steps of the contact mask. Each
@@ -914,7 +914,11 @@
       const a = sourceColors.get(slot) || state.targetColors.get(slot);
       const b = state.targetColors.get(slot) || a;
       const tone = blendColor(a, b, morph);
-      if (curves.field && ((morph > 0 && morph < 1) || recover < 1)) {
+      if (morph === 0 && state.source.continuum && !state.source.plate) {
+        // A material skin can recover along its captured displacement without
+        // resampling on the contour-morph grid, including its inner loops.
+        contours(ctx, curves.source, 1 - recover);
+      } else if (curves.field && ((morph > 0 && morph < 1) || recover < 1)) {
         Smooth.trace(ctx, curves.field, morph, recover);
       } else if (morph === 0) contours(ctx, curves.source, 1 - recover);
       else if (morph === 1) contours(ctx, curves.target, 1);

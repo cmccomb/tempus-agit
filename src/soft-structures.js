@@ -9,7 +9,6 @@
   const compressionStrain = 0.042;
   const plateTraction = 0.012;
   const tensionStrain = 0.055;
-  const shearMotionScale = 22;
   const planeStressLimit = 0.08;
   const scenes = new WeakMap();
 
@@ -829,76 +828,170 @@
   }
 
   const shearScenes = new WeakMap();
-  function drawShear(env, colors, state) {
-    const { mask, ctx, fg, w, h, geometry } = env;
-    let soft = shearScenes.get(mask);
-    if (!soft) {
-      const spacing = Math.max(3, mask.bounds.height / 34);
-      const mesh = sampleMesh(mask, spacing, null);
-      const { edges, regions, regionForNode } = topology(mesh.nodes, mesh.triangles);
-      const cellWidth = w / state.columns, cellHeight = h / state.rows;
-      const modeForRegion = regions.map(region => {
-        const cx = (region.left + region.right) / 2, cy = (region.top + region.bottom) / 2;
-        let best = 0, closest = Infinity;
-        state.components.forEach((component, i) => {
-          const dx = cx - (component.left + component.right + 1) * 0.5 * cellWidth;
-          const dy = cy - (component.top + component.bottom + 1) * 0.5 * cellHeight;
-          if (dx * dx + dy * dy < closest) {
-            closest = dx * dx + dy * dy;
-            best = i;
-          }
-        });
-        return best;
-      });
-      const unitShape = mesh.nodes.map(({ y }, i) => {
-        const region = regions[regionForNode[i]];
-        return Math.sin(Math.PI * 0.5 * (region.bottom - y) / Math.max(1, region.bottom - region.top));
-      });
-      const stressFactors = mesh.triangles.map(ids => {
-        const region = regions[regionForNode[ids[0]]];
-        const height = Math.max(1, region.bottom - region.top);
-        const centroid = ids.reduce((sum, i) => sum + mesh.nodes[i].y, 0) / 3;
-        return Math.PI / (2 * height) * Math.cos(Math.PI * 0.5 * (region.bottom - centroid) / height);
-      });
-      const referenceHeight = Math.max(1, ...regions.map(region => region.bottom - region.top));
-      const stressLimit = Math.max(0.003, Math.round(1000 * state.colorDisplacementRange * Math.PI / (2 * referenceHeight)) / 1000);
-      soft = { ...mesh, regions, regionForNode, modeForRegion, unitShape, stressFactors, stressLimit,
-        seamEdges: [], boundary: edges.filter(edge => !edge.shared).map(edge => [edge.from, edge.to]) };
-      shearScenes.set(mask, soft);
-    }
-    const baseShift = state.baseDisplacement * shearMotionScale;
-    const shiftX = i => baseShift + soft.unitShape[i] * state.modes[soft.modeForRegion[soft.regionForNode[i]]].displacement * shearMotionScale;
-    const x = Float64Array.from(soft.nodes, (p, i) => p.x + shiftX(i));
-    const y = Float64Array.from(soft.nodes, p => p.y);
-    // For the prescribed shear shape, tau / G equals du_x/dy, with the
-    // unamplified modal amplitude. Rigid table translation contributes zero.
-    const stress = Float32Array.from(soft.stressFactors, (factor, i) => {
-      const node = soft.triangles[i][0];
-      const amplitude = state.modes[soft.modeForRegion[soft.regionForNode[node]]].displacement;
-      return Math.abs(amplitude * factor);
+  const shearMotionScale = 22;
+  const shearDriveHz = 1;
+  const shearDamping = 0.08;
+  const shearStep = 1 / 120;
+  // The model has no calibrated length. Express its previous 0.11-unit drive
+  // on a 240-unit reference specimen and report displacements as fractions of H.
+  const shearDriveAmplitude = 0.11 / 240;
+  const shearDriveOmega = 2 * Math.PI * shearDriveHz;
+  const shearParticipation = 4 / Math.PI;
+
+  function shearScene(env) {
+    const { mask } = env;
+    if (shearScenes.has(mask)) return shearScenes.get(mask);
+    const { loops } = globalThis.ChronoTransitions.capture({ ...env, geometry: {} });
+    const regions = mask.slots.filter(slot => slot.index != null).flatMap(({ index }) => {
+      const boundaries = loops.filter(loop => loop.slot === index).map(loop =>
+        loop.points.flatMap((point, i) => {
+          // Sample long straight runs too. They bend under the sinusoidal warp.
+          const next = loop.points[(i + 1) % loop.points.length];
+          const count = Math.max(1, Math.ceil(Math.hypot(next.x - point.x, next.y - point.y) / 4));
+          return Array.from({ length: count }, (_, part) => ({
+            x: point.x + (next.x - point.x) * part / count,
+            y: point.y + (next.y - point.y) * part / count
+          }));
+        })
+      );
+      const points = boundaries.flat();
+      if (!points.length) return [];
+      const xs = points.map(point => point.x), ys = points.map(point => point.y);
+      const top = Math.min(...ys), bottom = Math.max(...ys);
+      return [{ index, boundaries, left: Math.min(...xs), right: Math.max(...xs), top, bottom,
+        height: Math.max(1, bottom - top) }];
     });
-    const stressMax = stress.reduce((max, value) => Math.max(max, value), 0);
-    const palette = paintSurface(ctx, soft, { x, y }, stress, soft.stressLimit, [], colors, w, h);
-    const fixtureCtx = fg || ctx;
-    fixtureCtx.save();
-    fixtureCtx.lineWidth = 1;
-    for (const region of soft.regions) {
-      if (region.bottom - region.top < mask.bounds.height * 0.35) continue;
-      fixturePlate(fixtureCtx, region.left + baseShift - 9, region.right + baseShift + 9, region.bottom + 4, colors);
+    const referenceHeight = Math.max(1, ...regions.map(region => region.height));
+    const modes = regions.map(region => {
+      const frequency = Core.clamp(0.93 * referenceHeight / region.height, 0.82, 1.18);
+      const omega = 2 * Math.PI * frequency;
+      const stiffness = Math.hypot(omega * omega - shearDriveOmega * shearDriveOmega,
+        2 * shearDamping * omega * shearDriveOmega);
+      const response = shearParticipation * shearDriveAmplitude * shearDriveOmega ** 2 / stiffness;
+      return { region, frequency, omega, limit: 1.15 * response, displacement: 0, velocity: 0 };
+    });
+    const displacementLimit = Math.max(0.12 / 240, ...modes.map(mode => mode.limit));
+    const stressLimit = Math.max(0.003, ...modes.map(({ region, limit }) =>
+      limit * Math.PI * 0.5 * referenceHeight / region.height
+    ));
+    const state = { modes, referenceHeight, displacementLimit, stressLimit, step: 0, base: 0,
+      boundaries: regions.flatMap(region => region.boundaries) };
+    shearScenes.set(mask, state);
+    return state;
+  }
+
+  function sampleShear(state, env) {
+    // Both display quantities use the original seismic phase for this clock minute.
+    const minute = Core.bucketFor(env.nowMs, "minute");
+    const seed = Core.hashString(`seismic:${minute}:${env.mask.text}`);
+    const step = Math.floor(Core.clamp(env.progress) * 60 / shearStep + 1e-8);
+    if (state.seed !== seed || step < state.step) {
+      state.seed = seed;
+      state.phase = Core.random01(Core.hashString(`${seed}:0:ground-motion-phase`)) * 2 * Math.PI;
+      state.step = 0;
+      state.base = 0;
+      for (const mode of state.modes) {
+        mode.displacement = 0;
+        mode.velocity = 0;
+      }
     }
-    fixtureCtx.restore();
-    if (geometry) geometry.plateDisplacement = (slot, px, py) => {
-      const region = soft.regions.find(r => px >= r.left - 1 && px <= r.right + 1);
-      if (!region) return { dx: baseShift, dy: 0 };
-      const shape = Math.sin(Math.PI * 0.5 * Core.clamp((region.bottom - py) / Math.max(1, region.bottom - region.top)));
-      return { dx: baseShift + shape * state.modes[soft.modeForRegion[region.index]].displacement * shearMotionScale, dy: 0 };
-    };
+    const drive = (time) => shearDriveAmplitude * Math.sin(shearDriveOmega * time + state.phase)
+      * Core.smoothstep(0, 4, time) * (1 - Core.smoothstep(53, 60, time));
+    while (state.step < step) {
+      const time = ++state.step * shearStep;
+      state.base = drive(time);
+      const baseAcceleration = (drive(time + shearStep) - 2 * state.base + drive(time - shearStep))
+        / (shearStep * shearStep);
+      for (const mode of state.modes) {
+        const acceleration = -shearParticipation * baseAcceleration
+          - 2 * shearDamping * mode.omega * mode.velocity - mode.omega ** 2 * mode.displacement;
+        mode.velocity += acceleration * shearStep;
+        mode.displacement += mode.velocity * shearStep;
+      }
+    }
+  }
+
+  function drawShear(env, colors, displacementColor) {
+    const { ctx, fg, geometry } = env;
+    const state = shearScene(env);
+    sampleShear(state, env);
+    const baseDisplacement = state.base;
+    const motionPixels = state.referenceHeight * shearMotionScale;
+    const baseShift = baseDisplacement * motionPixels;
+    const poses = new Map();
+    const palette = displacementColor ? null : stressPalette(state, colors);
+    const panels = [];
+    const plate = fg || ctx;
+    ctx.save();
+    ctx.strokeStyle = colors.outline;
+    ctx.lineWidth = 0.9;
+    ctx.lineJoin = "round";
+    for (const { region, displacement } of state.modes) {
+      const { index, top, bottom, height, boundaries } = region;
+      // u/H = q sin(π z / 2), with z measured from the base. τ/G = ∂u/∂y;
+      // rigid table translation adds no strain, and visual gain adds no stress.
+      const relative = z => displacement * Math.sin(Math.PI * 0.5 * z);
+      const baseShear = -displacement * Math.PI * 0.5 * state.referenceHeight / height;
+      const shear = z => baseShear * Math.cos(Math.PI * 0.5 * z);
+      const shift = y => baseShift + motionPixels * relative(Core.clamp((bottom - y) / height));
+      poses.set(index, shift);
+      panels.push({ slot: index, foot: relative(0), middle: relative(0.5), tip: relative(1),
+        baseShear, middleShear: shear(0.5), tipShear: shear(1), height });
+      const fill = ctx.createLinearGradient(0, bottom, 0, top);
+      for (let sample = 0; sample <= 16; sample++) {
+        const z = sample / 16;
+        if (displacementColor) {
+          fill.addColorStop(z, displacementColor(Core.clamp(relative(z) / state.displacementLimit, -1, 1)));
+        } else {
+          const i = 3 * Math.round(255 * Core.clamp(Math.abs(shear(z)) / state.stressLimit));
+          const { table } = palette;
+          fill.addColorStop(z, `rgb(${table[i]}, ${table[i + 1]}, ${table[i + 2]})`);
+        }
+      }
+      ctx.beginPath();
+      for (const boundary of boundaries) {
+        const [first, ...rest] = boundary;
+        ctx.moveTo(first.x + shift(first.y), first.y);
+        for (const { x, y } of rest) ctx.lineTo(x + shift(y), y);
+        ctx.closePath();
+      }
+      ctx.fillStyle = fill;
+      ctx.fill("evenodd");
+      ctx.globalAlpha = 0.68;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+    plate.save();
+    plate.lineWidth = 0.8;
+    for (const { region: { left, right, bottom } } of state.modes) {
+      fixturePlate(plate, left + baseShift, right + baseShift, bottom + 2.5, colors);
+    }
+    plate.restore();
+
+    if (geometry) Object.assign(geometry, {
+      continuum: true,
+      contourLoops: state.boundaries,
+      plateDisplacement: (slot, x, y) => ({ dx: poses.get(slot)?.(y) ?? baseShift, dy: 0 })
+    });
+    const minimum = Math.min(0, ...panels.map(panel => panel.tip));
+    const maximum = Math.max(0, ...panels.map(panel => panel.tip));
+    const stressMax = Math.max(0, ...panels.map(panel => Math.abs(panel.baseShear)));
+    const freeDecayFrequencyHz = Math.min(0.93, ...state.modes.map(mode => mode.frequency))
+      * Math.sqrt(1 - shearDamping ** 2);
+    const drive = `BASE DRIVE ${shearDriveHz.toFixed(3)} Hz`;
     return {
-      values: { baseShift, baseDisplacement: state.baseDisplacement, driveFrequencyHz: state.driveFrequency,
-        signedRelativeMin: state.minimumSignedDisplacement, signedRelativeMax: state.maximumSignedDisplacement,
-        maxShear: state.maximumStrain, stressQuantity: "absoluteShearOverG", stressMax, stressLimit: soft.stressLimit, fixedFootRelativeDisplacement: 0, elements: soft.triangles.length },
-      legend: stressLegend(palette, "Shear stress |τ| / G", soft.stressLimit),
-      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\nBASE DRIVE ${state.driveFrequency.toFixed(3)} Hz · PEAK |τ| / G ${stressMax.toFixed(3)}`
+      values: { baseShift, baseDisplacement, driveFrequencyHz: shearDriveHz, freeDecayFrequencyHz,
+        sampledSeconds: state.step * shearStep, referenceHeight: state.referenceHeight, motionScale: shearMotionScale,
+        panels, signedColorQuantity: displacementColor ? "relativeDisplacement" : undefined,
+        signedColorRange: state.displacementLimit, signedColorNeutral: 0,
+        signedRelativeMin: minimum, signedRelativeMax: maximum,
+        stressQuantity: displacementColor ? undefined : "absoluteShearOverG", stressMax, stressLimit: state.stressLimit },
+      legend: palette && stressLegend(palette, "Shear stress |τ| / G", state.stressLimit),
+      readout: `FIRST-MODE SHEAR CONTINUUM · DEFORMED MATERIAL SURFACE · MOTION ×${shearMotionScale}\n`
+        + (displacementColor
+          ? `${drive} · MODAL f₁ ${freeDecayFrequencyHz.toFixed(2)} Hz · RELATIVE ${(100 * minimum).toFixed(3)} TO ${(100 * maximum).toFixed(3)} %H`
+          : `${drive} · PEAK |τ| / G ${stressMax.toFixed(4)}`)
     };
   }
 
