@@ -792,16 +792,10 @@
 
   let waveScatteringCache = null;
 
-  function externalWaveGeometry(mask, w, h, columns, rows) {
-    const solid = new Uint8Array(columns * rows);
-    for (let y = 0; y < rows; y += 1) {
-      for (let x = 0; x < columns; x += 1) {
-        solid[y * columns + x] = mask.contains(
-          (x + 0.5) / columns * w,
-          (y + 0.5) / rows * h
-        ) ? 1 : 0;
-      }
-    }
+  function createExternalWaveState(mask, w, h, key) {
+    const columns = 224;
+    const rows = Math.max(112, Math.round(columns * h / w));
+    const { active: solid } = buildMaskGrid(mask, w, h, columns, rows);
 
     const solidComponentForCell = new Int16Array(solid.length);
     solidComponentForCell.fill(-1);
@@ -934,6 +928,7 @@
     }
 
     return {
+      key,
       columns,
       rows,
       solid,
@@ -951,7 +946,13 @@
       topProbeCells,
       lowerProbeCells,
       topProbeRow,
-      lowerProbeRow
+      lowerProbeRow,
+      current: new Float32Array(solid.length),
+      previous: new Float32Array(solid.length),
+      next: new Float32Array(solid.length),
+      totalSteps: 900,
+      step: 0,
+      progress: 0
     };
   }
 
@@ -1034,17 +1035,10 @@
   }
 
   function waveScatteringState(mask, w, h, seed, progress) {
-    const columns = 224;
-    const rows = Math.max(112, Math.round(columns * h / w));
-    const key = `${seed}:${w}:${h}:${columns}:${rows}`;
+    const key = `${seed}:${w}:${h}`;
     if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
-      const geometry = externalWaveGeometry(mask, w, h, columns, rows);
       waveScatteringCache = {
-        key, ...geometry,
-        current: new Float32Array(columns * rows),
-        previous: new Float32Array(columns * rows),
-        next: new Float32Array(columns * rows),
-        totalSteps: 900, step: 0, progress: 0,
+        ...createExternalWaveState(mask, w, h, key),
         topProbeFirstStep: null,
         lowerProbeFirstStep: null
       };
@@ -1103,21 +1097,11 @@
   let drivenWaveCache = null;
 
   function drivenWaveState(mask, w, h, seed, progress) {
-    const columns = 224;
-    const rows = Math.max(112, Math.round(columns * h / w));
-    const key = `${seed}:${w}:${h}:${columns}:${rows}`;
+    const key = `${seed}:${w}:${h}`;
     if (!drivenWaveCache || drivenWaveCache.key !== key || progress < drivenWaveCache.progress) {
-      const geometry = externalWaveGeometry(mask, w, h, columns, rows);
       drivenWaveCache = {
-        key,
-        ...geometry,
-        current: new Float32Array(columns * rows),
-        previous: new Float32Array(columns * rows),
-        next: new Float32Array(columns * rows),
-        totalSteps: 900,
+        ...createExternalWaveState(mask, w, h, key),
         periodSteps: 36,
-        step: 0,
-        progress: 0,
         nearProbeFirstStep: null,
         farProbeFirstStep: null
       };
