@@ -42,8 +42,6 @@
     softvoidfracture: { name: "SOFT NEGATIVE-SPACE FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRESS", geometry: GEOMETRY.PROXY_OBJECT },
-    waterfill: { name: "NUMERAL WATER FILLING", quantity: "WATER OCCUPANCY", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    watertank: { name: "BUOYANCY FILLING TANK", quantity: "WATER LEVEL AND BUOYANCY", geometry: GEOMETRY.PROXY_OBJECT }
   });
   Object.values(META).forEach(Object.freeze);
 

@@ -5309,8 +5309,6 @@
     reactionfield: drawReactionField,
     aerodynamics: drawAerodynamics,
     internalflow: drawInternalFlow,
-    waterfill: experimentDrawer(globalThis.WaterFilling.drawVessel),
-    watertank: experimentDrawer(globalThis.WaterFilling.drawTank),
     springchain: experimentDrawer(globalThis.CoupledMotion.drawChain),
     optics: experimentDrawer(globalThis.GlassOptics.draw),
     pendulums: experimentDrawer(globalThis.NumeralPendulums.draw),

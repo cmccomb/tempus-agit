@@ -5,15 +5,17 @@ const Catalog = require("../src/modes.js");
 
 test("registers the numeral experiments and the existing physical modes once", () => {
   assert.equal(Core.MODES, Catalog.MODES);
+  assert.equal(Core.MODES.length, 29);
+  assert.ok(!Core.MODES.some(mode => mode === "waterfill" || mode === "watertank"));
   assert.deepEqual(Core.MODES, Object.keys(Catalog.META));
   for (const { name, quantity, geometry } of Object.values(Catalog.META)) {
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
+  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
     "springchain", "optics", "pendulums", "magneticfield", "foam",
     "solidification", "solidificationfield", "softvoidcompression", "softstructural",
-    "softvoidfracture", "softfracture", "softseismic", "waterfill", "watertank"]) {
+    "softvoidfracture", "softfracture", "softseismic"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
 });

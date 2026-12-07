@@ -139,7 +139,12 @@ try {
     { key: "tempus-agit:v0.7:settings", urlMode: "waveguide", scheme: "nocturne", rotation: "4",
       saved: { enabledModes: ["thermal"], rotationMinutes: 4, colorScheme: "nocturne" } },
     { key: "tempus-agit:v0.8:settings", urlMode: "magnetism", scheme: "oxide", rotation: "3",
-      saved: { enabledModes: ["orbital", "magnetism", "optics"], rotationMinutes: 3, colorScheme: "oxide" } }
+      saved: { enabledModes: ["orbital", "magnetism", "optics"], rotationMinutes: 3, colorScheme: "oxide" } },
+    { key: "tempus-agit:v0.8:settings", urlMode: "waterfill", scheme: "oxide", rotation: "1",
+      saved: { enabledModes: ["waterfill", "watertank"], rotationMinutes: 1, colorScheme: "oxide",
+        paletteOverrides: { oxide: { waterLiquid: "#123456", pocketGas: "#345678", particle: "#abcdef" } } } },
+    { key: "chronophysics:v0.6:settings", urlMode: "watertank", scheme: "nocturne", rotation: "1",
+      saved: { selectionCadence: "fixed", fixedMode: "watertank", colorScheme: "nocturne" } }
   ];
   for (const { key, urlMode, saved, scheme, rotation } of stalePreferences) {
     await page.evaluate(({ storageKey, settings }) => {
@@ -152,8 +157,17 @@ try {
       enabled: document.body.dataset.enabledModes,
       selected: document.body.dataset.selectedMode,
       rotation: document.body.dataset.rotationMinutes,
-      scheme: document.body.dataset.colorScheme
+      scheme: document.body.dataset.colorScheme,
+      particle: window.ChronoCore.sanitizePaletteOverrides(
+        JSON.parse(localStorage.getItem("tempus-agit:v0.8:settings") || "{}").paletteOverrides
+      ).oxide,
+      appliedParticle: document.querySelector("#palette-particle").value,
+      retiredColorInputs: document.querySelectorAll("#palette-waterLiquid, #palette-pocketGas").length
     }));
+    if (urlMode === "waterfill" && (state.retiredColorInputs || state.appliedParticle !== "#abcdef"
+        || JSON.stringify(state.particle) !== '{"particle":"#abcdef"}')) {
+      throw new Error(`Retired water color overrides were retained or an active particle override was lost: ${JSON.stringify(state)}`);
+    }
     if (state.enabled !== fullCatalog || await enabledChoices() !== fullCatalog
         || !Catalog.MODES.includes(state.selected) || state.rotation !== rotation || state.scheme !== scheme) {
       throw new Error(`Stale preferences did not restore the full catalog while preserving appearance and timing: ${JSON.stringify({ saved, state })}`);

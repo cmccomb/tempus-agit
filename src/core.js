@@ -34,8 +34,6 @@
         liquidHot: "#d9925b",
         liquidCool: "#a59abc",
         phaseFront: "#edf0e3",
-        waterLiquid: "#477a8d",
-        pocketGas: "#aeb7c1",
         particle: "#cbb88d",
         foamCell: "#6e919c"
       }),
@@ -64,8 +62,6 @@
         liquidHot: "#ed9557",
         liquidCool: "#99778d",
         phaseFront: "#f8dbad",
-        waterLiquid: "#477b82",
-        pocketGas: "#b3a393",
         particle: "#d4ac6f",
         foamCell: "#8d775d"
       }),
@@ -94,8 +90,6 @@
         liquidHot: "#e49f88",
         liquidCool: "#767bc0",
         phaseFront: "#d5e1ff",
-        waterLiquid: "#405a9e",
-        pocketGas: "#a7b2dc",
         particle: "#b4a4d6",
         foamCell: "#6b80b7"
       }),
@@ -124,8 +118,6 @@
         liquidHot: "#f6bd60",
         liquidCool: "#587dba",
         phaseFront: "#e5f7ff",
-        waterLiquid: "#278ac2",
-        pocketGas: "#a1c5e6",
         particle: "#ead599",
         foamCell: "#438bb4"
       }),
@@ -154,8 +146,6 @@
         liquidHot: "#e8a06e",
         liquidCool: "#75a7b5",
         phaseFront: "#def5c6",
-        waterLiquid: "#267b69",
-        pocketGas: "#b7ccb0",
         particle: "#d9d18b",
         foamCell: "#4f997d"
       }),
@@ -184,8 +174,6 @@
         liquidHot: "#ee927e",
         liquidCool: "#8e80bf",
         phaseFront: "#f7e5ff",
-        waterLiquid: "#6e71aa",
-        pocketGas: "#c5accb",
         particle: "#dfa5bc",
         foamCell: "#9476a0"
       }),
@@ -208,8 +196,8 @@
       ["grainBoundary", "Grain boundaries"], ["grainAccent", "Grain accent"],
       ["liquidCool", "Cool melt"], ["liquidHot", "Warm melt"], ["phaseFront", "Freezing front"]
     ]],
-    ["Water and grains", [
-      ["waterLiquid", "Liquid water"], ["pocketGas", "Pocket air"], ["particle", "Granular particles"]
+    ["Grains", [
+      ["particle", "Granular particles"]
     ]]
   ]);
   const editableRoles = COLOR_ROLES.flatMap(([, roles]) => roles.map(([role]) => role));
