@@ -155,7 +155,8 @@ try {
           separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           mesh: Boolean(lattice),
-          maxDisplacement: lattice ? Math.max(...lattice.nodes.map(p => Math.hypot(p.dx, p.dy))) : 0
+          maxDisplacement: lattice ? loops.reduce((largest, loop) =>
+            loop.points.reduce((max, p) => Math.max(max, Math.hypot(p.dx, p.dy)), largest), 0) : 0
         });
         return readout;
       };
