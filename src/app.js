@@ -47,6 +47,7 @@
   let height = 0;
   let dpr = 1;
   let maskCache = null;
+  const digitAtlas = NumeralVoxels.atlas(NumeralGeometry.contours);
   let currentMaskKey = "";
   let lastClockText = "";
   let lastMode = "";
@@ -795,6 +796,7 @@
     const contours = roundFontReady ? NumeralGeometry.contours(slots, fontSize, baseline) : null;
     maskCache = {
       canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
+      voxels: roundFontReady ? digitAtlas.layout(slots, fontSize, baseline) : null,
       font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;

@@ -646,9 +646,12 @@
   function waveState(mask, w, h, seed, progress, interpolate) {
     const key = `${seed}:${w}:${h}`;
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
-      const columns = 320;
-      const rows = Math.max(120, Math.round(columns * h / w));
-      const grid = buildMaskGrid(mask, w, h, columns, rows);
+      const columns = mask.voxels ? 360 : 320;
+      const rows = Math.max(Math.round(columns * 120 / 320), Math.round(columns * h / w));
+      const grid = mask.voxels?.grid(w, h, columns, rows) ?? buildMaskGrid(mask, w, h, columns, rows);
+      // The timestep and forcing schedule are unchanged. The finer spacing
+      // scales the discrete Laplacian coefficient and source radius.
+      const refinement = columns / 320;
       const current = new Float32Array(grid.active.length);
       const previous = new Float32Array(grid.active.length);
       const source = new Float32Array(grid.active.length);
@@ -660,7 +663,7 @@
           site.distal,
           grid.columns,
           grid.rows,
-          4
+          Math.round(4 * refinement)
         );
         const distances = intrinsicDistances(
           intrinsicSites.componentForCell,
@@ -669,10 +672,10 @@
           grid.columns,
           grid.rows
         ).distance;
-        for (const cell of sourceCells) source[cell] = 1 - 0.12 * distances[cell];
+        for (const cell of sourceCells) source[cell] = 1 - 0.12 / refinement * distances[cell];
       }
       waveCache = {
-        key, ...grid, current, previous, source, intrinsicSites, totalSteps: 600, step: 0, progress: 0,
+        key, ...grid, current, previous, source, intrinsicSites, waveCoefficient: 0.115 * refinement ** 2, totalSteps: 600, step: 0, progress: 0,
         interpolated: new Float32Array(current.length)
       };
     }
@@ -698,7 +701,7 @@
             + domainNeighbor(waveCache.current, waveCache.active, waveCache.columns, waveCache.rows, x, y + 1, center, true)
             - 4 * center;
           const velocity = center - waveCache.previous[index];
-          next[index] = (2 * center - waveCache.previous[index] + 0.115 * laplacian)
+          next[index] = (2 * center - waveCache.previous[index] + waveCache.waveCoefficient * laplacian)
             - velocity * 0.0012 + waveCache.source[index] * forcing;
         }
       }
@@ -1190,8 +1193,8 @@
     const cx = center % columns;
     const cy = Math.floor(center / columns);
     const cells = new Set();
-    for (let y = cy - radius; y <= cy + radius; y += 1) {
-      for (let x = cx - radius; x <= cx + radius; x += 1) {
+    for (let y = cy - Math.floor(radius); y <= cy + radius; y += 1) {
+      for (let x = cx - Math.floor(radius); x <= cx + radius; x += 1) {
         if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
         const cell = y * columns + x;
         if (componentForCell[cell] !== componentIndex || Math.hypot(x - cx, y - cy) > radius) continue;
@@ -1204,9 +1207,12 @@
   function reactionState(mask, w, h, seed, targetProgress) {
     const key = `${seed}:${w}:${h}`;
     if (!reactionCache || reactionCache.key !== key || targetProgress < reactionCache.progress) {
-      const columns = 256;
-      const rows = Math.max(96, Math.round(columns * h / w));
-      const grid = buildMaskGrid(mask, w, h, columns, rows);
+      const columns = mask.voxels ? 288 : 256;
+      const rows = Math.max(Math.round(columns * 96 / 256), Math.round(columns * h / w));
+      const grid = mask.voxels?.grid(w, h, columns, rows) ?? buildMaskGrid(mask, w, h, columns, rows);
+      // Keep the FitzHugh–Nagumo integration timestep and spatial diffusion
+      // in the same units after reducing the lattice spacing.
+      const refinement = columns / 256;
       const u = new Float32Array(grid.active.length);
       const v = new Float32Array(grid.active.length);
       const activeIndices = [];
@@ -1225,7 +1231,7 @@
         const initialCell = component[Math.floor(
           seeded(seed, componentIndex, "fhn-initial-source") * component.length
         )] || component[0];
-        const radius = component.length > 180 ? 3 : 2;
+        const radius = (component.length > 180 * refinement ** 2 ? 3 : 2) * refinement;
         const stimulusStart = 20 + componentIndex * 37;
         return {
           cells: component,
@@ -1257,6 +1263,7 @@
         components,
         componentForCell,
         componentStates,
+        diffusionU: 0.55 * refinement ** 2,
         restartEvents: [],
         step: 0,
         progress: 0,
@@ -1267,7 +1274,7 @@
     const targetStep = Math.floor(Core.clamp(targetProgress) * reactionCache.totalSteps);
     const cacheColumns = reactionCache.columns;
     const cacheRows = reactionCache.rows;
-    const diffusionU = 0.55;
+    const diffusionU = reactionCache.diffusionU;
     const epsilon = 0.08;
     const parameterA = 0.7;
     const parameterB = 0.8;
