@@ -166,7 +166,17 @@
     }
   }
 
-  function project(state, dt) {
+  function pressureImpulse(body, gauge, dt) {
+    let x = 0, y = 0, torque = 0;
+    for (const { cell, gx, gy, spin } of body.faces) {
+      x += gauge[cell] * gx;
+      y += gauge[cell] * gy;
+      torque += gauge[cell] * spin;
+    }
+    return { x: dt * x / body.mass, y: dt * y / body.mass, spin: dt * torque / body.inertia };
+  }
+
+  function project(state, dt, rigidBodies) {
     const { active, indices, face, density, pressure, wetted, open, byFace, predicted,
       conductance, divergence, diagonal, rhs, guess, residual, direction, product,
       donor: preconditioned, interiorFaces, inversePivot, triangular, east, south, columns,
@@ -252,6 +262,15 @@
         out[a] -= coeff * x[b];
         out[b] -= coeff * x[a];
       }
+      // Rigid-body momentum contributes a symmetric low-rank term to the
+      // pressure equation. A pressure impulse moves the impermeable face
+      // and changes the same cell flux that generated the impulse.
+      for (const body of rigidBodies) {
+        const impulse = pressureImpulse(body, x, dt);
+        for (const { cell, gx, gy, spin } of body.faces) {
+          out[cell] += gx * impulse.x + gy * impulse.y + spin * impulse.spin;
+        }
+      }
     }
     apply(guess, product);
     let rr = 0;
@@ -289,6 +308,17 @@
     state.maximumSpeed = 0;
     divergence.fill(0);
     for (const i of indices) pressure[i] = atmospherePa + guess[i];
+    for (const body of rigidBodies) {
+      const impulse = pressureImpulse(body, guess, dt);
+      body.vx += impulse.x;
+      body.vy += impulse.y;
+      body.spin += impulse.spin;
+      body.load = { x: impulse.x * body.mass / dt, y: impulse.y * body.mass / dt,
+        torque: impulse.spin * body.inertia / dt };
+      for (const { index, axis, rx, ry } of body.faces) {
+        predicted[index] = axis ? body.vy + body.spin * rx : body.vx - body.spin * ry;
+      }
+    }
     for (let k = 0; k < face.length; k++) {
       const { a, b, axis, index, area } = face[k];
       const port = byFace.get(k);
@@ -441,11 +471,11 @@
     state.fractionError = excessiveWater;
   }
 
-  function step(state, dt, { ports = [], wallU, wallV } = {}) {
+  function step(state, dt, { ports = [], wallU, wallV, rigidBodies = [] } = {}) {
     if (!(dt > 0) || !Number.isFinite(dt)) throw new RangeError("A finite positive timestep is required");
     configure(state, ports);
     predictedMomentum(state, dt, wallU, wallV);
-    project(state, dt);
+    project(state, dt, rigidBodies);
     transport(state);
     state.time += dt;
   }

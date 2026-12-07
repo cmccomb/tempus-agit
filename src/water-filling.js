@@ -452,7 +452,7 @@
 
   function advanceTank(tank, elapsed, seek) {
     const target = Math.floor(elapsed / tankDt + 1e-8);
-    if (target < tank.step) {
+    if (target < tank.step || (seek && target * tankDt < tank.fluid.time - 1e-9)) {
       for (const body of tank.bodies) {
         Object.assign(body, { x: body.originX, y: body.y0, angle: 0,
           vx: 0, vy: 0, spin: 0, tension: 0, floorContact: true });
@@ -485,32 +485,40 @@
         options.ports = speed > 0 ? [...vents, ...pumps] : vents;
         const adapters = physicalTankBodies(tank);
         tank.rasterChanges += root.TankFluid.updateObstacles(coupling, fluid, adapters);
+        for (const [index, body] of tank.bodies.entries()) {
+          const adapter = adapters[index];
+          const { x, y, torque } = tank.load[index];
+          const areaScale = tankWaterDensity * tankMetresPerPitch ** 2;
+          adapter.mass = body.mass * areaScale;
+          adapter.inertia = body.inertia * areaScale * tankMetresPerPitch ** 2;
+          const downward = adapter.mass * tankGravity + y;
+          const contactX = (torque + body.attachY * tankMetresPerPitch * x) / downward;
+          const supported = body.floorContact && body.vx === 0 && body.vy === 0 && body.spin === 0
+            && downward > 0 && Math.abs(x) <= 0.55 * downward
+            && contactX >= body.shoeLeft * tankMetresPerPitch
+            && contactX <= body.shoeRight * tankMetresPerPitch;
+          adapter.free = !supported;
+          if (adapter.free) adapter.vy += tankGravity * dt;
+        }
         root.TankFluid.updateWallVelocities(coupling, adapters);
+        options.rigidBodies = root.TankFluid.attachPressureFaces(coupling, fluid, adapters);
         root.TwoPhaseFlow.step(fluid, dt, options);
         tank.load = root.TankFluid.pressureLoads(coupling, fluid, adapters);
         tank.bodies.forEach((body, index) => {
-          const { x, y, torque } = tank.load[index];
-          const areaScale = tankWaterDensity * tankMetresPerPitch ** 2;
-          const mass = body.mass * areaScale;
-          const inertia = body.inertia * areaScale * tankMetresPerPitch ** 2;
-          const downward = mass * tankGravity + y;
-          const contactX = (torque + body.attachY * tankMetresPerPitch * x) / downward;
-          if (body.floorContact && body.vx === 0 && body.vy === 0 && body.spin === 0 && downward > 0
-            && Math.abs(x) <= 0.55 * downward
-            && contactX >= body.shoeLeft * tankMetresPerPitch
-            && contactX <= body.shoeRight * tankMetresPerPitch) {
-            return; // Static support can balance force and moment within the shoe footprint.
-          }
+          const adapter = adapters[index];
+          if (!adapter.free) return;
+          tank.load[index] = { ...adapter.load, faces: adapter.faces.length };
           body.floorContact = false;
           body.tension = 0;
-          body.vx += dt * x / (mass * tankMetresPerPitch);
-          body.vy += dt * (tankGravity + y / mass) / tankMetresPerPitch;
-          body.spin += dt * torque / inertia;
+          body.vx = adapter.vx / tankMetresPerPitch;
+          body.vy = adapter.vy / tankMetresPerPitch;
+          body.spin = adapter.spin;
           body.x += body.vx * dt;
           body.y += body.vy * dt;
           body.angle += body.spin * dt;
           for (let iteration = 0; iteration < 7; iteration++) constrain(tank, body, dt);
         });
+        if (!seek && tank.fluid.time < finish - 1e-9 && performance.now() >= deadline) return false;
       }
       tank.step++;
       if (!seek && performance.now() >= deadline) break;
@@ -754,7 +762,7 @@
     const tank = tankCache.get(mask);
     const requestedTime = progress * 60;
     const caughtUp = advanceTank(tank, requestedTime, seek);
-    const time = caughtUp ? requestedTime : tank.step * tankDt;
+    const time = caughtUp ? requestedTime : tank.fluid.time;
     const { unit, geo, bottom, rest } = tank;
     ctx.save();
     const chambers = drawTankFluids(ctx, tank, colors);

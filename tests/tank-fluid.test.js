@@ -68,3 +68,28 @@ test("subgrid closure does not destroy an isolated pocket", () => {
   assert.equal(fluid.gasMass[4], 0.000123);
   assert.equal(coupling.gasPockets(grid, fluid).chambers[0].gasMass, 0.000123);
 });
+
+test("light submerged body rises under coupled pressure while weight alone moves it down", () => {
+  const flow = require("../src/two-phase-flow.js");
+  const { columns, rows, pitch, body, grid, fluid: { active } } = fixture();
+  const dt = 0.006, gravity = 9.81;
+  const waterDensity = flow.waterDensity;
+  const solidArea = grid.owners.reduce((sum, owner) => sum + Number(Boolean(owner)), 0) * pitch ** 2;
+  body.free = true;
+  body.mass = solidArea * waterDensity * 0.45;
+  body.inertia = body.mass * 0.04 ** 2 / 6;
+  body.vy = dt * gravity; // The no-pressure trajectory moves downward.
+  const withoutPressure = body.vy;
+  const fluid = flow.create({ columns, rows, dx: pitch, active, fill: 1, gravity,
+    gasPressurePa: Float64Array.from(active,
+      (_, i) => flow.atmospherePa + waterDensity * gravity * (Math.floor(i / columns) + 0.5) * pitch) });
+  const ports = Array.from({ length: columns }, (_, cell) => ({ cell, direction: "top", pressurePa: flow.atmospherePa, fill: 1 }));
+  coupling.updateWallVelocities(grid, [body]);
+  const rigidBodies = coupling.attachPressureFaces(grid, fluid, [body]);
+  flow.step(fluid, dt, { ports, wallU: grid.wallU, wallV: grid.wallV, rigidBodies });
+  assert.ok(withoutPressure > 0 && body.vy < 0);
+  assert.ok(Math.abs(body.vx) < 1e-7 && Math.abs(body.spin) < 1e-6);
+  assert.ok(Math.abs(body.mass * (body.vy - withoutPressure) - body.load.y * dt) < 1e-12);
+  assert.ok(-body.vy < dt * gravity * (1 / 0.45 - 1)); // Added fluid inertia reduces the free acceleration.
+  assert.ok(fluid.pressureResidual < 0.001);
+});

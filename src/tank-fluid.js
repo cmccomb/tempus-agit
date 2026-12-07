@@ -161,6 +161,28 @@
     }
   }
 
+  function attachPressureFaces(grid, fluid, bodies) {
+    const { owners, rows, columns, dx, dy } = grid;
+    const moving = bodies.filter(body => body.free);
+    for (const body of moving) body.faces = [];
+    if (!moving.length) return moving;
+    for (let cell = 0; cell < owners.length; cell++) {
+      const body = bodies[owners[cell] - 1];
+      if (!body?.free) continue;
+      const x = ((cell % columns) + 0.5) * dx - body.x;
+      const y = (Math.floor(cell / columns) + 0.5) * dy - body.y;
+      for (let edge = 0; edge < 4; edge++) {
+        const adjacent = cellNeighbor(cell, edge, columns, rows);
+        if (adjacent < 0 || owners[adjacent]) continue;
+        const gx = edge === 0 ? dy : edge === 1 ? -dy : 0;
+        const gy = edge === 2 ? dx : edge === 3 ? -dx : 0;
+        body.faces.push({ cell: adjacent, index: fluid.cellFaces[adjacent * 4 + (edge ^ 1)],
+          axis: edge >= 2 ? 1 : 0, rx: x, ry: y, gx, gy, spin: x * gy - y * gx });
+      }
+    }
+    return moving;
+  }
+
   function pressureLoads(grid, fluid, bodies) {
     const { owners, rows, columns, dx, dy } = grid;
     const forces = bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 }));
@@ -233,6 +255,6 @@
     return { chambers, closed };
   }
 
-  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, pressureLoads, gasPockets };
+  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, pressureLoads, gasPockets };
   if (typeof module === "object" && module.exports) module.exports = root.TankFluid;
 })(globalThis);
