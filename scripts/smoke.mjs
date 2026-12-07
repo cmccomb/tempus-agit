@@ -153,8 +153,10 @@ try {
           separatorSlot: env.mask.slotAt(env.w * 0.5),
           separatorMaterial: env.mask.contains(env.w * 0.5, env.h * 0.49),
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
-          cutCellReady: !env.geometry.grid || Boolean(
-            env.geometry.cutCellBoundary && env.geometry.contourLoops?.length
+          cutCellReady: !env.geometry.grid,
+          singleDomain: !env.geometry.domainMesh || Boolean(
+            env.geometry.domainMesh.contours === env.mask.contours
+              && !env.geometry.grid && !env.geometry.contourLoops
           ),
           mesh: Boolean(lattice),
           contourFit: env.geometry.mesh?.state.contourFit,
@@ -167,7 +169,7 @@ try {
     if (mode.startsWith("soft") && shape.closedFixtures) throw new Error(`Unexpected closed fixture path in ${mode}`);
     if (!shape.platesAligned || shape.slots !== 4 || shape.counters !== 0 || shape.separatorSlot !== null
       || !shape.font.includes("Tempus Round") || !shape.fontLoaded || shape.gapWidth >= shape.digitWidth
-      || shape.separatorMaterial || !shape.finite || !shape.cutCellReady || (shape.mesh && (!shape.maxDisplacement
+      || shape.separatorMaterial || !shape.finite || !shape.cutCellReady || !shape.singleDomain || (shape.mesh && (!shape.maxDisplacement
         || !shape.contourFit?.fitted || shape.contourFit.minimumAreaRatio < 0.34
         || shape.contourFit.gapAfter >= shape.contourFit.gapBefore))) {
       throw new Error(`Transition geometry failed for ${mode} at 12:08: ${JSON.stringify(shape)}`);
@@ -416,7 +418,7 @@ try {
   }));
   if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
     || sameMode.selectedMode !== "wave" || sameMode.rotationMinutes !== "3"
-    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells"
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "contours"
     || !sameMode.outlinesOnly || !sameMode.legendHidden) {
     throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
   }

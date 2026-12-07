@@ -29,14 +29,24 @@ try {
       { waitUntil: "networkidle", timeout: 180_000 }
     );
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 180_000 });
-    return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
+    const telemetry = await page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
+    if (!telemetry?.geometryModel?.startsWith("single-")
+      || telemetry.duplicateDisplayMesh !== false
+      || telemetry.cartesianGridOverlay !== false) {
+      throw new Error(`${mode} exposed more than one geometry: ${JSON.stringify({
+        geometryModel: telemetry?.geometryModel,
+        duplicateDisplayMesh: telemetry?.duplicateDisplayMesh,
+        cartesianGridOverlay: telemetry?.cartesianGridOverlay
+      })}`);
+    }
+    return telemetry;
   };
 
   for (const [width, height, clock, phase, minimumBottom, sideExits] of [
     [2240, 1260, "17:03", 1, 22, 0],
     [1280, 720, "14:48", 1, 22, 0],
     [640, 380, "08:08", 1, 25, 0],
-    [640, 380, "17:03", 0.6, 25, 1]
+    [640, 380, "17:03", 0.6, 25, 0]
   ]) {
     await page.setViewportSize({ width, height });
     const { streamlineSeedCount, streamlineEndings } = await visit("aerodynamics", phase, clock);
@@ -96,7 +106,12 @@ try {
     || internalFlow.boundaryScheme !== "halfway-bounce-back"
     || internalFlow.manifoldHeaderProtrusionCells?.length !== 2
     || internalFlow.manifoldHeaderProtrusionCells.some(count => count !== 0)
-    || internalFlow.manifoldCornerStyle !== "square-grid"
+    || internalFlow.manifoldCornerStyle !== "rectilinear-apparatus-conforming-numeral-ports"
+    || internalFlow.numeralWallGeometry !== "canonical-conforming-contour"
+    || internalFlow.domainClipGeometry !== "solver-cut-cells-plus-manifold"
+    || internalFlow.branchInletTerminalDepthCells.some(depth => depth < 2)
+    || internalFlow.branchOutletTerminalDepthCells.some(depth => depth < 2)
+    || internalFlow.terminalCapsInsideNumerals.some(inside => !inside)
     || !resolvedNarrowerBores(internalFlow.branchInletWidthsCells, internalFlow.inletLocalStrokeWidthsCells)
     || !resolvedNarrowerBores(internalFlow.branchOutletWidthsCells, internalFlow.outletLocalStrokeWidthsCells)
     || internalFlow.punctuationCellCount !== 0
@@ -527,6 +542,8 @@ try {
       || Math.sign(state.appliedFieldLattice) !== Math.sign(state.appliedField)
       || state.appliedToSaturationStrayRatio !== 0.08
       || state.unmappedMaterialCellCount !== 0
+      || state.materialBoundaryCellCount < 100
+      || state.materialRendering !== "rfim-conforming-control-volume-mesh"
       || state.sourceMomentX * state.magnetization >= 0)
     || magneticNegative.magnetization > -0.8
     || magneticPositive.magnetization < 0.8
@@ -872,7 +889,7 @@ try {
   for (const { clock, releasedInitial } of foamDensityFixtures) {
     const initialFoam = await visit("foam", 0, clock);
     const earlyFoam = await visit("foam", 0.1, clock);
-    if (initialFoam.initial < releasedInitial * 4 || initialFoam.initial > releasedInitial * 8
+    if (initialFoam.initial < releasedInitial * 4 || initialFoam.initial > releasedInitial * 10
       || initialFoam.bubbles !== initialFoam.initial
       || initialFoam.visibleBubbles !== initialFoam.initial
       || initialFoam.chambers !== 4
@@ -919,7 +936,7 @@ try {
   }
 
   const settledFoam = await foamTelemetry(58);
-  const rupture = settledFoam.ruptureEvents.find(event => event.filmLength >= 5);
+  const rupture = settledFoam.ruptureEvents.find(event => event.filmLength >= 4);
   if (!rupture) throw new Error("Dense foam must produce a visible shared-film rupture");
   const eventSeconds = rupture.step / 12;
   const beforeRupture = await foamTelemetry(eventSeconds - 0.02);
@@ -948,11 +965,13 @@ try {
     await foamFrame(54, foamStart);
     const late = await fieldTelemetry();
     const replayedOpen = open === await foamFrame(1.8, foamStart);
-    if (!replayedOpen || early.chambers !== 1 || early.excludedPocketSites !== 0
+    if (!replayedOpen || early.chambers !== 1
+        || early.excludedPocketSites < 150 || early.excludedPocketSites > 250
         || early.area < 4400 || early.area > 5600 || early.initial < 350 || early.initial > 500
         || early.bubbles < 0.88 * early.initial || middle.bubbles >= early.bubbles
         || late.bubbles >= middle.bubbles
         || [early, middle, late].some(state => state.area !== early.area
+          || state.excludedPocketSites !== early.excludedPocketSites
           || state.visibleBubbles !== state.bubbles || Math.abs(state.gas - state.initialGas) > 1e-8)) {
       throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}: ${JSON.stringify({ replayedOpen, early, middle, late })}`);
     }

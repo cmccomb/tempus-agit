@@ -10,7 +10,6 @@
     Object.entries(Core.PALETTES).map(([name, palette]) => [name, palette.colors])
   ));
   const COLORS = { ...COLOR_SCHEMES.mineral };
-
   function setColorScheme(name, overrides = {}) {
     const key = Object.prototype.hasOwnProperty.call(COLOR_SCHEMES, name) ? name : "mineral";
     Object.assign(COLORS, COLOR_SCHEMES[key], overrides, { outlineCustomized: Object.hasOwn(overrides, "outline") });
@@ -23,9 +22,9 @@
   const { arrow } = Forces;
 
   const RENDER_PROFILES = Object.freeze({
-    [GEOMETRY.INTERNAL_DOMAIN]: Object.freeze({ gridAlpha: 0.024, gridSpacing: 76, transitionAxis: "horizontal", displacement: 22 }),
-    [GEOMETRY.EXTERNAL_FIELD]: Object.freeze({ gridAlpha: 0.021, gridSpacing: 80, transitionAxis: "vertical", displacement: 32 }),
-    [GEOMETRY.PROXY_OBJECT]: Object.freeze({ gridAlpha: 0.025, gridSpacing: 68, transitionAxis: "vertical", displacement: 18 })
+    [GEOMETRY.INTERNAL_DOMAIN]: Object.freeze({ transitionAxis: "horizontal", displacement: 22 }),
+    [GEOMETRY.EXTERNAL_FIELD]: Object.freeze({ transitionAxis: "vertical", displacement: 32 }),
+    [GEOMETRY.PROXY_OBJECT]: Object.freeze({ transitionAxis: "vertical", displacement: 18 })
   });
 
   function rgba(hex, alpha) {
@@ -83,20 +82,27 @@
     ctx.stroke();
   }
 
-  function drawCalibrationGrid(env, alpha = 0.05, spacing = 64) {
-    const { ctx, w, h } = env;
-    ctx.save();
-    ctx.strokeStyle = rgba(COLORS.paper, alpha);
-    ctx.lineWidth = 0.6;
-    for (let x = spacing / 2; x < w; x += spacing) line(ctx, x, 0, x, h);
-    for (let y = spacing / 2; y < h; y += spacing) line(ctx, 0, y, w, y);
-    ctx.restore();
+  function prepareScene(env, mode, overrides = {}) {
+    return { ...profileFor(mode), ...overrides };
   }
 
-  function prepareScene(env, mode, overrides = {}) {
-    const profile = { ...profileFor(mode), ...overrides };
-    drawCalibrationGrid(env, profile.gridAlpha, profile.gridSpacing);
-    return profile;
+  function fieldLayer(state, name) {
+    state.fieldLayers ??= new Map();
+    if (!state.fieldLayers.has(name)) {
+      const canvas = document.createElement("canvas");
+      canvas.width = state.columns;
+      canvas.height = state.rows;
+      state.fieldLayers.set(name, { canvas, context: canvas.getContext("2d") });
+    }
+    const layer = state.fieldLayers.get(name);
+    layer.context.clearRect(0, 0, state.columns, state.rows);
+    return layer;
+  }
+
+  function paintFieldLayer(ctx, layer, width, height) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(layer.canvas, 0, 0, width, height);
   }
 
   function clipNumeralGrid(ctx, mask, width, height, exterior = false) {
@@ -104,6 +110,10 @@
   }
 
   function buildMaskGrid(mask, w, h, columns = 96, rows = 54) {
+    if (mask.contours) {
+      const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows);
+      return { columns, rows, active: mesh.active, mesh };
+    }
     const active = new Uint8Array(columns * rows);
     for (let y = 0; y < rows; y += 1) {
       for (let x = 0; x < columns; x += 1) {
@@ -113,6 +123,17 @@
       }
     }
     return { columns, rows, active };
+  }
+
+  function buildExteriorGrid(mask, w, h, columns, rows) {
+    if (mask.contours) {
+      const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows, true);
+      const solid = Uint8Array.from(mesh.active, value => Number(!value));
+      return { columns, rows, active: mesh.active, solid, mesh };
+    }
+    const { active: material } = buildMaskGrid(mask, w, h, columns, rows);
+    const active = Uint8Array.from(material, value => Number(!value));
+    return { columns, rows, active, solid: material, mesh: null };
   }
 
   function connectedGridComponents(active, columns, rows) {
@@ -461,7 +482,7 @@
     const state = thermalState(mask, w, h, seed, progress);
     env.legend = temperatureLegend(false);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.active, steadyEdge: true,
+      domainMesh: state.mesh, steadyEdge: true,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
@@ -469,8 +490,7 @@
     let meanTemperature = 0;
     let maximumTemperature = 0;
     let activeCells = 0;
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
+    const thermalLayer = fieldLayer(state, "thermal");
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -480,10 +500,13 @@
         maximumTemperature = Math.max(maximumTemperature, temperature);
         activeCells += 1;
         const normalized = Core.clamp((temperature - 0.08) / 0.92);
-        ctx.fillStyle = temperatureColor(normalized, false);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.65, cellHeight + 0.65);
+        thermalLayer.context.fillStyle = temperatureColor(normalized, false);
+        thermalLayer.context.fillRect(x, y, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
+    paintFieldLayer(ctx, thermalLayer, w, h);
     ctx.restore();
     const coordinates = (cell) => ({ x: cell % state.columns, y: Math.floor(cell / state.columns) });
     simulationTelemetry.thermal = {
@@ -510,21 +533,19 @@
     const rows = Math.max(64, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!thermalFieldCache || thermalFieldCache.key !== key || progress < thermalFieldCache.progress) {
+      const { material, exterior } = NumeralGeometry.conformingGridPair(mask.contours, w, h, columns, rows);
       const temperature = new Float32Array(columns * rows);
-      const heater = new Uint8Array(columns * rows);
+      const heater = Uint8Array.from(exterior.active, value => Number(!value));
+      const boundarySource = exterior.boundary;
       temperature.fill(0.08);
-      for (let y = 0; y < rows; y += 1) {
-        for (let x = 0; x < columns; x += 1) {
-          heater[y * columns + x] = mask.contains((x + 0.5) / columns * w, (y + 0.5) / rows * h) ? 1 : 0;
-        }
-      }
       const diffusivityM2S = 1.8e-5;
       const dxM = 0.32 / columns;
       const totalSteps = 900;
       const dtS = 60 / totalSteps;
       const coefficient = diffusivityM2S * dtS / (dxM * dxM);
       thermalFieldCache = {
-        key, columns, rows, temperature, heater, diffusivityM2S, dxM, dtS, coefficient,
+        key, columns, rows, temperature, heater, boundarySource, mesh: exterior, materialMesh: material,
+        diffusivityM2S, dxM, dtS, coefficient,
         totalSteps, step: 0, progress: 0, sourceTemperature: 0.08
       };
     }
@@ -536,7 +557,7 @@
       for (let y = 0; y < thermalFieldCache.rows; y += 1) {
         for (let x = 0; x < thermalFieldCache.columns; x += 1) {
           const index = y * thermalFieldCache.columns + x;
-          if (thermalFieldCache.heater[index]) {
+          if (thermalFieldCache.heater[index] || thermalFieldCache.boundarySource[index]) {
             next[index] = sourceTemperature;
             continue;
           }
@@ -567,32 +588,35 @@
     const state = thermalFieldState(mask, w, h, seed, progress);
     env.legend = temperatureLegend(true);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.heater, edgeWidth: wallLineWidth,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let maximumTemperature = 0;
     let meanTemperature = 0;
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
+    const thermalFieldLayer = fieldLayer(state, "thermalfield");
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
+        if (!state.mesh.active[index]) continue;
         const temperature = state.temperature[index];
         maximumTemperature = Math.max(maximumTemperature, temperature);
         meanTemperature += temperature;
         if (state.heater[index]) {
-          ctx.fillStyle = COLORS.ink;
-          ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
+          thermalFieldLayer.context.fillStyle = COLORS.ink;
+          thermalFieldLayer.context.fillRect(x, y, 1, 1);
           continue;
         }
         const normalized = Core.clamp((temperature - 0.08) / 0.92);
         if (normalized < 0.008) continue;
-        ctx.fillStyle = temperatureColor(normalized, true);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
+        thermalFieldLayer.context.fillStyle = temperatureColor(normalized, true);
+        thermalFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
+    paintFieldLayer(ctx, thermalFieldLayer, w, h);
     if (!env.sharedRim) drawGridBoundary(
       ctx,
       state.heater,
@@ -613,7 +637,7 @@
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
       const columns = mask.voxels ? 360 : 320;
       const rows = Math.max(Math.round(columns * 120 / 320), Math.round(columns * h / w));
-      const grid = mask.voxels?.grid(w, h, columns, rows) ?? buildMaskGrid(mask, w, h, columns, rows);
+      const grid = buildMaskGrid(mask, w, h, columns, rows);
       // The timestep and forcing schedule are unchanged. The finer spacing
       // scales the discrete Laplacian coefficient and source radius.
       const refinement = columns / 320;
@@ -691,7 +715,7 @@
     prepareScene(env, "wave");
     const state = waveState(mask, w, h, seed, progress, env.interpolate);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.active,
+      domainMesh: state.mesh,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
@@ -707,8 +731,7 @@
     env.legend = signedLegend("Wave displacement (model)", scale,
       [[0, rgba(COLORS.rampLow, 0.73)], [0.5, rgba(COLORS.rampNeutral, 0.06)], [1, rgba(COLORS.rampHigh, 0.73)]],
       "Distal launch · steep fronts brighten");
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
+    const waveLayer = fieldLayer(state, "wave");
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -719,10 +742,13 @@
         const gradient = Math.hypot(east - displacement, south - displacement);
         const normalized = Core.clamp(Math.abs(displacement) / scale);
         const front = Core.clamp(gradient / scale);
-        ctx.fillStyle = signedFieldColor(displacement, normalized, 0.06 + normalized * 0.67 + front * 0.18);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
+        waveLayer.context.fillStyle = signedFieldColor(displacement, normalized, 0.06 + normalized * 0.67 + front * 0.18);
+        waveLayer.context.fillRect(x, y, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
+    paintFieldLayer(ctx, waveLayer, w, h);
     ctx.restore();
     const siteTelemetry = state.intrinsicSites.sites.map((site) => {
       let componentEnergy = 0;
@@ -759,7 +785,7 @@
       energy,
       maximumDisplacement
     };
-    return `HIGH-RESOLUTION 2D WAVE EQUATION · DISTAL-POINT RICKER PULSES\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |u|max ${maximumDisplacement.toExponential(2)} · NORM ${energy.toExponential(2)}`;
+    return `HIGH-RESOLUTION 2D WAVE EQUATION · DISTAL-POINT RICKER PULSES\nCONFORMING MESH ${state.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |u|max ${maximumDisplacement.toExponential(2)} · NORM ${energy.toExponential(2)}`;
   }
 
   let waveScatteringCache = null;
@@ -767,7 +793,7 @@
   function createExternalWaveState(mask, w, h, key) {
     const columns = 224;
     const rows = Math.max(112, Math.round(columns * h / w));
-    const { active: solid } = buildMaskGrid(mask, w, h, columns, rows);
+    const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
 
     const solidComponentForCell = new Int16Array(solid.length);
     solidComponentForCell.fill(-1);
@@ -843,8 +869,16 @@
           boundaryEdgeCount += 1;
           adjacentComponents.add(solidComponentForCell[neighbor]);
         }
+        if (mesh?.boundary[cell] && !boundaryFaces[cell]) {
+          boundaryFaces[cell] = 1;
+          boundaryEdgeCount += 1;
+        }
         if (!boundaryFaces[cell]) continue;
         boundarySourceCells.push(cell);
+        if (!adjacentComponents.size && mesh?.boundary[cell]) {
+          const slot = mask.slotAt((x + 0.5) / columns * w);
+          if (slot != null && slot < solidComponents.length) adjacentComponents.add(slot);
+        }
         for (const component of adjacentComponents) drivenComponentSourceCounts[component] += 1;
       }
     }
@@ -904,6 +938,7 @@
       columns,
       rows,
       solid,
+      mesh,
       outside,
       boundaryFaces,
       boundarySourceCells,
@@ -982,18 +1017,20 @@
     const scale = Math.max(0.006, metrics.maximum * 0.7);
     env.legend = signedLegend("Acoustic pressure (model)", scale,
       [[0, rgba(COLORS.rampLow, 0.54)], [0.5, rgba(COLORS.rampNeutral, 0.04)], [1, rgba(COLORS.rampHigh, 0.54)]], source);
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
+    const waveFieldLayer = fieldLayer(state, "external-wave");
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (state.solid[index]) continue;
         const normalized = Core.clamp(Math.abs(state.current[index]) / scale);
         if (normalized < 0.012) continue;
-        ctx.fillStyle = signedFieldColor(state.current[index], normalized, 0.04 + normalized * 0.50);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
+        waveFieldLayer.context.fillStyle = signedFieldColor(state.current[index], normalized, 0.04 + normalized * 0.50);
+        waveFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
+    paintFieldLayer(ctx, waveFieldLayer, w, h);
     if (!env.geometry?.rim) drawGridBoundary(
       ctx,
       state.solid,
@@ -1044,7 +1081,7 @@
     prepareScene(env, "wavescattering");
     const state = waveScatteringState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
@@ -1064,7 +1101,7 @@
       maximumPressure: metrics.maximum,
       energy: metrics.energy
     };
-    return `FDTD ACOUSTIC WAVE SCATTERING · TOP-DOWN INCIDENT RICKER FRONTS · PASSIVE RIGID NUMERALS\nGRID ${state.columns}×${state.rows} · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE SCATTERING · TOP-DOWN INCIDENT RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let drivenWaveCache = null;
@@ -1106,7 +1143,7 @@
     prepareScene(env, "drivenwave");
     const state = drivenWaveState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const metrics = drawExternalWaveField(env, state, "Vibrating numeral boundaries", 0.38);
@@ -1132,7 +1169,7 @@
       boundaryEdgeCount: state.boundaryEdgeCount,
       filledFontOverlay: false
     };
-    return `FDTD ACOUSTIC WAVE FIELD · VIBRATING NUMERAL BOUNDARIES · NO INCIDENT FRONT\nGRID ${state.columns}×${state.rows} · PERIOD ${(state.periodSteps * secondsPerStep).toFixed(1)} s · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE FIELD · VIBRATING NUMERAL BOUNDARIES · NO INCIDENT FRONT\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · PERIOD ${(state.periodSteps * secondsPerStep).toFixed(1)} s · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let reactionCache = null;
@@ -1179,7 +1216,7 @@
     if (!reactionCache || reactionCache.key !== key || targetProgress < reactionCache.progress) {
       const columns = mask.voxels ? 288 : 256;
       const rows = Math.max(Math.round(columns * 96 / 256), Math.round(columns * h / w));
-      const grid = mask.voxels?.grid(w, h, columns, rows) ?? buildMaskGrid(mask, w, h, columns, rows);
+      const grid = buildMaskGrid(mask, w, h, columns, rows);
       // Keep the FitzHugh–Nagumo integration timestep and spatial diffusion
       // in the same units after reducing the lattice spacing.
       const refinement = columns / 256;
@@ -1347,13 +1384,12 @@
     prepareScene(env, "reaction");
     const state = reactionState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.active,
+      domainMesh: state.mesh,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
+    const reactionLayer = fieldLayer(state, "reaction");
     let excitationSum = 0;
     let recoverySum = 0;
     let activeCells = 0;
@@ -1369,10 +1405,13 @@
         const color = excitation > 0.48
           ? mixColor(COLORS.rampNeutral, COLORS.rampHigh, Core.smoothstep(0.48, 0.9, excitation), 0.4 + excitation * 0.56)
           : mixColor(COLORS.rampLow, COLORS.rampNeutral, recovery, 0.16 + recovery * 0.34);
-        ctx.fillStyle = color;
-        ctx.fillRect(gx * cellWidth, gy * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
+        reactionLayer.context.fillStyle = color;
+        reactionLayer.context.fillRect(gx, gy, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
+    paintFieldLayer(ctx, reactionLayer, w, h);
     ctx.restore();
     simulationTelemetry.reaction = {
       componentActiveCounts: state.componentStates.map((component) => component.activeCount),
@@ -1390,15 +1429,14 @@
     const rows = Math.max(80, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!reactionFieldCache || reactionFieldCache.key !== key || progress < reactionFieldCache.progress) {
-      const active = new Uint8Array(columns * rows);
-      const solid = new Uint8Array(columns * rows);
+      const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows, true);
+      const active = mesh.active.slice();
+      const solid = Uint8Array.from(active, value => Number(!value));
       const u = new Float32Array(columns * rows);
       const v = new Float32Array(columns * rows);
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
           const index = y * columns + x;
-          solid[index] = mask.contains((x + 0.5) / columns * w, (y + 0.5) / rows * h) ? 1 : 0;
-          active[index] = solid[index] ? 0 : 1;
           if (!active[index]) continue;
           const noise = (seeded(seed, index, "external-fhn-background") - 0.5) * 0.009;
           u[index] = -1.2 + noise;
@@ -1437,6 +1475,11 @@
       const distanceToNumeral = new Int16Array(active.length);
       distanceToNumeral.fill(-1);
       const distanceQueue = [];
+      for (let cell = 0; cell < mesh.boundary.length; cell++) {
+        if (!mesh.boundary[cell] || !exterior[cell]) continue;
+        distanceToNumeral[cell] = 1;
+        distanceQueue.push(cell);
+      }
       for (let cell = 0; cell < numeralSolid.length; cell += 1) {
         if (!numeralSolid[cell]) continue;
         const x = cell % columns;
@@ -1492,7 +1535,7 @@
         if (exterior[cell] && distanceToNumeral[cell] === 1) interactionCells.push(cell);
       }
       reactionFieldCache = {
-        key, columns, rows, active, solid, punctuation, u, v, source, exterior, numeralSolid,
+        key, columns, rows, active, solid, mesh, punctuation, u, v, source, exterior, numeralSolid,
         seedCell, seedCandidateCount: seedCandidates.length,
         seedDistanceCells: seedCell >= 0 ? distanceToNumeral[seedCell] : -1,
         interactionCells, firstInteractionStep: null,
@@ -1539,7 +1582,7 @@
     prepareScene(env, "reactionfield");
     const state = reactionFieldState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
@@ -1547,8 +1590,7 @@
     let excitationSum = 0;
     let activeCells = 0;
     let excitedCells = 0;
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
+    const reactionFieldLayer = fieldLayer(state, "reactionfield");
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -1559,20 +1601,23 @@
         activeCells += 1;
         if (state.u[index] > -0.35) excitedCells += 1;
         if (excitation < 0.04 && recovery < 0.12) continue;
-        ctx.fillStyle = excitation > 0.48
+        reactionFieldLayer.context.fillStyle = excitation > 0.48
           ? mixColor(COLORS.rampNeutral, COLORS.rampHigh, Core.smoothstep(0.48, 0.9, excitation), 0.12 + excitation * 0.38)
           : mixColor(COLORS.rampLow, COLORS.rampNeutral, recovery, recovery * 0.24);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
+        reactionFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
         if (!state.solid[index]) continue;
-        ctx.fillStyle = COLORS.ink;
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
+        reactionFieldLayer.context.fillStyle = COLORS.ink;
+        reactionFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
+    paintFieldLayer(ctx, reactionFieldLayer, w, h);
     if (!env.sharedRim) drawGridBoundary(
       ctx,
       state.solid,
@@ -1821,12 +1866,11 @@
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!aeroCache || aeroCache.key !== key || progress < aeroCache.progress) {
       const cellCount = columns * rows;
-      const solid = new Uint8Array(cellCount);
+      const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
       const populations = new Float32Array(cellCount * 9);
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
           const cell = y * columns + x;
-          solid[cell] = mask.contains((x + 0.5) / columns * w, (y + 0.5) / rows * h) ? 1 : 0;
           for (let direction = 0; direction < 9; direction += 1) {
             populations[cell * 9 + direction] = lbmEquilibrium(direction, 1, 0, 0);
           }
@@ -1837,6 +1881,7 @@
         columns,
         rows,
         solid,
+        mesh,
         streamlineClip: aerodynamicStreamlineClip(solid, columns, rows, w / columns, h / rows),
         streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
@@ -1898,7 +1943,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     const state = aerodynamicsState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth, steadyEdge: true,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth, steadyEdge: true,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
@@ -1973,8 +2018,8 @@
   }
 
   function manifoldWalls(active, columns, rows, cellWidth, cellHeight) {
-    // The solver mask also supplies the field clip and every face we draw.
-    // The top inlet and bottom outlet remain open at the viewport edges.
+    // Rectilinear apparatus cells supply their own walls. The numeral portion
+    // is cut and stroked from the canonical solver contour below.
     const fluidPath = new Path2D();
     const horizontal = [];
     const vertical = [];
@@ -1995,6 +2040,39 @@
       }
     }
     return { fluidPath, horizontal, vertical };
+  }
+
+  function pointInContourLoop(x, y, loop) {
+    let inside = false;
+    for (let index = 0; index < loop.length; index += 1) {
+      const a = loop[index];
+      const b = loop[(index + 1) % loop.length];
+      if ((a.y > y) !== (b.y > y)
+        && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function contourPath(loops, normalizeWinding = false) {
+    const path = new Path2D();
+    for (const loop of loops || []) {
+      if (!loop.length) continue;
+      let points = loop;
+      if (normalizeWinding) {
+        const area = loop.reduce((sum, point, index) => {
+          const next = loop[(index + 1) % loop.length];
+          return sum + point.x * next.y - next.x * point.y;
+        }, 0);
+        const depth = loops.reduce((count, other) => count
+          + Number(other !== loop && pointInContourLoop(loop[0].x, loop[0].y, other)), 0);
+        const wantsPositiveArea = depth % 2 === 0;
+        if ((area > 0) !== wantsPositiveArea) points = [...loop].reverse();
+      }
+      path.moveTo(points[0].x, points[0].y);
+      for (let index = 1; index < points.length; index += 1) path.lineTo(points[index].x, points[index].y);
+      path.closePath();
+    }
+    return path;
   }
 
   let internalFlowCache = null;
@@ -2031,6 +2109,7 @@
       });
       const pipeId = new Int16Array(grid.active.length);
       pipeId.fill(-1);
+      const manifoldCells = new Uint8Array(grid.active.length);
       const inlet = new Uint8Array(grid.active.length);
       const outlet = new Uint8Array(grid.active.length);
       const numeralComponents = componentStats;
@@ -2088,6 +2167,7 @@
           for (let x = Math.max(0, left); x <= Math.min(columns - 1, right); x += 1) {
             const cell = y * columns + x;
             grid.active[cell] = 1;
+            manifoldCells[cell] = 1;
             if (pipeId[cell] < 0) pipeId[cell] = id;
           }
         }
@@ -2101,13 +2181,22 @@
         // raster cell at a rounded tip or from the whole glyph width.
         let radiusSquared = 0;
         let centerX = x;
-        for (let depth = 1; depth <= 6; depth += 1) {
+        let centerY = y;
+        for (let depth = 2; depth <= 8; depth += 1) {
           const cy = y + depth * inward;
           for (let dx = -5; dx <= 5; dx += 1) {
             if (dx * dx + depth * depth > 36) continue;
             const cx = x + dx;
             if (cx < 0 || cx >= columns || cy < 0 || cy >= rows
                 || componentForCell[cy * columns + cx] !== pipeIndex) continue;
+            const fullCap = [-1, 0, 1].every(offset => {
+              const capX = cx + offset;
+              const capCell = cy * columns + capX;
+              return capX >= 0 && capX < columns
+                && componentForCell[capCell] === pipeIndex
+                && (!grid.mesh?.full || grid.mesh.full[capCell]);
+            });
+            if (!fullCap) continue;
             let clearance = 6 ** 2;
             for (let sy = cy - 6; sy <= cy + 6; sy += 1) {
               for (let sx = cx - 6; sx <= cx + 6; sx += 1) {
@@ -2118,24 +2207,34 @@
                 clearance = Math.min(clearance, a * a + b * b);
               }
             }
-            if (clearance > radiusSquared) {
+            if (clearance > radiusSquared
+              || (clearance === radiusSquared && Math.abs(cy - y) > Math.abs(centerY - y))) {
               radiusSquared = clearance;
               centerX = cx;
+              centerY = cy;
             }
           }
         }
+        if (centerY === y) centerY = y + 2 * inward;
         const localStrokeWidth = 2 * Math.sqrt(radiusSquared);
         // Keep at least two fluid cells across a branch. A single cell
         // offers no independent interior and wall-adjacent flow samples.
         const bore = Math.max(2, Math.min(3, Math.floor(0.72 * localStrokeWidth)));
-        const left = x - Number(bore === 3 || centerX < x);
+        const left = centerX - Math.floor(bore / 2);
         const right = left + bore - 1;
-        markRectangle(left, right, Math.min(y, manifoldRow), Math.max(y, manifoldRow), pipeIndex);
+        markRectangle(left, right, Math.min(centerY, manifoldRow), Math.max(centerY, manifoldRow), pipeIndex);
+        const terminalCapInsideNumeral = Array.from({ length: bore }, (_, offset) => {
+          const capCell = centerY * columns + left + offset;
+          return Boolean(numeralCells[capCell] && (!grid.mesh?.full || grid.mesh.full[capCell]));
+        }).every(Boolean);
         return {
           left,
           right,
           localStrokeWidth,
           joinRow: y,
+          terminalRow: centerY,
+          terminalDepthCells: Math.abs(centerY - y),
+          terminalCapInsideNumeral,
           manifoldRow,
           sectionRow: inletSide
             ? Math.min(rows - 1, manifoldRow + 3)
@@ -2173,7 +2272,13 @@
         inlet[x] = 1;
         outlet[(rows - 1) * columns + x] = 1;
       }
-      const wall = manifoldWalls(grid.active, columns, rows, w / columns, h / rows);
+      const wall = manifoldWalls(manifoldCells, columns, rows, w / columns, h / rows);
+      wall.numeralPath = contourPath(mask.contours);
+      wall.domainPath = contourPath(mask.contours, true);
+      wall.domainPath.addPath(wall.fluidPath);
+      wall.outsideManifoldPath = new Path2D();
+      wall.outsideManifoldPath.rect(-1, -1, w + 2, h + 2);
+      wall.outsideManifoldPath.addPath(wall.fluidPath);
       const headerProtrusionCells = [[supplyRow, supplyHeader], [returnRow, returnHeader]].map(([row, bounds]) => {
         let count = 0;
         for (let y = row - 2; y <= row + 2; y++) {
@@ -2211,6 +2316,7 @@
         outlet,
         punctuation: new Uint8Array(grid.active.length),
         numeralCells,
+        manifoldCells,
         pipeId,
         pipes,
         manifold: {
@@ -2275,7 +2381,9 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "internalflow");
     const state = internalFlowState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.numeralCells, edgeWidth: wallLineWidth });
+    if (env.geometry) Object.assign(env.geometry, {
+      domainMesh: state.mesh, edgeWidth: wallLineWidth
+    });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const kinematicViscosity = (0.535 - 0.5) / 3;
@@ -2332,7 +2440,7 @@
     ctx.imageSmoothingQuality = "high";
     const { wall } = state.manifold;
     ctx.save();
-    ctx.clip(wall.fluidPath);
+    ctx.clip(wall.domainPath);
     ctx.drawImage(fieldCanvas, 0, 0, w, h);
     ctx.restore();
 
@@ -2341,6 +2449,9 @@
       0.36 + Core.clamp(Math.hypot(state.velocityX[cell], state.velocityY[cell]) / 0.065) * 0.34
     );
     ctx.lineWidth = wallLineWidth;
+    ctx.save();
+    NumeralGeometry.trace(ctx, mask.contours, w, h, true);
+    ctx.clip("evenodd");
     for (const { start, axis, cell } of wall.horizontal) {
       ctx.strokeStyle = wallColor(cell);
       line(ctx, start * cellWidth, axis * cellHeight, (start + 1) * cellWidth, axis * cellHeight);
@@ -2349,6 +2460,13 @@
       ctx.strokeStyle = wallColor(cell);
       line(ctx, axis * cellWidth, start * cellHeight, axis * cellWidth, (start + 1) * cellHeight);
     }
+    ctx.restore();
+    ctx.save();
+    ctx.clip(wall.outsideManifoldPath, "evenodd");
+    ctx.strokeStyle = rgba(COLORS.outline, 0.58);
+    ctx.lineWidth = wallLineWidth;
+    ctx.stroke(wall.numeralPath);
+    ctx.restore();
 
     ctx.fillStyle = rgba(COLORS.paper, 0.13);
     for (let cell = 0; cell < state.punctuation.length; cell += 1) {
@@ -2422,7 +2540,7 @@
     }
     streamlineSeeds.push(...branchInletSeeds, ...lowerReturnSeeds);
     ctx.save();
-    ctx.clip(wall.fluidPath);
+    ctx.clip(wall.domainPath);
     drawIntegralCurves(
       ctx,
       streamlineSeeds,
@@ -2526,6 +2644,12 @@
       portFluxBasis: "single-state density-weighted section flux rho*u_y",
       branchInletWidthsCells: state.pipes.map(({ inletExtension }) => inletExtension.right - inletExtension.left + 1),
       branchOutletWidthsCells: state.pipes.map(({ outletExtension }) => outletExtension.right - outletExtension.left + 1),
+      branchInletTerminalDepthCells: state.pipes.map(({ inletExtension }) => inletExtension.terminalDepthCells),
+      branchOutletTerminalDepthCells: state.pipes.map(({ outletExtension }) => outletExtension.terminalDepthCells),
+      terminalCapsInsideNumerals: state.pipes.flatMap(({ inletExtension, outletExtension }) => [
+        inletExtension.terminalCapInsideNumeral,
+        outletExtension.terminalCapInsideNumeral
+      ]),
       inletLocalStrokeWidthsCells: state.pipes.map(({ inletExtension }) => inletExtension.localStrokeWidth),
       outletLocalStrokeWidthsCells: state.pipes.map(({ outletExtension }) => outletExtension.localStrokeWidth),
       branchInletMassFluxes: branchInletSections.map((section) => section.massFlux),
@@ -2540,7 +2664,9 @@
       globalMassConservationVerified: false,
       manifoldHeaderExtents: [state.manifold.supplyHeader, state.manifold.returnHeader],
       manifoldHeaderProtrusionCells: state.manifold.headerProtrusionCells,
-      manifoldCornerStyle: "square-grid",
+      manifoldCornerStyle: "rectilinear-apparatus-conforming-numeral-ports",
+      numeralWallGeometry: "canonical-conforming-contour",
+      domainClipGeometry: "solver-cut-cells-plus-manifold",
       boundaryScheme: "halfway-bounce-back",
       punctuationCellCount,
       punctuationFluidOverlap,
@@ -5003,8 +5129,8 @@
     const rows = Math.max(72, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (electrostaticCache?.key === key) return electrostaticCache;
-    const grid = buildMaskGrid(mask, w, h, columns, rows);
-    const solid = grid.active;
+    const grid = buildExteriorGrid(mask, w, h, columns, rows);
+    const { solid, mesh } = grid;
     const potential = new Float32Array(solid.length);
     for (let y = 0; y < rows; y += 1) {
       for (let x = 0; x < columns; x += 1) {
@@ -5018,7 +5144,7 @@
     const dx = metersPerPixel * w / columns;
     const dy = metersPerPixel * h / rows;
     const field = Core.solveElectrostaticField({ columns, rows, solid, potential, dx, dy });
-    electrostaticCache = { key, columns, rows, solid, dx, dy, ...field };
+    electrostaticCache = { key, columns, rows, solid, mesh, dx, dy, ...field };
     return electrostaticCache;
   }
 
@@ -5101,7 +5227,7 @@
     const { ctx, w, h, progress, mask, seed } = env;
     const state = electrostaticState(mask, seed, w, h);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
     const drive = Core.smoothstep(0.02, 0.72, progress);
@@ -5305,12 +5431,16 @@
     const key = Object.hasOwn(keyedLegends, id) ? keyedLegends[id] : null;
     env.legend = key ? { ...key, keys: key.keys.map(([shape, color, label]) => [shape, COLORS[color], label]) } : null;
     const readout = DRAWERS[id](env);
-    if (env.geometry?.grid && env.mask.contours && !env.geometry.contourLoops) {
-      const { columns, rows } = env.geometry.grid;
-      env.geometry.contourLoops = env.mask.gridContours?.(columns, rows)
-        ?? NumeralGeometry.gridContours(env.mask.contours, env.w / columns, env.h / rows);
-      env.geometry.cutCellBoundary = true;
-    }
+    const geometryModel = env.geometry?.domainMesh ? "single-boundary-conforming-control-volume-mesh"
+      : env.geometry?.mesh ? "single-solver-render-structural-mesh"
+        : env.geometry?.continuum || env.geometry?.contourLoops || env.geometry?.wall
+          ? "single-canonical-contour-domain" : "single-proxy-apparatus";
+    simulationTelemetry[id] = {
+      ...(simulationTelemetry[id] || {}),
+      geometryModel,
+      duplicateDisplayMesh: false,
+      cartesianGridOverlay: false
+    };
     if (!env.legend) throw new Error(`Missing simulation legend for ${id}`);
     return readout;
   }

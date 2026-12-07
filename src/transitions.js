@@ -222,7 +222,7 @@
     if (env.rimShape) return env.rimShape;
     const { mask, w, h, geometry } = env;
     let grid, lattice, cells;
-    const rounded = geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
+    const rounded = geometry.domainMesh?.contours || geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
       && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
     // A cut-cell rim depicts the design silhouette while retaining the native
     // solver cells for identity transitions. Solver/contact geometry remains
@@ -230,7 +230,7 @@
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (geometry.grid && !geometry.wall) {
+    } else if (!rounded && geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
       cells = { ...grid, slotAt: mask.slotAt, detailed: geometry.grid.detailed, shifts: geometry.shiftX
@@ -839,8 +839,8 @@
 
   function paintSteadyEdge(scene, anchor, colors) {
     if ((!anchor || !scene.geometry.steadyEdge) && scene.geometry.rim) {
-      const { active, wall, mesh, rim } = scene.geometry;
-      const key = active || wall || mesh.state;
+      const { active, wall, mesh, domainMesh, rim } = scene.geometry;
+      const key = domainMesh || active || wall || mesh?.state;
       if (!rimCache.has(key)) rimCache.set(key, capture(scene));
       scene.rimShape = { ...rimCache.get(key), rim };
       if (mesh) {

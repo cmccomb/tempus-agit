@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
 require("../src/numeral-geometry.js");
 const { atlas } = require("../src/numeral-voxels.js");
-const { contours, proximity, gridContours, fitLattice } = globalThis.NumeralGeometry;
+const { contours, proximity, conformingGrid, fitLattice } = globalThis.NumeralGeometry;
 
 function continuousContains(x, y, loops) {
   let inside = false;
@@ -90,26 +90,24 @@ test("zero preserves its vertical mirror and connected upper opening at either a
   }
 });
 
-test("cut-cell contours keep the rounded outline while terminating at native grid lines", () => {
-  const original = contours([{ char: "3", left: 21.25, index: 0 }], 310, 336.5);
-  const cellWidth = 17;
-  const cellHeight = 13;
-  const fitted = gridContours(original, cellWidth, cellHeight);
-  assert(fitted.flat().length > original.flat().length);
-  for (const loop of fitted) {
-    for (let index = 0; index < loop.length; index++) {
-      const a = loop[index];
-      const b = loop[(index + 1) % loop.length];
-      assert(proximity(a.x, a.y, original).distance < 1e-7);
-      for (const [from, to, spacing] of [[a.x, b.x, cellWidth], [a.y, b.y, cellHeight]]) {
-        const low = Math.min(from, to);
-        const high = Math.max(from, to);
-        const first = Math.floor(low / spacing) + 1;
-        const last = Math.ceil(high / spacing) - 1;
-        assert(first > last, `boundary segment crosses a ${spacing}px grid line`);
-      }
+test("one conforming control-volume mesh owns both field values and the exact numeral boundary", () => {
+  const outline = contours([{ char: "3", left: 35.5, index: 0 }], 250, 285.25);
+  const interior = conformingGrid(outline, 340, 310, 68, 62);
+  const exterior = conformingGrid(outline, 340, 310, 68, 62, true);
+  let cutCells = 0;
+  for (let cell = 0; cell < interior.active.length; cell++) {
+    assert(Math.abs(interior.area[cell] + exterior.area[cell] - 1) < 2e-4, `cell ${cell} must partition once`);
+    if (!interior.boundary[cell]) continue;
+    cutCells++;
+    assert(interior.elements[cell]?.length, "cut solver cells own their rendered elements");
+    for (const triangle of interior.elements[cell]) {
+      const center = triangle.reduce((sum, point) => ({ x: sum.x + point.x / 3, y: sum.y + point.y / 3 }), { x: 0, y: 0 });
+      assert(continuousContains(center.x, center.y, outline), "interior element crossed the outline");
     }
   }
+  assert(cutCells > 100);
+  assert.deepEqual(interior.contours, outline);
+  assert.deepEqual(exterior.contours, outline);
 });
 
 test("structural skin nodes fit the authored contour without inverting adjacent elements", () => {

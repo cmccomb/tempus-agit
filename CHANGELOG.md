@@ -5,7 +5,7 @@
 - Added a native macOS application icon and its public square source artwork.
 - Expanded the current catalog from 26 to 30 experiments with numeral-driven acoustic waves, exterior soap-foam coarsening, and five soft-continuum mechanics modes, while retiring three superseded experiments.
 - Added a universal native macOS screen-saver bundle alongside the standalone display app, with asset validation, code-signature checks, and Intel/Apple-silicon CI coverage for both bundles.
-- Reworked Tempus Round geometry, voxel conversion, physical rims, and minute-boundary handoffs with cut-cell contours and fitted structural skins, keeping one rounded boundary across gridded, continuous, and mesh modes while giving the `1` a longer right foot.
+- Unified solver, renderer, and minute-boundary geometry around the Tempus Round outline: field modes own boundary-cut control volumes, structural meshes terminate on the same contour, and contour-native modes use it directly, with no display-only grid or duplicate numeral overlay. The `1` also has a longer right foot.
 - Refined internal pipe manifolds, external aerodynamics, thermal and wave sources, reaction seeding, granular discharge, cohesive tearing, solidification, and foam behavior with solver-specific telemetry and deterministic checks.
 - Added editable semantic palette roles, bulk simulation controls, standalone clock controls, compact-viewport handling, and resilient native playback recovery.
 - Expanded deterministic browser, Settings, physics, capture, and packaging checks across all 30 modes and corrected cross-runtime fracture telemetry validation.
