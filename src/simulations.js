@@ -11,9 +11,9 @@
   ));
   const COLORS = { ...COLOR_SCHEMES.mineral };
 
-  function setColorScheme(name) {
+  function setColorScheme(name, overrides = {}) {
     const key = Object.prototype.hasOwnProperty.call(COLOR_SCHEMES, name) ? name : "mineral";
-    Object.assign(COLORS, COLOR_SCHEMES[key]);
+    Object.assign(COLORS, COLOR_SCHEMES[key], overrides);
     return key;
   }
 
