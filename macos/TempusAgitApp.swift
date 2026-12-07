@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             screen: screen
         )
         appWindow.backgroundColor = NSColor(red: 8 / 255, green: 11 / 255, blue: 14 / 255, alpha: 1)
+        appWindow.title = "Tempus Agit"
         appWindow.contentView = webView
         appWindow.level = .screenSaver
         appWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
@@ -75,7 +76,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let webRoot = resources.appendingPathComponent("web", isDirectory: true)
         let index = webRoot.appendingPathComponent("index.html")
         writePlaybackReceipt([
-            "version": "0.9.0",
             "status": "loading-document",
             "source": "native-lifecycle"
         ])
@@ -151,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         guard fullscreen != nativeFullscreen, let screen = window.screen ?? NSScreen.main else { return }
         if fullscreen {
+            NSApp.setActivationPolicy(.accessory)
             windowedFrame = window.frame
             NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
             window.styleMask = [.borderless]
@@ -158,17 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             window.setFrame(screen.frame, display: true)
         } else {
+            NSApp.setActivationPolicy(.regular)
             NSApp.presentationOptions = []
             window.level = .normal
             window.collectionBehavior = [.managed]
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            let bounds = screen.visibleFrame
-            let width = min(bounds.width * 0.8, 1100)
-            let height = min(bounds.height * 0.8, 680)
-            let centered = NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
-                                  width: width, height: height)
-            let restored = windowedFrame.flatMap { $0.intersects(bounds) ? $0 : nil }
-            window.setFrame(restored ?? centered, display: true)
+            window.styleMask = [.borderless]
+            window.setFrame(screen.frame, display: true)
         }
         nativeFullscreen = fullscreen
         publishFullscreen()
@@ -180,7 +176,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishFullscreen()
         writePlaybackReceipt([
-            "version": "0.9.0",
             "status": "document-loaded",
             "source": "native-lifecycle"
         ])
@@ -189,7 +184,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.9.0",
             "status": "navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -198,7 +192,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         writePlaybackReceipt([
-            "version": "0.9.0",
             "status": "provisional-navigation-failed",
             "error": error.localizedDescription,
             "source": "native-lifecycle"
@@ -229,7 +222,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if let state = result as? [String: Any], state["ready"] as? Bool == true {
                 var receipt = state
                 receipt.removeValue(forKey: "ready")
-                receipt["version"] = "0.9.0"
                 receipt["settingsMenuInstalled"] = self.settingsMenuInstalled
                 receipt["source"] = "native-render-probe"
                 self.writePlaybackReceipt(receipt)
@@ -237,7 +229,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             }
             guard attemptsRemaining > 1, let webView else {
                 var receipt = (result as? [String: Any]) ?? [:]
-                receipt["version"] = "0.9.0"
                 receipt["status"] = "render-timeout"
                 receipt["error"] = error?.localizedDescription ?? "The document did not report rendered frames."
                 receipt["source"] = "native-render-probe"
@@ -269,7 +260,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             receipt["source"] = "javascript-bridge"
             writePlaybackReceipt(receipt)
         } else if message.name == "diagnostics" {
-            receipt["version"] = "0.9.0"
             receipt["source"] = "javascript-diagnostics"
             writePlaybackReceipt(receipt)
         }
@@ -277,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func writePlaybackReceipt(_ receiptValue: [String: Any]) {
         var receipt = receiptValue
+        receipt["version"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         receipt["timestamp"] = ISO8601DateFormatter().string(from: Date())
         receipt["pid"] = ProcessInfo.processInfo.processIdentifier
         receipt["bundleIdentifier"] = Bundle.main.bundleIdentifier ?? "com.mccomb.tempusagit"

@@ -8,6 +8,7 @@
 - Refined internal pipe manifolds, external aerodynamics, thermal and wave sources, reaction seeding, granular discharge, cohesive tearing, solidification, and foam behavior with solver-specific telemetry and deterministic checks.
 - Added editable semantic palette roles, bulk simulation controls, standalone clock controls, compact-viewport handling, and resilient native playback recovery.
 - Expanded deterministic browser, Settings, physics, capture, and packaging checks across all 30 modes and corrected cross-runtime fracture telemetry validation.
+- Made native window activation follow fullscreen/windowed mode and derived playback receipt versions from the app bundle to prevent release-version drift.
 
 ## 0.9.0
 
