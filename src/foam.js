@@ -556,9 +556,8 @@
   function paintLayer(foam, view, mask, colors, lower, upper, fraction) {
     const { grid, startingAreas } = foam;
     const { cellsContext, pixels, layer, light, lightRanges } = view;
-    const [cyan, violet, blue, orange] = [colors.cyan, colors.violet, colors.blue, colors.orange].map(
-      colorChannels
-    );
+    const cellTint = colorChannels(colors.foamCell);
+    const shrinkingTint = colorChannels(colors.orange);
     const before = view.samples.get(lower),
       after = view.samples.get(upper);
     const faces = before.area.map((area, bubble) => {
@@ -566,8 +565,9 @@
       const blend = before.epochs[chamber] === after.epochs[chamber] ? fraction : 0;
       const proportion = (area + blend * (after.area[bubble] - area)) / startingAreas[bubble];
       const warmth = 1 - smoothstep(0.18, 0.72, proportion);
-      const cool = [cyan, violet, blue][bubble % 3];
-      return { warmth, tint: cool.map((channel, i) => channel + 0.84 * warmth * (orange[i] - channel)) };
+      const shade = [1, 0.84, 0.69][bubble % 3];
+      return { warmth, tint: cellTint.map((channel, i) =>
+        shade * channel + 0.84 * warmth * (shrinkingTint[i] - shade * channel)) };
     });
     function faceOpacity(bubble, site) {
       const { min, max } = lightRanges[bubble];
@@ -592,7 +592,7 @@
     const path = filmNetwork(grid, view.quads, view.labels, view.weights, foam.initial);
     layer.lineCap = "round";
     layer.lineJoin = "round";
-    layer.strokeStyle = colors.cyan;
+    layer.strokeStyle = colors.foamFilm;
     layer.globalAlpha = 0.16;
     layer.lineWidth = Math.max(2.6, grid.cell * 0.94);
     layer.stroke(path);
@@ -616,7 +616,7 @@
     }
     const { foam, view } = instance;
     const { lower, upper, fraction } = presentationSample(progress, stepsPerMinute, interpolate);
-    const palette = [colors.cyan, colors.violet, colors.blue, colors.orange].join(":");
+    const palette = [colors.foamFilm, colors.foamCell, colors.orange].join(":");
     if (lower !== view.lower || fraction !== view.fraction || view.palette !== palette) {
       sampleView(foam, view, lower, upper);
       interpolateFilms(foam, view, lower, upper, fraction);

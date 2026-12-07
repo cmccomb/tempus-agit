@@ -340,7 +340,7 @@
       ctx.rotate(-body.angle);
       ctx.translate(-body.x * unit, -body.y * unit);
       if (gasArea > 1e-8 && inner > surface) {
-        ctx.fillStyle = colors.ink;
+        ctx.fillStyle = colors.pocketGas;
         const start = type === "cup" ? Math.max(surface, lip) : surface;
         // Cover the stroke of the exterior interface where the chamber keeps
         // the bath out, including the upper half of the foreground line.
@@ -348,7 +348,7 @@
         ctx.fillRect(0, start * unit - edge, ctx.canvas.width, (inner - start) * unit + edge);
       }
       if (type === "cup" && water > 1e-8 && inner < surface) {
-        ctx.fillStyle = colors.blue;
+        ctx.fillStyle = colors.waterLiquid;
         ctx.globalAlpha = 0.65;
         ctx.fillRect(0, inner * unit, ctx.canvas.width, (surface - inner) * unit);
         ctx.globalAlpha = 1;
