@@ -60,7 +60,10 @@
         liquid[donor] += correction;
         enqueue(donor);
       }
-      if (excess > tolerance) return false;
+      if (excess > tolerance) {
+        state.badLiquidCell = { cell, excess, liquid: liquid[cell], capacity: capacity[cell] };
+        return false;
+      }
     }
     return true;
   }

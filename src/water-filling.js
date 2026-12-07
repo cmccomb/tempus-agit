@@ -259,7 +259,7 @@
         + ballastFraction * (shoeCenterY ** 2 + shoeWidth ** 2 / 12));
       const initialY = rest - foot;
       const moorings = [shoeLeft, shoeRight].map(localX => ({
-        localX, anchorX: x + localX, length: bottom - rest + 0.060, tension: 0
+        localX, anchorX: x + localX, length: bottom - rest + 0.032, tension: 0
       }));
       const rasterRadius = tankMetresPerPitch * Math.max(...support.map(([px, py]) => Math.hypot(px, py)));
       function contains(localX, localY) {
@@ -329,22 +329,25 @@
     const coupling = root.TankFluid.createCoupling(columns, rows, dx, dy);
     root.TankFluid.rasterize(coupling, physicalTankBodies(tank));
     coupling.owners.set(coupling.nextOwners);
-    const active = coupling.owners.map(owner => Number(!owner));
-    const gasPressurePa = Float64Array.from(active,
-      (_, cell) => tankAtmosphere * Math.exp(tankGravity * (Math.floor(cell / columns) + 0.5) * dy / root.TwoPhaseFlow.airConstant));
-    const fluid = root.TwoPhaseFlow.create({ columns, rows, dx, dy, active, gasPressurePa,
-      gravity: tankGravity, viscosity: 0.000006, maximumIterations: 64, movingMask: true });
-    const vents = Array.from({ length: columns }, (_, cell) => ({
-      cell, direction: "top", pressurePa: tankAtmosphere, fill: 0, gasOnly: true
-    }));
-    // A bottom-fed perforated diffuser spreads the prescribed pump
-    // discharge over the floor, avoiding an unresolved single-cell jet.
-    const pumps = Array.from({ length: columns }, (_, x) => ({
-      cell: (rows - 1) * columns + x, direction: "bottom", velocity: 0, fill: 1
-    }));
-    Object.assign(tank, { coupling, fluid, vents, pumps, step: 0,
-      load: tank.bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 })),
-      initialGas: root.TwoPhaseFlow.inventory(fluid).gasMass, rasterChanges: 0 });
+    const mesh = root.TankALEMesh.create({ columns, rows, dx, dy,
+      owners: coupling.owners, bodies: physicalTankBodies(tank) });
+    const ale = root.TankALETransport.create(mesh);
+    const fluid = { ...mesh, water: ale.water, gasMass: ale.gasMass, pressure: ale.pressure, time: 0 };
+    const pressure = root.TankALEPressure.create({ ...mesh, water: ale.water,
+      gasMass: ale.gasMass, pressure: ale.pressure });
+    const roof = mesh.faces.filter(face => face.side === "top");
+    const pumps = mesh.faces.filter(face => face.side === "bottom");
+    for (const face of roof) face.port = { pressurePa: tankAtmosphere, fill: 0 };
+    for (const face of pumps) face.port = { inflow: 0, fill: 1 };
+    for (let i = 0; i < fluid.pressure.length; i++) {
+      if (!fluid.active[i]) continue;
+      fluid.pressure[i] = tankAtmosphere * Math.exp(tankGravity * mesh.centerY[i] / root.TwoPhaseFlow.airConstant);
+      fluid.gasMass[i] = mesh.area[i] * fluid.pressure[i] / root.TwoPhaseFlow.airConstant;
+    }
+    root.TankALEMomentum.attach(ale);
+    const initialGas = fluid.gasMass.reduce((sum, mass) => sum + mass, 0);
+    Object.assign(tank, { coupling, fluid, ale, pressure, pumps, step: 0, aleLayer: null, interfaceTime: null, stepFailure: null,
+      initialGas, load: tank.bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 })) });
   }
 
   function contact(body, nx, ny, rx, ry, overlap, friction = 0) {
@@ -409,6 +412,113 @@
     }
   }
 
+  function tankBodyPressure(tank) {
+    const loads = tank.bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 }));
+    for (const { a, body, gx, gy, spin } of tank.ale.mesh.faces) {
+      if (body < 0) continue;
+      const pressure = tank.fluid.pressure[a] - tankAtmosphere;
+      loads[body].x += pressure * gx;
+      loads[body].y += pressure * gy;
+      loads[body].torque += pressure * spin;
+      loads[body].faces++;
+    }
+    return loads;
+  }
+
+  function proposeTankMotion(tank, dt, adapters) {
+    const { faces } = tank.ale.mesh;
+    const scale = tankWaterDensity * tankMetresPerPitch ** 2;
+    for (const [index, link] of adapters.entries()) {
+      const body = tank.bodies[index], load = tank.load[index];
+      link.mass = body.mass * scale;
+      link.inertia = body.inertia * scale * tankMetresPerPitch ** 2;
+      link.omega = link.spin;
+      const downward = link.mass * tankGravity + load.y;
+      const contactX = (load.torque + body.attachY * tankMetresPerPitch * load.x) / downward;
+      link.fixed = body.floorContact && !body.vx && !body.vy && !body.spin
+        && downward > 0 && Math.abs(load.x) <= 0.55 * downward
+        && contactX >= body.shoeLeft * tankMetresPerPitch && contactX <= body.shoeRight * tankMetresPerPitch;
+      if (!link.fixed) link.vy += tankGravity * dt;
+    }
+    const forceCorrection = adapters.map(() => ({ x: 0, y: 0, torque: 0 }));
+    for (const face of faces) {
+      if (face.body < 0) continue;
+      const rho = tank.fluid.water[face.a] * tankWaterDensity
+        + tank.fluid.gasMass[face.a] / tank.ale.mesh.area[face.a];
+      const head = rho * tankGravity * face.distance * face.ny;
+      const correction = forceCorrection[face.body];
+      correction.x += face.gx * head;
+      correction.y += face.gy * head;
+      correction.torque += face.spin * head;
+    }
+    for (const [index, link] of adapters.entries()) {
+      const fix = forceCorrection[index];
+      if (link.fixed) continue;
+      link.vx += dt * fix.x / link.mass;
+      link.vy += dt * fix.y / link.mass;
+      link.omega += dt * fix.torque / link.inertia;
+    }
+  }
+
+  function tankFluidStep(tank, dt) {
+    const { ale, fluid, pressure, pumps } = tank;
+    const { faces } = ale.mesh;
+    const ramp = clamp((fluid.time / tankTimeScale - 2) / 3);
+    const flow = fluid.time < 53 * tankTimeScale
+      ? tank.volumeTarget * smooth(ramp) / (49.5 * tankTimeScale) : 0;
+    for (const face of pumps) face.port.inflow = flow / pumps.length;
+
+    const before = tank.bodies.map(body => ({ ...body, moorings: body.moorings.map(mooring => ({ ...mooring })) }));
+    const previous = physicalTankBodies(tank);
+    const prior = faces.map(face => [face.flux, face.relativeFlux]);
+    const priorPressure = fluid.pressure.slice();
+    root.TankALEMesh.advance(ale.mesh, previous);
+    root.TankALEMomentum.predict(ale, dt, tankGravity);
+    const prediction = faces.map(face => face.flux);
+    proposeTankMotion(tank, dt, previous);
+    const moving = previous.some(body => !body.fixed);
+    root.TankALEPressure.project(pressure, dt, { bodies: previous, coupleBodies: moving });
+    if (moving) {
+      tank.bodies.forEach((body, index) => {
+        const link = previous[index];
+        if (link.fixed) return;
+        body.vx = link.vx / tankMetresPerPitch;
+        body.vy = link.vy / tankMetresPerPitch;
+        body.spin = link.omega;
+        body.x += body.vx * dt;
+        body.y += body.vy * dt;
+        body.angle += body.spin * dt;
+        body.floorContact = false;
+        body.tension = 0;
+        for (const mooring of body.moorings) mooring.tension = 0;
+        for (let i = 0; i < 7; i++) constrain(tank, body, dt);
+      });
+    }
+    const next = physicalTankBodies(tank);
+    const geometry = !moving || root.TankALEMesh.advance(ale.mesh, next);
+    if (geometry && moving) {
+      // Contact can change the wall motion after the implicit pressure solve.
+      // Correct the earlier predicted fluid flux against exact swept volumes.
+      fluid.pressure.set(priorPressure);
+      faces.forEach((face, i) => { face.flux = prediction[i]; });
+      root.TankALEPressure.project(pressure, dt, { coupleBodies: false });
+    }
+    const validPressure = fluid.pressure.every((value, i) => !fluid.active[i] || Number.isFinite(value) && value > 0);
+    const transported = geometry && validPressure && root.TankALETransport.transport(ale, dt);
+    if (!transported) {
+      tank.failedStage = !geometry ? "deformation" : !validPressure ? "pressure"
+        : `transport ${JSON.stringify(ale.badLiquidCell)}`;
+      tank.bodies.forEach((body, i) => Object.assign(body, before[i]));
+      if (moving && geometry) root.TankALEMesh.advance(ale.mesh, physicalTankBodies(tank));
+      faces.forEach((face, i) => { [face.flux, face.relativeFlux] = prior[i]; });
+      fluid.pressure.set(priorPressure);
+      return false;
+    }
+    tank.load = tankBodyPressure(tank);
+    fluid.time += dt;
+    return true;
+  }
+
   function advanceTank(tank, elapsed, seek) {
     const target = Math.floor(elapsed / tankDt + 1e-8);
     if (target < tank.step || (seek && target * tankDt < tank.fluid.time - 1e-9)) {
@@ -418,78 +528,25 @@
         for (const mooring of body.moorings) mooring.tension = 0;
       }
       resetTankFluid(tank);
-      tank.waterLayer = null;
     }
     if (tank.fluid.time < 2 * tankTimeScale) {
-      // Before opening the floor valve, the analytic hydrostatic air and static
-      // supports are an equilibrium of the model. No flow steps are needed.
       tank.step = Math.min(target, Math.floor(2 * tankTimeScale / tankDt));
       tank.fluid.time = tank.step * tankDt;
-      tank.load = root.TankFluid.pressureLoads(tank.coupling, tank.fluid, physicalTankBodies(tank));
+      tank.load = tankBodyPressure(tank);
     }
     const deadline = seek ? Infinity : performance.now() + tankLiveBudgetMs;
-    const options = { wallU: tank.coupling.wallU, wallV: tank.coupling.wallV };
     while (tank.step < target) {
       const finish = (tank.step + 1) * tankDt;
       while (tank.fluid.time < finish - 1e-9) {
-        const { coupling, fluid, pumps, vents } = tank;
-        const remaining = finish - fluid.time;
-        const wallSpeed = tank.bodies.reduce((speed, body) => Math.max(speed,
-          Math.hypot(body.vx, body.vy) * tankMetresPerPitch + Math.abs(body.spin) * body.rasterRadius), 1e-6);
-        const wallStep = 0.3 * Math.min(fluid.dx, fluid.dy) / wallSpeed;
-        const dt = root.TwoPhaseFlow.stableDt(fluid, Math.min(0.02, remaining, wallStep));
-        if (!Number.isFinite(dt) || dt < Math.min(1e-5, remaining)) {
-          throw new Error(`Tank CFD lost its stable step at ${fluid.time}: maximum fluid speed ${fluid.maximumSpeed}`);
+        const remaining = finish - tank.fluid.time;
+        let dt = root.TankALEMomentum.stableStep(tank.ale, Math.min(0.02, remaining));
+        while (!tankFluidStep(tank, dt)) {
+          dt *= 0.5;
+          if (dt < 1e-5) {
+            tank.stepFailure = `Moving mesh pressure/transport failed at ${tank.fluid.time.toFixed(3)} model s (${tank.failedStage})`;
+            return false;
+          }
         }
-        const start = clamp((fluid.time / tankTimeScale - 2) / 3);
-        const pumpRate = fluid.time < 53 * tankTimeScale
-          ? tank.volumeTarget * smooth(start) / (49.5 * tankTimeScale) : 0;
-        const speed = pumpRate / (fluid.dx * pumps.length);
-        for (const pump of pumps) pump.velocity = speed;
-        options.ports = speed > 0 ? [...vents, ...pumps] : vents;
-        const adapters = physicalTankBodies(tank);
-        tank.rasterChanges += root.TankFluid.updateObstacles(coupling, fluid, adapters);
-        for (const [index, body] of tank.bodies.entries()) {
-          const adapter = adapters[index];
-          const { x, y, torque } = tank.load[index];
-          const areaScale = tankWaterDensity * tankMetresPerPitch ** 2;
-          adapter.mass = body.mass * areaScale;
-          adapter.inertia = body.inertia * areaScale * tankMetresPerPitch ** 2;
-          const downward = adapter.mass * tankGravity + y;
-          const contactX = (torque + body.attachY * tankMetresPerPitch * x) / downward;
-          const supported = body.floorContact && body.vx === 0 && body.vy === 0 && body.spin === 0
-            && downward > 0 && Math.abs(x) <= 0.55 * downward
-            && contactX >= body.shoeLeft * tankMetresPerPitch
-            && contactX <= body.shoeRight * tankMetresPerPitch;
-          adapter.free = !supported;
-          if (adapter.free) adapter.vy += tankGravity * dt;
-        }
-        root.TankFluid.equalizeConnectedAir(coupling, fluid);
-        options.rigidBodies = root.TankFluid.attachPressureFaces(coupling, fluid, adapters);
-        for (const body of options.rigidBodies) {
-          body.headCorrection = root.TankFluid.verticalHeadCorrection(body, fluid, tankGravity, tankWaterDensity);
-          body.vy += dt * body.headCorrection.y / body.mass;
-          body.spin += dt * body.headCorrection.torque / body.inertia;
-        }
-        root.TankFluid.updateWallVelocities(coupling, adapters);
-        root.TwoPhaseFlow.step(fluid, dt, options);
-        tank.load = root.TankFluid.pressureLoads(coupling, fluid, adapters);
-        tank.bodies.forEach((body, index) => {
-          const adapter = adapters[index];
-          if (!adapter.free) return;
-          tank.load[index] = { x: adapter.load.x, y: adapter.load.y + adapter.headCorrection.y,
-            torque: adapter.load.torque + adapter.headCorrection.torque, faces: adapter.faces.length };
-          body.floorContact = false;
-          body.tension = 0;
-          for (const mooring of body.moorings) mooring.tension = 0;
-          body.vx = adapter.vx / tankMetresPerPitch;
-          body.vy = adapter.vy / tankMetresPerPitch;
-          body.spin = adapter.spin;
-          body.x += body.vx * dt;
-          body.y += body.vy * dt;
-          body.angle += body.spin * dt;
-          for (let iteration = 0; iteration < 7; iteration++) constrain(tank, body, dt);
-        });
         if (!seek && tank.fluid.time < finish - 1e-9 && performance.now() >= deadline) return false;
       }
       tank.step++;
@@ -500,8 +557,8 @@
 
   function tankInterface(fluid, unit, tank) {
     const { columns, rows, active, water } = fluid;
-    const stepX = tank.span * unit / columns;
-    const stepY = tank.bottom * unit / rows;
+    const scale = unit / tankMetresPerPitch;
+    const { centerX, centerY } = tank.ale.mesh;
     const path = new Path2D();
     for (let row = 0; row + 1 < rows; row++) {
       for (let col = 0; col + 1 < columns; col++) {
@@ -509,8 +566,7 @@
         if (!active[a] || !active[b] || !active[c] || !active[d]) continue;
         const f = [water[a], water[b], water[c], water[d]];
         if (f.every(value => value < 0.5) || f.every(value => value >= 0.5)) continue;
-        const px = (col + 0.5) * stepX, py = (row + 0.5) * stepY;
-        const positions = [[px, py], [px + stepX, py], [px + stepX, py + stepY], [px, py + stepY]];
+        const positions = [a, b, c, d].map(cell => [centerX[cell] * scale, centerY[cell] * scale]);
         const crossings = [];
         for (let edge = 0; edge < 4; edge++) {
           const next = (edge + 1) % 4;
@@ -536,53 +592,17 @@
   }
 
   function drawTankFluids(ctx, tank, colors) {
-    const { fluid } = tank;
-    if (!tank.waterLayer) {
-      const canvas = document.createElement("canvas");
-      canvas.width = fluid.columns;
-      canvas.height = fluid.rows;
-      const paint = canvas.getContext("2d");
-      tank.waterLayer = { canvas, paint, image: paint.createImageData(canvas.width, canvas.height) };
+    const chambers = root.TankALEView.draw(ctx, tank, tank.unit / tankMetresPerPitch, colors);
+    if (tank.interfaceTime !== tank.fluid.time) {
+      tank.interface = tankInterface(tank.fluid, tank.unit, tank);
+      tank.interfaceTime = tank.fluid.time;
     }
-    const layer = tank.waterLayer;
-    const waterColor = colors.waterLiquid ?? colors.blue;
-    const airColor = colors.pocketGas ?? colors.ink;
-    const palette = `${waterColor}/${airColor}`;
-    if (layer.time !== fluid.time) {
-      layer.pockets = root.TankFluid.gasPockets(tank.coupling, fluid);
-      layer.interface = tankInterface(fluid, tank.unit, tank);
-    }
-    if (layer.time !== fluid.time || layer.palette !== palette) {
-      const channels = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16));
-      const water = channels(waterColor), air = channels(airColor);
-      const phase = layer.image.data;
-      for (let i = 0; i < fluid.active.length; i++) {
-        const at = i * 4;
-        const fill = fluid.active[i] ? clamp(fluid.water[i]) : 0;
-        const gas = layer.pockets.closed[i] ? 1 - fill : 0;
-        const visible = fill + gas;
-        if (visible <= 0) {
-          phase[at + 3] = 0;
-          continue;
-        }
-        const blend = fill / visible;
-        for (let channel = 0; channel < 3; channel++) {
-          phase[at + channel] = air[channel] + blend * (water[channel] - air[channel]);
-        }
-        phase[at + 3] = 176 * visible;
-      }
-      layer.paint.putImageData(layer.image, 0, 0);
-      layer.time = fluid.time;
-      layer.palette = palette;
-    }
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(layer.canvas, 0, 0, tank.span * tank.unit, tank.bottom * tank.unit);
     ctx.strokeStyle = colors.paper;
     ctx.lineWidth = Math.max(0.8, tank.unit * 0.008);
     ctx.globalAlpha = 0.72;
-    ctx.stroke(layer.interface);
+    ctx.stroke(tank.interface);
     ctx.globalAlpha = 1;
-    return layer.pockets.chambers;
+    return chambers;
   }
 
   function line(ctx, ax, ay, bx, by) {
@@ -879,7 +899,6 @@
       const [rx, ry] = rotated(body, x / unit - body.originX, y / unit - body.originY);
       return { dx: (body.x + rx) * unit - x, dy: (body.y + ry) * unit - y };
     };
-    const alignment = root.TankFluid.measureRasterAlignment(tank.coupling, physicalTankBodies(tank));
     const values = tank.bodies.map((body, index) => {
       const tethers = body.moorings.map(mooring => {
         const [rx, ry] = rotated(body, mooring.localX, body.attachY);
@@ -892,20 +911,29 @@
         vyPitchPerS: body.vy, pressureForceXPerMetre: load.x,
         pressureForceYPerMetre: load.y, pressureMomentPerMetre: load.torque,
         floorContact: body.floorContact, floorGapPx: (rest - body.y - Math.max(...outline.map(p => p[1]))) * unit,
-        pressureFaceCount: load.faces, raster: alignment[index],
+        pressureFaceCount: load.faces,
         tethers, tension: body.tension };
     });
     const floating = values.filter(body => !body.floorContact).length;
     const taut = values.flatMap(body => body.tethers).filter(tether => tether.tension > 0).length;
-    const inventory = root.TwoPhaseFlow.inventory(tank.fluid);
+    const { water, gasMass, waterIn, waterOut, gasIn, gasOut, mesh } = tank.ale;
+    const inventory = {
+      waterVolume: water.reduce((sum, fraction, i) => sum + fraction * mesh.area[i], 0),
+      gasMass: gasMass.reduce((sum, mass) => sum + mass, 0), waterIn, waterOut, gasIn, gasOut
+    };
     const tankWaterArea = inventory.waterVolume;
     return {
       values: { floorPx: rest * unit, tankBottomPx: bottom * unit, time, displayTime, requestedTime, timeScale: tankTimeScale, grid: [tank.fluid.columns, tank.fluid.rows],
         volume: tankWaterArea, inletTargetM2: tank.volumeTarget, massResidual: tankWaterArea - inventory.waterIn + inventory.waterOut,
         gasResidual: inventory.gasMass - tank.initialGas - inventory.gasIn + inventory.gasOut,
-        gasPockets: chambers, airModel: "moving-wall-two-phase", metresPerPitch: tankMetresPerPitch,
+        gasPockets: chambers, airModel: "moving-mesh-two-phase", metresPerPitch: tankMetresPerPitch,
         densityRatio: bodyDensity, pitchPx: unit, bodies: values, ...inventory,
-        maximumSpeed: tank.fluid.maximumSpeed, rasterChanges: tank.rasterChanges },
+        maximumSpeed: mesh.faces.reduce((peak, face) => Math.max(peak, Math.abs(face.flux) / face.area), 0),
+        meshBalanceResidual: tank.pressure.maximumGCLResidual ?? 0,
+        continuityResidual: tank.pressure.maximumContinuityResidual ?? 0,
+        minimumPressurePa: tank.fluid.pressure.reduce((value, p, i) => tank.fluid.active[i] ? Math.min(value, p) : value, Infinity),
+        maximumPressurePa: tank.fluid.pressure.reduce((value, p, i) => tank.fluid.active[i] ? Math.max(value, p) : value, 0),
+        stepFailure: tank.stepFailure ?? null },
       readout: `TWO-PHASE FLOW · MOVING RIGID BODIES\n${time.toFixed(1)} MODEL S · ${displayTime.toFixed(1)} DISPLAY S\n${floating}/${values.length} OFF RESTS · ${taut}/${2 * values.length} TETHERS IN TENSION · ${chambers.length} CLOSED AIR REGIONS`,
       legend: { title: "Filling tank", note: `Quarter speed · ${time.toFixed(1)} / 15 model s`, keys: [["square", colors.waterLiquid ?? colors.blue, "Water"],
         ["outline", colors.outline ?? colors.cyan, "Rigid numeral"], ["square", colors.pocketGas ?? colors.ink, "Pocket air"],

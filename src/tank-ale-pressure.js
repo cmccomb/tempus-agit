@@ -90,7 +90,7 @@
       if (!(face.area > 0)) throw new RangeError("ALE face length must be positive");
       const mesh = (face.swept ?? 0) / dt;
       const interiorFace = b >= 0;
-      const coupled = coupleBodies && movingWall(face);
+      const coupled = coupleBodies && movingWall(face) && !bodies[face.body]?.fixed;
       let flux = face.flux ?? 0;
       if (coupled) {
         const body = bodies[face.body];
@@ -250,7 +250,7 @@
     for (let k = 0; k < faces.length; k++) {
       const face = faces[k];
       const mesh = (face.swept ?? 0) / dt;
-      const coupled = coupleBodies && movingWall(face);
+      const coupled = coupleBodies && movingWall(face) && !bodies[face.body]?.fixed;
       if (coupled) {
         face.flux = bodySpeed(bodies[face.body], face);
         face.relativeFlux = 0;
