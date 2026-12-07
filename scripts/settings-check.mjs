@@ -256,6 +256,65 @@ try {
     throw new Error("Relaunch from clock-only mode did not restore the full catalog and saved palette");
   }
 
+  const custom = await browser.newPage({ viewport: { width: 640, height: 380 } });
+  custom.on("pageerror", error => errors.push(error.message));
+  await custom.goto(`${origin}/?ui=1&p=0.35&mode=structural&start=2026-01-01T12:48:10&rate=0.000001`);
+  await custom.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  await custom.evaluate(() => {
+    const simulations = window.ChronoSimulations;
+    const draw = simulations.draw;
+    window.auditScene = {};
+    simulations.draw = (mode, scene) => {
+      const result = draw(mode, scene);
+      window.auditScene = { mask: scene.mask, seed: scene.seed, progress: scene.progress, telemetry: simulations.getTelemetry(mode) };
+      return result;
+    };
+    window.__tempusOpenSettings();
+  });
+  await custom.locator("#palette-editor summary").click();
+  await custom.waitForFunction(() => window.auditScene.mask);
+  await custom.evaluate(() => { window.auditBefore = window.auditScene; });
+  const setHex = async (label, value) => {
+    const input = custom.getByRole("textbox", { name: `${label} hex`, exact: true });
+    await input.fill(value);
+    await input.press("Tab");
+  };
+  await setHex("Numeral outline", "#aaff20");
+  await setHex("Midpoint", "#6a4aaa");
+  await setHex("Background", "#23161a");
+  await custom.waitForFunction(() => {
+    const colors = window.ChronoSimulations.COLORS;
+    return colors.ink === "#23161a" && colors.outline === "#aaff20" && colors.rampNeutral === "#6a4aaa";
+  });
+  const stable = await custom.evaluate(() => {
+    const { mask, seed, progress, telemetry } = window.auditScene;
+    const before = window.auditBefore;
+    const style = getComputedStyle(document.documentElement);
+    return mask === before.mask && seed === before.seed && progress === before.progress
+      && JSON.stringify(telemetry) === JSON.stringify(before.telemetry)
+      && style.getPropertyValue("--outline").trim() === "#aaff20";
+  });
+  if (!stable) throw new Error("Palette edits reset structural state or failed to update the screen");
+  await custom.selectOption("#color-scheme", "plum");
+  await setHex("Films", "#e134ca");
+  await custom.selectOption("#color-scheme", "mineral");
+  if (await custom.locator("#palette-outline").inputValue() !== "#aaff20") {
+    throw new Error("Switching presets lost the selected preset's overrides");
+  }
+  await custom.getByRole("button", { name: "Reset this preset" }).click();
+  if (await custom.locator("#palette-outline").inputValue() === "#aaff20") {
+    throw new Error("Reset did not restore the active preset defaults");
+  }
+  await custom.selectOption("#color-scheme", "plum");
+  await custom.reload();
+  await custom.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  if (await custom.locator("#palette-foamFilm").inputValue() !== "#e134ca"
+      || await custom.locator("#color-scheme").inputValue() !== "plum"
+      || await custom.locator('input[name="enabled-mode"]:checked').count() !== Catalog.MODES.length) {
+    throw new Error("Per-preset overrides or normal launch choices were lost after reload");
+  }
+  await custom.close();
+
   const blockedStorage = await browser.newPage({ viewport: { width: 640, height: 360 } });
   blockedStorage.on("pageerror", error => errors.push(error.message));
   await blockedStorage.addInitScript(() => {

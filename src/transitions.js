@@ -12,7 +12,6 @@
   const digitDurationMs = 1180;
   const mix = (a, b, t) => a + (b - a) * t;
   const rimWidth = 1.4;
-  const rimContrast = 148;
   // The ink underlay separates the fine boundary from moving field pixels.
   const rimBacking = 3.4;
   const rimCache = new WeakMap();
@@ -386,7 +385,7 @@
   // The local peak finds fine struts and walls. A per-glyph median rejects
   // isolated highlights, arrows and cracks. Only the numeral bounds are read.
   function sampleBoundaryColors(shape, layers, w, h, palette, displaced) {
-    if (shape.rim) return rimTones(shape, palette);
+    if (shape.rim || palette.outlineCustomized) return rimTones(palette);
     const ink = rgb(palette.ink);
     const fallback = blendColor(ink, rgb(palette.cyanDim), 0.32);
     const sites = shape.loops.flatMap(loop => loop.points.map(p => ({
@@ -819,7 +818,7 @@
   function paintParticles(ctx, state, morph, colors) {
     const ink = rgb(colors.ink);
     for (const accent of [false, true]) {
-      const material = rgb(accent ? colors.orange : colors.sand);
+      const material = rgb(accent ? colors.rampHigh : colors.particle);
       ctx.fillStyle = cssColor(blendColor(ink, material, 0.32));
       ctx.beginPath();
       for (const [from, to] of state.particlePairs) {
@@ -933,12 +932,8 @@
     return blendColor(ink, tone, scale).map(channel => Core.clamp(channel, 0, 255));
   }
 
-  function rimTones(shape, colors) {
-    const ink = rgb(colors.ink);
-    const tint = Array.isArray(shape.rim) ? shape.rim : rgb(shape.rim);
-    const endpoint = luma(tint) > luma(ink) + rimContrast ? ink : rgb(colors.paper);
-    const fraction = (luma(ink) + rimContrast - luma(tint)) / (luma(endpoint) - luma(tint));
-    const tone = blendColor(tint, endpoint, fraction);
+  function rimTones(colors) {
+    const tone = rgb(colors.outline);
     return new Map([0, 1, 2, 3].map(slot => [slot, tone]));
   }
 
@@ -998,6 +993,24 @@
   }
 
 
+  function recolorOutline(state, steadyEdge, outline) {
+    // Existing transition maps are also referenced by its planned stages.
+    // Update the stored pigments without rebuilding the geometry or timeline.
+    const tint = rgb(outline);
+    const stages = [state, state?.cross?.numerals, state?.cross?.conversion, state?.cross?.arrival];
+    const maps = new Set([steadyEdge?.tones]);
+    for (const stage of stages) {
+      if (stage) {
+        maps.add(stage.sourceColors);
+        maps.add(stage.targetColors);
+        maps.add(stage.edgeContinuity?.tones);
+      }
+    }
+    for (const map of maps) {
+      if (map) for (const slot of map.keys()) map.set(slot, tint);
+    }
+  }
+
   function paintSteadyEdge(scene, anchor, colors) {
     if ((!anchor || !scene.geometry.steadyEdge) && scene.geometry.rim) {
       const { active, wall, mesh, rim } = scene.geometry;
@@ -1011,7 +1024,7 @@
         }
       }
       const ink = rgb(colors.ink);
-      drawEdge(scene.fg, scene.rimShape, rimTones(scene.rimShape, colors), rimWidth, ink, mesh ? 1 : 0);
+      drawEdge(scene.fg, scene.rimShape, rimTones(colors), rimWidth, ink, mesh ? 1 : 0);
       return;
     }
     if (!anchor || !scene.geometry.steadyEdge) return;
@@ -1114,6 +1127,6 @@
   }
 
   return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
-    prepareSteadyEdge, paintSteadyEdge,
+    prepareSteadyEdge, paintSteadyEdge, recolorOutline,
     revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

@@ -23,6 +23,9 @@
   const settingsToggle = document.getElementById("settings-toggle");
   const settingsClose = document.getElementById("settings-close");
   const colorSchemeSelect = document.getElementById("color-scheme");
+  const paletteRoles = document.getElementById("palette-roles");
+  const resetPalette = document.getElementById("reset-palette");
+  const colorPickers = new Map();
   const rotationMinutesInput = document.getElementById("rotation-minutes");
   const modeOptions = document.getElementById("mode-options");
   const modeSelectionCount = document.getElementById("mode-selection-count");
@@ -83,6 +86,7 @@
   applyQueryOverrides();
   applyColorScheme();
   buildColorOptions();
+  buildPaletteEditor();
   buildModeOptions();
   syncControls();
   resize();
@@ -115,9 +119,9 @@
   }
 
   function saveSettings() {
-    const { colorScheme, rotationMinutes } = settings;
+    const { colorScheme, rotationMinutes, paletteOverrides } = settings;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ colorScheme, rotationMinutes, paletteOverrides }));
     } catch (_) {
       // Storage policy or quota can prevent persistence. Keep session controls usable.
     }
@@ -138,6 +142,63 @@
     }
   }
 
+  function buildPaletteEditor() {
+    for (const [group, roles] of Core.COLOR_ROLES) {
+      const fields = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = group;
+      fields.append(legend);
+      for (const [role, name] of roles) {
+        const row = document.createElement("div");
+        row.className = "palette-role";
+        const label = document.createElement("label");
+        label.htmlFor = `palette-${role}`;
+        label.textContent = name;
+        const picker = document.createElement("input");
+        picker.type = "color";
+        picker.id = label.htmlFor;
+        const hex = document.createElement("input");
+        hex.type = "text";
+        hex.spellcheck = false;
+        hex.maxLength = 7;
+        hex.pattern = "#[0-9a-fA-F]{6}";
+        hex.setAttribute("aria-label", `${name} hex`);
+        picker.addEventListener("input", () => setColorOverride(role, picker.value));
+        hex.addEventListener("change", () => {
+          const value = Core.normalizeColor(hex.value.trim());
+          if (value) setColorOverride(role, value);
+          else hex.value = picker.value;
+        });
+        row.append(label, picker, hex);
+        fields.append(row);
+        colorPickers.set(role, { picker, hex });
+      }
+      paletteRoles.append(fields);
+    }
+  }
+
+  function syncPaletteEditor() {
+    for (const [role, { picker, hex }] of colorPickers) {
+      picker.value = hex.value = Simulations.COLORS[role];
+    }
+    resetPalette.setAttribute("aria-disabled", String(!settings.paletteOverrides[settings.colorScheme]));
+  }
+
+  function setColorOverride(role, value) {
+    const name = settings.colorScheme;
+    settings.paletteOverrides = Core.sanitizePaletteOverrides({
+      ...settings.paletteOverrides,
+      [name]: { ...settings.paletteOverrides[name], [role]: value }
+    });
+    updatePalette();
+  }
+
+  function updatePalette() {
+    applyColorScheme();
+    syncPaletteEditor();
+    saveSettings();
+  }
+
   function buildModeOptions() {
     modeOptions.innerHTML = "";
     for (const mode of Core.MODES) {
@@ -156,6 +217,7 @@
 
   function syncControls() {
     colorSchemeSelect.value = settings.colorScheme;
+    syncPaletteEditor();
     rotationMinutesInput.value = String(settings.rotationMinutes);
     const inputs = [...modeOptions.querySelectorAll('input[name="enabled-mode"]')];
     for (const input of inputs) input.checked = settings.enabledModes.includes(input.value);
@@ -163,24 +225,36 @@
   }
 
   function applyColorScheme() {
-    const applied = Simulations.setColorScheme(settings.colorScheme);
+    const previousOutline = Simulations.COLORS.outline;
+    const applied = Simulations.setColorScheme(settings.colorScheme, settings.paletteOverrides[settings.colorScheme]);
     const root = document.documentElement;
     root.dataset.colorScheme = applied;
-    const { colors, ui } = Core.PALETTES[applied];
+    const colors = Simulations.COLORS;
+    const { ui } = Core.PALETTES[applied];
     const rgb = hex => hex.match(/[a-f0-9]{2}/gi).map(part => parseInt(part, 16)).join(", ");
     for (const [role, value] of Object.entries({
-      ink: colors.ink, paper: colors.paper, "paper-rgb": rgb(colors.paper),
+      ink: colors.ink, outline: colors.outline,
+      "ramp-low": colors.rampLow, "ramp-neutral": colors.rampNeutral, "ramp-high": colors.rampHigh,
+      paper: colors.paper, "paper-rgb": rgb(colors.paper),
       muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`,
       control: ui.control, accent: colors[ui.accent], "stage-glow": `rgba(${rgb(ui.glow)}, 0.25)`
     })) root.style.setProperty(`--${role}`, value);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colors.ink);
+    if (colors.outline !== previousOutline) Transitions.recolorOutline(transitionState, steadyEdge, colors.outline);
   }
 
   function installEvents() {
     window.addEventListener("resize", resize);
     settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPanel.hidden));
     settingsClose.addEventListener("click", () => setSettingsOpen(false));
-    colorSchemeSelect.addEventListener("change", updateFromControls);
+    colorSchemeSelect.addEventListener("change", () => {
+      settings.colorScheme = colorSchemeSelect.value;
+      updatePalette();
+    });
+    resetPalette.addEventListener("click", () => {
+      delete settings.paletteOverrides[settings.colorScheme];
+      updatePalette();
+    });
     rotationMinutesInput.addEventListener("change", updateFromControls);
     modeOptions.addEventListener("change", updateFromControls);
     document.getElementById("select-all-modes").addEventListener("click", () => setAllModes(true));
@@ -211,7 +285,8 @@
       setSettingsOpen(true);
       return;
     }
-    if (event.key.toLowerCase() === "s") {
+    const isEditing = event.target instanceof Element && event.target.closest("input, select, textarea");
+    if (!isEditing && event.key.toLowerCase() === "s") {
       setSettingsOpen(settingsPanel.hidden);
       return;
     }
@@ -228,7 +303,7 @@
       }
       return;
     }
-    if (event.key.toLowerCase() === "f") {
+    if (!isEditing && event.key.toLowerCase() === "f") {
       if (nativeFullscreenBridge) nativeFullscreenBridge.postMessage(!nativeFullscreen);
       else if (!document.fullscreenElement) stage.requestFullscreen?.();
       else document.exitFullscreen?.();
@@ -265,12 +340,11 @@
     const enabledModes = [...modeOptions.querySelectorAll('input[name="enabled-mode"]:checked')]
       .map(input => input.value);
     settings = Core.sanitizeSettings({
-      colorScheme: colorSchemeSelect.value,
+      ...settings,
       enabledModes,
       rotationMinutes: rotationMinutesInput.value
     });
     saveSettings();
-    applyColorScheme();
     syncControls();
     lastMode = "";
     currentMaskKey = "";
