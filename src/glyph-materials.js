@@ -428,9 +428,12 @@
     field.meanFarField = farFieldSum / Math.max(1, farFieldCount);
   }
 
-  function paintStrayField(field, colors) {
-    const positive = [1, 3, 5].map((at) => parseInt(colors.orange.slice(at, at + 2), 16));
-    const negative = [1, 3, 5].map((at) => parseInt(colors.cyan.slice(at, at + 2), 16));
+  function magneticRamp(colors) {
+    return [colors.rampLow, colors.rampNeutral, colors.rampHigh].map(hex =>
+      [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16)));
+  }
+
+  function paintStrayField(field, ramp, tint) {
     const scale = Math.max(1e-9, field.referenceField);
     for (let index = 0; index < field.count; index++) {
       const at = index * 4;
@@ -439,15 +442,17 @@
         continue;
       }
       const level = Math.min(1, Math.hypot(field.fieldX[index], field.fieldY[index]) / scale);
-      const polarity = 0.5 + 0.5 * Math.max(-1, Math.min(1,
+      const polarity = Math.max(-1, Math.min(1,
         field.potential[index] / Math.max(1e-9, field.referencePotential * 0.15)));
+      const endpoint = ramp[polarity < 0 ? 0 : 2];
+      const neutral = ramp[1];
       for (let channel = 0; channel < 3; channel++) {
-        field.image.data[at + channel] = negative[channel] + (positive[channel] - negative[channel]) * polarity;
+        field.image.data[at + channel] = neutral[channel] + (endpoint[channel] - neutral[channel]) * Math.abs(polarity);
       }
       field.image.data[at + 3] = Math.round(255 * 0.42 * level ** 0.72);
     }
     field.layer.getContext("2d").putImageData(field.image, 0, 0);
-    field.tint = `${colors.cyan}:${colors.orange}`;
+    field.tint = tint;
   }
 
   function sampleExternalField(field, x, y) {
@@ -508,7 +513,7 @@
   }
 
   function drawFieldBoundary(ctx, field, colors) {
-    ctx.strokeStyle = colors.paper;
+    ctx.strokeStyle = colors.outline;
     ctx.globalAlpha = 0.34;
     ctx.lineWidth = 0.8;
     ctx.beginPath();
@@ -545,11 +550,13 @@
     return seeds;
   }
 
-  function domainTints(colors) {
-    const negative = [1, 3, 5].map(at => parseInt(colors.cyan.slice(at, at + 2), 16));
-    const positive = [1, 3, 5].map(at => parseInt(colors.orange.slice(at, at + 2), 16));
-    return Array.from({ length: 257 }, (_, i) =>
-      `rgb(${negative.map((channel, c) => Math.round(channel + (positive[c] - channel) * i / 256)).join(",")})`);
+  function domainTints(ramp) {
+    const neutral = ramp[1];
+    return Array.from({ length: 257 }, (_, i) => {
+      const endpoint = ramp[i < 128 ? 0 : 2];
+      const magnitude = Math.abs(i - 128) / 128;
+      return `rgb(${neutral.map((channel, c) => Math.round(channel + (endpoint[c] - channel) * magnitude)).join(",")})`;
+    });
   }
 
   function drawMagneticField(env, colors) {
@@ -573,12 +580,13 @@
     advanceResponse(state, targetTime, env.seek);
     const { field, values } = state.response;
     const respondingSpins = values[0];
-    const tint = `${colors.cyan}:${colors.orange}`;
-    if (field.tint !== tint) paintStrayField(field, colors);
+    const tint = `${colors.rampLow}:${colors.rampNeutral}:${colors.rampHigh}`;
     if (state.palette !== tint) {
-      state.tints = domainTints(colors);
+      state.ramp = magneticRamp(colors);
+      state.tints = domainTints(state.ramp);
       state.palette = tint;
     }
+    if (field.tint !== tint) paintStrayField(field, state.ramp, tint);
     if (env.geometry) Object.assign(env.geometry, { grid: field, active: field.solid, wall: null });
 
     ctx.save();
@@ -627,7 +635,7 @@
       if (points.length < 2) continue;
       const strength = Math.min(1, local.magnitude / Math.max(1e-9, field.referenceField));
       const visibility = Math.min(1, (points.length - 1) / 14) * Math.min(1, strength / 0.045);
-      ctx.strokeStyle = point.gap ? colors.paper : colors.cyan;
+      ctx.strokeStyle = point.gap ? colors.paper : colors.rampNeutral;
       ctx.globalAlpha = visibility * ((point.gap ? 0.31 : 0.20) + strength * 0.22);
       ctx.lineWidth = point.gap ? 1.05 : 0.8;
       ctx.beginPath();
