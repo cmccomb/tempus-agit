@@ -72,48 +72,232 @@
     return true;
   }
 
-  // Insert a vertex wherever the authored numeral contour crosses a native
-  // grid line. The result is the same rounded, piecewise-linear silhouette,
-  // but every boundary segment belongs to one cut cell instead of floating
-  // over a separate stair-step occupancy mask.
-  function gridContours(loops, cellWidth, cellHeight, originX = 0, originY = 0) {
-    if (!loops || !(cellWidth > 0) || !(cellHeight > 0)) return loops;
-    const epsilon = 1e-9;
-    const crossings = (from, to, origin, spacing) => {
-      if (Math.abs(to - from) < epsilon) return [];
-      const low = Math.min(from, to), high = Math.max(from, to);
-      const first = Math.floor((low - origin) / spacing) + 1;
-      const last = Math.ceil((high - origin) / spacing) - 1;
-      const result = [];
-      for (let line = first; line <= last; line++) {
-        const value = origin + line * spacing;
-        const t = (value - from) / (to - from);
-        if (t > epsilon && t < 1 - epsilon) result.push(t);
+  function contains(x, y, loops) {
+    let inside = false;
+    for (const points of loops || []) {
+      for (let i = 0; i < points.length; i++) {
+        const a = points[i], b = points[(i + 1) % points.length];
+        if ((a.y > y) !== (b.y > y)
+          && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
       }
-      return result;
+    }
+    return inside;
+  }
+
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+
+  function pointInTriangle(point, a, b, c) {
+    const ab = cross(a, b, point), bc = cross(b, c, point), ca = cross(c, a, point);
+    return (ab >= -1e-8 && bc >= -1e-8 && ca >= -1e-8)
+      || (ab <= 1e-8 && bc <= 1e-8 && ca <= 1e-8);
+  }
+
+  function segmentIntersection(a, b, c, d) {
+    const r = { x: b.x - a.x, y: b.y - a.y };
+    const s = { x: d.x - c.x, y: d.y - c.y };
+    const denominator = r.x * s.y - r.y * s.x;
+    if (Math.abs(denominator) < 1e-10) return null;
+    const dx = c.x - a.x, dy = c.y - a.y;
+    const t = (dx * s.y - dy * s.x) / denominator;
+    const u = (dx * r.y - dy * r.x) / denominator;
+    if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) return null;
+    return { x: a.x + t * r.x, y: a.y + t * r.y };
+  }
+
+  function polygonArea(points) {
+    let area = 0;
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i], b = points[(i + 1) % points.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area / 2;
+  }
+
+  function triangulatePolygon(points, keep) {
+    const polygon = [...points];
+    const triangles = [];
+    const orientation = Math.sign(polygonArea(polygon)) || 1;
+    const insideEar = (point, a, b, c) => {
+      const ab = cross(a, b, point) * orientation;
+      const bc = cross(b, c, point) * orientation;
+      const ca = cross(c, a, point) * orientation;
+      return ab > 1e-8 && bc > 1e-8 && ca > 1e-8;
     };
-    return loops.map(loop => {
-      const result = [];
-      for (let i = 0; i < loop.length; i++) {
-        const a = loop[i], b = loop[(i + 1) % loop.length];
-        const times = [0,
-          ...crossings(a.x, b.x, originX, cellWidth),
-          ...crossings(a.y, b.y, originY, cellHeight)
-        ].sort((left, right) => left - right);
-        let previousT = -Infinity;
-        for (const t of times) {
-          if (Math.abs(t - previousT) < epsilon) continue;
-          previousT = t;
-          result.push({
-            x: a.x + (b.x - a.x) * t,
-            y: a.y + (b.y - a.y) * t,
-            dx: (a.dx || 0) + ((b.dx || 0) - (a.dx || 0)) * t,
-            dy: (a.dy || 0) + ((b.dy || 0) - (a.dy || 0)) * t
-          });
+    let guard = polygon.length * polygon.length;
+    while (polygon.length > 3 && guard-- > 0) {
+      let clipped = false;
+      for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[(i + polygon.length - 1) % polygon.length];
+        const b = polygon[i];
+        const c = polygon[(i + 1) % polygon.length];
+        if (cross(a, b, c) * orientation <= 1e-8) continue;
+        if (polygon.some((point, index) => index !== i
+          && index !== (i + 1) % polygon.length
+          && index !== (i + polygon.length - 1) % polygon.length
+          && insideEar(point, a, b, c))) continue;
+        const center = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
+        if (keep(center)) triangles.push([a, b, c]);
+        polygon.splice(i, 1);
+        clipped = true;
+        break;
+      }
+      if (!clipped) break;
+    }
+    if (polygon.length === 3) {
+      const center = {
+        x: (polygon[0].x + polygon[1].x + polygon[2].x) / 3,
+        y: (polygon[0].y + polygon[1].y + polygon[2].y) / 3
+      };
+      if (keep(center)) triangles.push([polygon[0], polygon[1], polygon[2]]);
+    }
+    return triangles;
+  }
+
+  function clippedTriangle(triangle, loops, exterior, segments) {
+    const keep = point => contains(point.x, point.y, loops) !== exterior;
+    const candidates = triangle.filter(point => (point.inside ?? keep(point)) !== exterior)
+      .map(({ x, y }) => ({ x, y }));
+    for (const segment of segments) {
+      for (const point of [segment.a, segment.b]) {
+        if (pointInTriangle(point, ...triangle)) candidates.push({ x: point.x, y: point.y });
+      }
+      for (let edge = 0; edge < 3; edge++) {
+        const intersection = segmentIntersection(
+          triangle[edge], triangle[(edge + 1) % 3], segment.a, segment.b
+        );
+        if (intersection) candidates.push(intersection);
+      }
+    }
+    const unique = [];
+    for (const point of candidates) {
+      if (!unique.some(candidate => Math.hypot(candidate.x - point.x, candidate.y - point.y) < 1e-6)) unique.push(point);
+    }
+    if (unique.length < 3) {
+      const center = {
+        x: (triangle[0].x + triangle[1].x + triangle[2].x) / 3,
+        y: (triangle[0].y + triangle[1].y + triangle[2].y) / 3
+      };
+      return keep(center) ? [triangle] : [];
+    }
+    const center = unique.reduce((sum, point) => ({ x: sum.x + point.x, y: sum.y + point.y }), { x: 0, y: 0 });
+    center.x /= unique.length;
+    center.y /= unique.length;
+    unique.sort((a, b) => Math.atan2(a.y - center.y, a.x - center.x)
+      - Math.atan2(b.y - center.y, b.x - center.x));
+    return triangulatePolygon(unique, keep);
+  }
+
+  // A field value lives on each returned control volume. Full cells remain
+  // rectangular; only cells crossed by the canonical outline are split into
+  // exact piecewise-linear triangles. Solvers and renderers therefore share
+  // one index and one boundary instead of projecting onto a second skin.
+  function indexContours(loops, width, height, columns, rows) {
+    const cellWidth = width / columns, cellHeight = height / rows;
+    const cornerInside = new Uint8Array((columns + 1) * (rows + 1));
+    for (let row = 0; row <= rows; row++) for (let column = 0; column <= columns; column++) {
+      cornerInside[row * (columns + 1) + column] = Number(contains(column * cellWidth, row * cellHeight, loops));
+    }
+    const segmentsByCell = Array.from({ length: columns * rows }, () => []);
+    for (const loop of loops) for (let i = 0; i < loop.length; i++) {
+      const segment = { a: loop[i], b: loop[(i + 1) % loop.length] };
+      const left = Math.max(0, Math.min(columns - 1, Math.floor(Math.min(segment.a.x, segment.b.x) / cellWidth)));
+      const right = Math.max(0, Math.min(columns - 1, Math.floor(Math.max(segment.a.x, segment.b.x) / cellWidth)));
+      const top = Math.max(0, Math.min(rows - 1, Math.floor(Math.min(segment.a.y, segment.b.y) / cellHeight)));
+      const bottom = Math.max(0, Math.min(rows - 1, Math.floor(Math.max(segment.a.y, segment.b.y) / cellHeight)));
+      for (let row = top; row <= bottom; row++) for (let column = left; column <= right; column++) {
+        segmentsByCell[row * columns + column].push(segment);
+      }
+    }
+    return { cornerInside, segmentsByCell };
+  }
+
+  function buildConformingDomain(loops, width, height, columns, rows, exterior, index) {
+    const cellWidth = width / columns, cellHeight = height / rows;
+    const cellArea = cellWidth * cellHeight;
+    const active = new Uint8Array(columns * rows);
+    const full = new Uint8Array(active.length);
+    const area = new Float32Array(active.length);
+    const elements = new Array(active.length);
+    const boundary = new Uint8Array(active.length);
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const cell = row * columns + column;
+        const segments = index.segmentsByCell[cell];
+        const stride = columns + 1;
+        const cornerStates = [
+          index.cornerInside[row * stride + column],
+          index.cornerInside[row * stride + column + 1],
+          index.cornerInside[(row + 1) * stride + column + 1],
+          index.cornerInside[(row + 1) * stride + column]
+        ];
+        if (!segments.length && cornerStates.every(state => state === cornerStates[0])) {
+          const included = Boolean(cornerStates[0]) !== exterior;
+          area[cell] = Number(included);
+          active[cell] = Number(included);
+          full[cell] = Number(included);
+          continue;
+        }
+        const left = column * cellWidth, top = row * cellHeight;
+        const a = { x: left, y: top, inside: Boolean(cornerStates[0]) };
+        const b = { x: left + cellWidth, y: top, inside: Boolean(cornerStates[1]) };
+        const c = { x: left + cellWidth, y: top + cellHeight, inside: Boolean(cornerStates[2]) };
+        const d = { x: left, y: top + cellHeight, inside: Boolean(cornerStates[3]) };
+        const clipped = [
+          ...clippedTriangle([a, b, c], loops, exterior, segments),
+          ...clippedTriangle([a, c, d], loops, exterior, segments)
+        ];
+        const volume = clipped.reduce((sum, triangle) => sum + Math.abs(polygonArea(triangle)), 0);
+        area[cell] = Math.min(1, volume / cellArea);
+        if (area[cell] <= 1e-5) continue;
+        active[cell] = 1;
+        if (area[cell] >= 1 - 1e-5) full[cell] = 1;
+        else {
+          boundary[cell] = 1;
+          elements[cell] = clipped;
         }
       }
-      return result;
-    });
+    }
+    return { columns, rows, cellWidth, cellHeight, active, full, area, elements, boundary, contours: loops, exterior };
+  }
+
+  const conformingGridCache = new WeakMap();
+
+  function conformingGridPair(loops, width, height, columns, rows) {
+    const key = `${width}:${height}:${columns}:${rows}`;
+    let cache = conformingGridCache.get(loops);
+    if (!cache) {
+      cache = new Map();
+      conformingGridCache.set(loops, cache);
+    }
+    if (cache.has(key)) return cache.get(key);
+    const index = indexContours(loops, width, height, columns, rows);
+    const material = buildConformingDomain(loops, width, height, columns, rows, false, index);
+    const exterior = buildConformingDomain(loops, width, height, columns, rows, true, index);
+    for (let cell = 0; cell < material.active.length; cell++) {
+      const total = material.area[cell] + exterior.area[cell];
+      if (total > 1e-8) {
+        material.area[cell] /= total;
+        exterior.area[cell] = 1 - material.area[cell];
+      } else {
+        const column = cell % columns, row = Math.floor(cell / columns);
+        const inside = contains((column + 0.5) * material.cellWidth, (row + 0.5) * material.cellHeight, loops);
+        material.area[cell] = inside ? 1 : 0;
+        exterior.area[cell] = inside ? 0 : 1;
+      }
+      for (const domain of [material, exterior]) {
+        domain.active[cell] = Number(domain.area[cell] > 1e-5);
+        domain.full[cell] = Number(domain.area[cell] >= 1 - 1e-5);
+        domain.boundary[cell] = Number(domain.active[cell] && !domain.full[cell]);
+      }
+    }
+    const result = { material, exterior };
+    cache.set(key, result);
+    return result;
+  }
+
+  function conformingGrid(loops, width, height, columns, rows, exterior = false) {
+    const pair = conformingGridPair(loops, width, height, columns, rows);
+    return exterior ? pair.exterior : pair.material;
   }
 
   function fitLattice(points, restX, restY, mask, step) {
@@ -180,5 +364,7 @@
       gapBefore: originalGap / fitted, gapAfter: fittedGap / fitted };
   }
 
-  root.NumeralGeometry = { contours, proximity, trace, clip, gridContours, fitLattice };
+  root.NumeralGeometry = {
+    contours, proximity, trace, clip, contains, conformingGrid, conformingGridPair, fitLattice
+  };
 })(globalThis);

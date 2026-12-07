@@ -25,13 +25,25 @@
       top = b.top - cell * 2;
     const cols = Math.ceil(b.width / cell) + 6,
       rows = Math.ceil(b.height / cell) + 6;
+    const originX = left - cell / 2;
+    const originY = top - cell / 2;
+    const localContours = mask.contours?.map(loop => loop.map(point => ({
+      x: point.x - originX,
+      y: point.y - originY
+    })));
+    const mesh = localContours
+      ? root.NumeralGeometry.conformingGrid(
+        localContours, cols * cell, rows * cell, cols, rows, Boolean(mask.exterior)
+      )
+      : null;
     const ids = new Int32Array(rows * cols).fill(-1);
     const cells = [];
     for (let r = 1; r < rows - 1; r++)
       for (let c = 1; c < cols - 1; c++) {
         const x = left + c * cell,
           y = top + r * cell;
-        if (!mask.contains(x, y)) continue;
+        if (mesh ? (!mesh.active[r * cols + c] || (mask.frameContains && !mask.frameContains(x, y)))
+          : !mask.contains(x, y)) continue;
         ids[r * cols + c] = cells.length;
         cells.push({ x, y, row: r, col: c });
       }
@@ -41,7 +53,7 @@
         neighbors[i * 8 + j] = ids[(row + dy) * cols + (col + dx)];
       })
     );
-    return { left, top, cell, cells, ids, cols, rows, neighbors };
+    return { left, top, cell, cells, ids, cols, rows, neighbors, mesh, originX, originY };
   }
 
   function newMagnet(grid, seed, pinning) {
@@ -128,7 +140,8 @@
     const columns = 128;
     const rows = Math.max(72, Math.round(columns * height / width));
     const count = columns * rows;
-    const solid = new Uint8Array(count);
+    const mesh = root.NumeralGeometry.conformingGrid(mask.contours, width, height, columns, rows);
+    const solid = mesh.active.slice();
     const materialIndex = new Int32Array(count).fill(-1);
     const cellWidth = width / columns;
     const cellHeight = height / rows;
@@ -137,8 +150,7 @@
         const index = row * columns + column;
         const x = (column + 0.5) * cellWidth;
         const y = (row + 0.5) * cellHeight;
-        if (!mask.contains(x, y)) continue;
-        solid[index] = 1;
+        if (!solid[index]) continue;
         const materialColumn = Math.round((x - magnetGrid.left) / magnetGrid.cell);
         const materialRow = Math.round((y - magnetGrid.top) / magnetGrid.cell);
         let nearestMaterial = -1;
@@ -188,6 +200,7 @@
       cellWidth,
       cellHeight,
       solid,
+      mesh,
       materialIndex,
       unmappedMaterialCellCount: materialIndex.reduce((sum, material, index) => (
         sum + (solid[index] && material < 0 ? 1 : 0)
@@ -512,28 +525,6 @@
     return points;
   }
 
-  function drawFieldBoundary(ctx, field, colors) {
-    ctx.strokeStyle = colors.outline;
-    ctx.globalAlpha = 0.34;
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    for (let row = 0; row < field.rows; row++) {
-      for (let column = 0; column < field.columns; column++) {
-        const index = row * field.columns + column;
-        if (!field.solid[index]) continue;
-        const left = column * field.cellWidth;
-        const right = left + field.cellWidth;
-        const top = row * field.cellHeight;
-        const bottom = top + field.cellHeight;
-        if (column === 0 || !field.solid[index - 1]) { ctx.moveTo(left, top); ctx.lineTo(left, bottom); }
-        if (column === field.columns - 1 || !field.solid[index + 1]) { ctx.moveTo(right, top); ctx.lineTo(right, bottom); }
-        if (row === 0 || !field.solid[index - field.columns]) { ctx.moveTo(left, top); ctx.lineTo(right, top); }
-        if (row === field.rows - 1 || !field.solid[index + field.columns]) { ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); }
-      }
-    }
-    ctx.stroke();
-  }
-
   function fieldSeeds(field, geo) {
     const seeds = [];
     const stride = Math.max(1, Math.floor(field.boundary.length / 42));
@@ -588,12 +579,15 @@
     }
     if (field.tint !== tint) paintStrayField(field, state.ramp, tint);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: field, active: field.solid, wall: null, rim: env.sharedRim ? colors.outline : null
+      domainMesh: field.mesh, rim: env.sharedRim ? colors.outline : null
     });
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
+    ctx.save();
+    root.NumeralGeometry.clip(ctx, mask, w, h, true);
     ctx.drawImage(field.layer, 0, 0, w, h);
+    ctx.restore();
     const moments = geo.glyphs.map(() => 0);
     const sites = geo.glyphs.map(() => 0);
     let totalMoment = 0;
@@ -611,23 +605,38 @@
     });
     const digitMagnetization = moments.map((moment, slot) => moment / Math.max(1, sites[slot]));
     const magnetization = totalMoment / Math.max(1, state.magnet.spins.length);
-    for (let index = 0; index < field.count; index++) {
-      if (!field.solid[index]) continue;
-      const color = Math.max(0, Math.min(256, Math.round((1 + field.magnetizationX[index]) * 128)));
-      const column = index % field.columns;
-      const row = Math.floor(index / field.columns);
-      ctx.fillStyle = state.tints[color];
-      ctx.globalAlpha = 0.22;
-      ctx.fillRect(
-        column * field.cellWidth,
-        row * field.cellHeight,
-        field.cellWidth + 0.3,
-        field.cellHeight + 0.3
-      );
-    }
+    const rfimGrid = state.magnet.grid;
+    ctx.save();
+    ctx.globalAlpha = 0.3;
+    respondingSpins.forEach((spin, index) => {
+      const { row, col } = rfimGrid.cells[index];
+      const meshCell = row * rfimGrid.cols + col;
+      ctx.fillStyle = state.tints[Math.max(0, Math.min(256, Math.round((1 + spin) * 128)))];
+      const elements = rfimGrid.mesh?.elements[meshCell];
+      if (!elements?.length) {
+        ctx.fillRect(
+          rfimGrid.originX + col * rfimGrid.cell,
+          rfimGrid.originY + row * rfimGrid.cell,
+          rfimGrid.cell,
+          rfimGrid.cell
+        );
+        return;
+      }
+      ctx.beginPath();
+      for (const triangle of elements) {
+        ctx.moveTo(rfimGrid.originX + triangle[0].x, rfimGrid.originY + triangle[0].y);
+        ctx.lineTo(rfimGrid.originX + triangle[1].x, rfimGrid.originY + triangle[1].y);
+        ctx.lineTo(rfimGrid.originX + triangle[2].x, rfimGrid.originY + triangle[2].y);
+        ctx.closePath();
+      }
+      ctx.fill();
+    });
+    ctx.restore();
 
     let fieldLineCount = 0;
     let gapLineCount = 0;
+    ctx.save();
+    root.NumeralGeometry.clip(ctx, mask, w, h, true);
     for (const [seedIndex, point] of state.seeds.entries()) {
       const local = sampleExternalField(field, point.x, point.y);
       if (!local) continue;
@@ -658,7 +667,14 @@
       fieldLineCount++;
       if (point.gap) gapLineCount++;
     }
-    if (!env.geometry?.rim) drawFieldBoundary(ctx, field, colors);
+    ctx.restore();
+    if (!env.geometry?.rim) {
+      ctx.strokeStyle = colors.outline;
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 0.8;
+      root.NumeralGeometry.trace(ctx, mask.contours, w, h);
+      ctx.stroke();
+    }
     ctx.restore();
 
     return {
@@ -687,7 +703,9 @@
         meanFarField: field.meanFarField,
         fieldLineCount,
         gapLineCount,
-        unmappedMaterialCellCount: field.unmappedMaterialCellCount
+        unmappedMaterialCellCount: field.unmappedMaterialCellCount,
+        materialBoundaryCellCount: rfimGrid.mesh?.boundary.reduce((sum, value) => sum + value, 0) || 0,
+        materialRendering: "rfim-conforming-control-volume-mesh"
       },
       readout: `MAGNETOSTATIC POISSON FIELD · RFIM NUMERAL MAGNETIZATION\nH/J ${fieldAt(targetTime).toFixed(2)} · M/Msat ${magnetization.toFixed(2)} · |Hstray|max ${field.maximumField.toExponential(2)} · ${fieldLineCount} FIELD LINES\nDIGIT M/Msat ${digitMagnetization.map(value => value.toFixed(2)).join("  ")}`
     };

@@ -23,6 +23,9 @@
     const cellSize = Math.max(1, size / Math.sqrt(exteriorSites));
     const domain = {
       bounds: { left: cellSize / 2, top: cellSize / 2, width: w, height: h },
+      contours: mask.contours,
+      exterior: true,
+      frameContains: (x, y) => x >= 0 && x < w && y >= 0 && y < h,
       contains: (x, y) => x >= 0 && x < w && y >= 0 && y < h && !mask.contains(x, y)
     };
     const grid = materialGrid(domain, size, Math.sqrt(exteriorSites));

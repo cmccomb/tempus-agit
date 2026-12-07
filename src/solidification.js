@@ -371,6 +371,9 @@
     const top = (h - height) / 2;
     return materialGrid({
       bounds: { left: left + cell / 2, top: top + cell / 2, width, height },
+      contours: mask.contours,
+      exterior: true,
+      frameContains: (x, y) => x > left && x < left + width && y > top && y < top + height,
       contains: (x, y) => x > left && x < left + width && y > top && y < top + height
         && !mask.contains(x, y)
     }, pitch, resolution);

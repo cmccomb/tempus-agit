@@ -14,6 +14,12 @@
 
   function sampleMesh(mask, spacing, seamY) {
     const { left, right, top, bottom } = mask.bounds;
+    const inMaterial = mask.contours
+      ? (x, y) => globalThis.NumeralGeometry.contains(x, y, mask.contours)
+      : mask.voidMask?.contours
+        ? (x, y) => x >= left && x <= right && y >= top && y <= bottom
+          && !globalThis.NumeralGeometry.contains(x, y, mask.voidMask.contours)
+        : mask.contains;
     const x0 = left - spacing * 0.53;
     const y0 = seamY == null ? top - spacing * 0.53 : seamY - Math.ceil((seamY - top) / spacing + 0.5) * spacing;
     const columns = Math.ceil((right - x0) / spacing) + 2;
@@ -24,7 +30,7 @@
       const level = seamY == null ? 0 : flatY - seamY;
       const warp = spacing * (0.38 * Math.sin(x / (spacing * 1.7)) + 0.24 * Math.sin(x / (spacing * 0.83)));
       const y = seamY == null ? flatY : flatY + warp * Math.exp(-Math.abs(level) / (spacing * 3));
-      return { x, y, level, inside: mask.contains(x, y), id: -1, key: i };
+      return { x, y, level, inside: inMaterial(x, y), id: -1, key: i };
     });
     const nodes = [], triangles = [], cuts = new Map();
     const vertex = (sample) => {
@@ -38,13 +44,15 @@
       const key = Math.min(a.key, b.key) * samples.length + Math.max(a.key, b.key);
       if (cuts.has(key)) return cuts.get(key);
       let inside = a.inside ? 0 : 1, outside = 1 - inside;
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 32; i++) {
         const t = (inside + outside) * 0.5;
-        if (mask.contains(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))) inside = t;
+        if (inMaterial(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))) inside = t;
         else outside = t;
       }
-      // Avoid ill-conditioned slivers while retaining a sub-cell boundary.
-      const t = Core.clamp((inside + outside) * 0.5, 0.12, 0.88);
+      // This intersection is both a solver node and a rendered node. Keep it
+      // on the canonical contour instead of introducing a safer display-only
+      // offset that would make the two geometries disagree.
+      const t = (inside + outside) * 0.5;
       const id = vertex({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y),
         level: a.level + t * (b.level - a.level), id: -1 });
       cuts.set(key, id);
