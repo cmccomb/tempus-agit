@@ -54,6 +54,68 @@
     return nearest;
   }
 
+  function trace(ctx, loops, width, height, exterior = false) {
+    ctx.beginPath();
+    if (exterior) ctx.rect(0, 0, width, height);
+    for (const loop of loops || []) {
+      if (!loop.length) continue;
+      ctx.moveTo(loop[0].x, loop[0].y);
+      for (let i = 1; i < loop.length; i++) ctx.lineTo(loop[i].x, loop[i].y);
+      ctx.closePath();
+    }
+  }
+
+  function clip(ctx, mask, width, height, exterior = false) {
+    if (!mask.contours) return false;
+    trace(ctx, mask.contours, width, height, exterior);
+    ctx.clip("evenodd");
+    return true;
+  }
+
+  // Insert a vertex wherever the authored numeral contour crosses a native
+  // grid line. The result is the same rounded, piecewise-linear silhouette,
+  // but every boundary segment belongs to one cut cell instead of floating
+  // over a separate stair-step occupancy mask.
+  function gridContours(loops, cellWidth, cellHeight, originX = 0, originY = 0) {
+    if (!loops || !(cellWidth > 0) || !(cellHeight > 0)) return loops;
+    const epsilon = 1e-9;
+    const crossings = (from, to, origin, spacing) => {
+      if (Math.abs(to - from) < epsilon) return [];
+      const low = Math.min(from, to), high = Math.max(from, to);
+      const first = Math.floor((low - origin) / spacing) + 1;
+      const last = Math.ceil((high - origin) / spacing) - 1;
+      const result = [];
+      for (let line = first; line <= last; line++) {
+        const value = origin + line * spacing;
+        const t = (value - from) / (to - from);
+        if (t > epsilon && t < 1 - epsilon) result.push(t);
+      }
+      return result;
+    };
+    return loops.map(loop => {
+      const result = [];
+      for (let i = 0; i < loop.length; i++) {
+        const a = loop[i], b = loop[(i + 1) % loop.length];
+        const times = [0,
+          ...crossings(a.x, b.x, originX, cellWidth),
+          ...crossings(a.y, b.y, originY, cellHeight)
+        ].sort((left, right) => left - right);
+        let previousT = -Infinity;
+        for (const t of times) {
+          if (Math.abs(t - previousT) < epsilon) continue;
+          previousT = t;
+          result.push({
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+            dx: (a.dx || 0) + ((b.dx || 0) - (a.dx || 0)) * t,
+            dy: (a.dy || 0) + ((b.dy || 0) - (a.dy || 0)) * t
+          });
+        }
+      }
+      return result;
+    });
+  }
+
   function fitLattice(points, restX, restY, mask, step) {
     const loops = (mask.voidMask || mask).contours;
     if (!loops) return null;
@@ -61,7 +123,8 @@
     const index = (gx, gy) => byKey.get(`${gx}:${gy}`);
     const offsets = [[-1, 0], [1, 0], [0, -1], [0, 1]];
     const fittedX = restX.slice(), fittedY = restY.slice();
-    let fitted = 0, originalGap = 0, fittedGap = 0;
+    let fitted = 0, originalGap = 0;
+    const boundary = [];
     const area = (x, y, a, b, c) => (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
     const triangles = [];
     const squares = new Set();
@@ -88,13 +151,14 @@
       if (!exposed) continue;
       const nearest = proximity(restX[i], restY[i], loops, step * 1.2);
       if (!nearest || nearest.distance < 0.01) continue;
-      // Preserve node ordering and the rest lattice density at narrow tips.
-      const weight = Math.min(0.76, step * 0.34 / nearest.distance);
-      fittedX[i] += weight * (nearest.x - restX[i]);
-      fittedY[i] += weight * (nearest.y - restY[i]);
+      // Land the display/solver skin on the authored contour. The area test
+      // below backs the whole fit away uniformly if a narrow tip would invert
+      // or nearly collapse an adjacent triangular element.
+      fittedX[i] = nearest.x;
+      fittedY[i] = nearest.y;
       fitted++;
+      boundary.push(i);
       originalGap += nearest.distance;
-      fittedGap += (1 - weight) * nearest.distance;
     }
     if (!fitted) return null;
     let weight = 1, minimumAreaRatio = 1;
@@ -110,8 +174,11 @@
     }
     restX.set(fittedX);
     restY.set(fittedY);
-    return { fitted, minimumAreaRatio, gapBefore: originalGap / fitted, gapAfter: (originalGap + weight * (fittedGap - originalGap)) / fitted };
+    const fittedGap = boundary.reduce((sum, index) =>
+      sum + (proximity(fittedX[index], fittedY[index], loops)?.distance || 0), 0);
+    return { fitted, minimumAreaRatio, fitWeight: weight,
+      gapBefore: originalGap / fitted, gapAfter: fittedGap / fitted };
   }
 
-  root.NumeralGeometry = { contours, proximity, fitLattice };
+  root.NumeralGeometry = { contours, proximity, trace, clip, gridContours, fitLattice };
 })(globalThis);

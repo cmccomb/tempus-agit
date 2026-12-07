@@ -6,7 +6,7 @@
   </g>
   <g id="one" transform="translate(935 0)">
     <path d="M 268 257 L 430 123 C 457 101 484 114 484 155 L 484 792 Q 484 840 436 840 L 225 840" fill="none" />
-    <path d="M 435 840 L 527 840" fill="none" />
+    <path d="M 435 840 L 560 840" fill="none" />
   </g>
   <g id="two" transform="translate(1835 0)">
     <path d="M 119 270 C 145 161 239 100 363 100 C 517 100 603 174 603 289 C 603 388 551 439 454 510 L 208 682 C 161 716 135 741 135 771 C 135 812 170 840 236 840 L 623 840" fill="none" />

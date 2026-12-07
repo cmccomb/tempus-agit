@@ -224,12 +224,13 @@
     let grid, lattice, cells;
     const rounded = geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
       && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
-    // A rounded rim depicts the design silhouette. Solver/contact geometry
-    // remains the mode's original physical sample when it differs.
+    // A cut-cell rim depicts the design silhouette while retaining the native
+    // solver cells for identity transitions. Solver/contact geometry remains
+    // the mode's original physical sample when it differs.
     if (geometry.mesh) {
       lattice = latticeDomain(geometry.mesh, mask.slotAt);
       grid = lattice.grid;
-    } else if (!rounded && geometry.grid && !geometry.wall) {
+    } else if (geometry.grid && !geometry.wall) {
       const { columns, rows } = geometry.grid;
       grid = { columns, rows, active: geometry.active, cellWidth: w / columns, cellHeight: h / rows };
       cells = { ...grid, slotAt: mask.slotAt, detailed: geometry.grid.detailed, shifts: geometry.shiftX

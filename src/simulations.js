@@ -19,6 +19,7 @@
 
   const { MODES, META, GEOMETRY } = Catalog;
   const Forces = globalThis.ChronoForces;
+  const NumeralGeometry = globalThis.NumeralGeometry;
   const { arrow } = Forces;
 
   const RENDER_PROFILES = Object.freeze({
@@ -96,6 +97,10 @@
     const profile = { ...profileFor(mode), ...overrides };
     drawCalibrationGrid(env, profile.gridAlpha, profile.gridSpacing);
     return profile;
+  }
+
+  function clipNumeralGrid(ctx, mask, width, height, exterior = false) {
+    return NumeralGeometry?.clip(ctx, mask, width, height, exterior) || false;
   }
 
   function buildMaskGrid(mask, w, h, columns = 96, rows = 54) {
@@ -465,6 +470,7 @@
     let maximumTemperature = 0;
     let activeCells = 0;
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -569,6 +575,7 @@
     let maximumTemperature = 0;
     let meanTemperature = 0;
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -683,7 +690,10 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wave");
     const state = waveState(mask, w, h, seed, progress, env.interpolate);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.active,
+      rim: env.sharedRim ? COLORS.outline : null
+    });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     let energy = 0;
@@ -698,6 +708,7 @@
       [[0, rgba(COLORS.rampLow, 0.73)], [0.5, rgba(COLORS.rampNeutral, 0.06)], [1, rgba(COLORS.rampHigh, 0.73)]],
       "Distal launch · steep fronts brighten");
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -964,7 +975,7 @@
   }
 
   function drawExternalWaveField(env, state, source, outlineAlpha = 0.34) {
-    const { ctx, w, h } = env;
+    const { ctx, w, h, mask } = env;
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     const metrics = externalWaveFieldMetrics(state);
@@ -972,6 +983,7 @@
     env.legend = signedLegend("Acoustic pressure (model)", scale,
       [[0, rgba(COLORS.rampLow, 0.54)], [0.5, rgba(COLORS.rampNeutral, 0.04)], [1, rgba(COLORS.rampHigh, 0.54)]], source);
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -1334,10 +1346,14 @@
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "reaction");
     const state = reactionState(mask, w, h, seed, progress);
-    if (env.geometry) Object.assign(env.geometry, { grid: state, active: state.active });
+    if (env.geometry) Object.assign(env.geometry, {
+      grid: state, active: state.active,
+      rim: env.sharedRim ? COLORS.outline : null
+    });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h);
     let excitationSum = 0;
     let recoverySum = 0;
     let activeCells = 0;
@@ -1532,6 +1548,7 @@
     let activeCells = 0;
     let excitedCells = 0;
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const index = y * state.columns + x;
@@ -1897,6 +1914,7 @@
     prepareScene(env, "aerodynamics");
 
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
     for (let y = 1; y < state.rows - 1; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
         const cell = y * state.columns + x;
@@ -5093,6 +5111,7 @@
     if (drive > 0) {
       const { canvas, exterior } = electrostaticFieldLayer(state, w, h);
       ctx.save();
+      clipNumeralGrid(ctx, mask, w, h, true);
       ctx.clip(exterior, "evenodd");
       ctx.imageSmoothingEnabled = true;
       ctx.globalAlpha = 0.38 * drive;
@@ -5114,6 +5133,7 @@
     }
 
     ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
     if (drive > 0) {
       drawIntegralCurves(
         ctx,
@@ -5285,6 +5305,12 @@
     const key = Object.hasOwn(keyedLegends, id) ? keyedLegends[id] : null;
     env.legend = key ? { ...key, keys: key.keys.map(([shape, color, label]) => [shape, COLORS[color], label]) } : null;
     const readout = DRAWERS[id](env);
+    if (env.geometry?.grid && env.mask.contours && !env.geometry.contourLoops) {
+      const { columns, rows } = env.geometry.grid;
+      env.geometry.contourLoops = env.mask.gridContours?.(columns, rows)
+        ?? NumeralGeometry.gridContours(env.mask.contours, env.w / columns, env.h / rows);
+      env.geometry.cutCellBoundary = true;
+    }
     if (!env.legend) throw new Error(`Missing simulation legend for ${id}`);
     return readout;
   }
