@@ -623,7 +623,8 @@
       readout: `TWO-PHASE FLOW · WATER + COMPRESSIBLE AIR\nWATER ${(100 * amount / capacity).toFixed(0)}% · TRAPPED AIR ${(100 * trappedVolume / capacity).toFixed(0)}%\n${dryOutlets}/${state.volumes.length} DRY MEMBRANE VENTS · AIR +${maxGauge.toFixed(1)} KPA · SUPPLY +${state.inletGauge} KPA`,
       legend: { title: "Numeral filling", keys: [["square", colors.waterLiquid ?? colors.blue, "Water"], ["square", `rgb(${vesselAirColor(colors).join(",")})`, "Air"],
         ["outline", colors.outline ?? colors.cyan, "Vessel wall"], ["line", colors.phaseFront ?? colors.paper, "Water–air interface"],
-        ["line", colors.pocketGas ?? colors.sand, "Gas-only membrane vent"]] }
+        ["line", colors.pocketGas ?? colors.sand, "Gas-only membrane vent"]],
+        note: time - state.cfd.time > 0.5 ? `Solved ${state.cfd.time.toFixed(0)} of ${time.toFixed(0)} s` : undefined }
     };
   }
 
