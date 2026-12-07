@@ -377,7 +377,7 @@
     const gasPressurePa = Float64Array.from(active,
       (_, cell) => tankAtmosphere * Math.exp(tankGravity * (Math.floor(cell / columns) + 0.5) * dy / root.TwoPhaseFlow.airConstant));
     const fluid = root.TwoPhaseFlow.create({ columns, rows, dx, dy, active, gasPressurePa,
-      gravity: tankGravity, viscosity: 0.000006, maximumIterations: 64 });
+      gravity: tankGravity, viscosity: 0.000006, maximumIterations: 64, movingMask: true });
     const vents = Array.from({ length: columns }, (_, cell) => ({
       cell, direction: "top", pressurePa: tankAtmosphere, fill: 0, gasOnly: true
     }));

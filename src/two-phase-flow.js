@@ -13,7 +13,7 @@
   const dirs = { left: 0, right: 1, top: 2, bottom: 3 };
 
   function create({ columns, rows, dx, dy = dx, active, fill, gasPressurePa, gravity = 9.81,
-    drag = 0, viscosity = 0, maximumIterations = 100 }) {
+    drag = 0, viscosity = 0, maximumIterations = 100, movingMask = false }) {
     const size = columns * rows;
     const cellVolume = dx * dy; // Per metre out of the plane.
     const cells = () => new Float64Array(size);
@@ -52,9 +52,9 @@
     return {
       columns, rows, dx, dy, cellVolume, active, water, gasMass, pressure, u, v, face, cellFaces,
       time: 0, waterIn: 0, waterOut: 0, gasIn: 0, gasOut: 0, pressureIterations: 0, maximumSpeed: 0,
-      gravity, drag, viscosity, maximumIterations,
+      gravity, drag, viscosity, maximumIterations, movingMask,
       predicted: faces(), conductance: faces(), flux: faces(), waterFlux: faces(), gasFlux: faces(),
-      overfull: [], waterQueued: new Uint8Array(size),
+      overfull: [], waterQueued: new Uint8Array(size), waterPasses: new Uint8Array(size),
       flatVelocity: faces(), open: new Uint8Array(face.length), byFace: new Map(), portFlows: new Map(),
       indices: [], interiorFaces: [], wetted: cells(), density: cells(), gasDensity: cells(),
       divergence: cells(), diagonal: cells(), rhs: cells(), guess: cells(),
@@ -382,11 +382,13 @@
     // Cancel just enough incoming transfer to respect capacity. A cancelled
     // transfer restores water to its donor, so revisit that cell if needed.
     // No cell inventory is clipped or changed apart from shared face fluxes.
-    const { overfull, waterQueued, cellFaces } = state;
+    const { overfull, waterQueued, waterPasses, cellFaces } = state;
     const tolerance = cellVolume * 1e-10;
     overfull.length = 0;
     waterQueued.fill(0);
-    const capacity = i => cellVolume * (gasMass[i] > 1e-10 ? 1 - 1e-7 : 1);
+    waterPasses.fill(0);
+    const capacity = i => cellVolume * Math.max(state.movingMask ? Math.min(1, water[i]) : 0,
+      gasMass[i] > 1e-10 ? 1 - 1e-7 : 1);
     for (const i of indices) receiver[i] = water[i] * cellVolume;
     for (let k = 0; k < face.length; k++) {
       const amount = waterFlux[k];
@@ -403,6 +405,10 @@
     for (let j = 0; j < overfull.length; j++) {
       const i = overfull[j];
       waterQueued[i] = 0;
+      // A moving mask can generate an almost full cycle of cells. When a
+      // cell is revisited, cancel its offending transfer in full instead
+      // of sending a tiny excess around the cycle indefinitely.
+      const breakCycle = state.movingMask && waterPasses[i]++ >= 2;
       let excess = receiver[i] - capacity(i);
       for (let dir = 0; dir < 4 && excess > tolerance; dir++) {
         const k = cellFaces[i * 4 + dir];
@@ -410,7 +416,7 @@
         const sign = i === b ? 1 : -1;
         const incoming = sign * waterFlux[k];
         if (incoming <= tolerance) continue;
-        const correction = Math.min(incoming, excess);
+        const correction = breakCycle ? incoming : Math.min(incoming, excess);
         waterFlux[k] -= sign * correction;
         receiver[i] -= correction;
         excess -= correction;
