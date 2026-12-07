@@ -5025,14 +5025,21 @@
   }
 
   let granularFlowCache = null;
+  const externalGrainContactNormals = Array.from({ length: 14 }, (_, i) => {
+    const angle = i / 14 * TAU;
+    return [Math.cos(angle), Math.sin(angle)];
+  });
 
   function createGranularFlowSolver(mask, seed, w, h) {
-    const particleCount = 1080;
+    // Scale the added supply with the available collector width. The same
+    // fixed-radius grains otherwise pack too densely on narrow displays.
+    const particleCount = Math.round(1200 + 300 * Core.clamp((w - 390) / 850));
+    const feedMargin = Math.min(30, w * 0.044);
     const baseRadius = Core.clamp(Math.min(w, h) / 360, 2.05, 2.8);
     const particles = Array.from({ length: particleCount }, (_, index) => {
       const radius = baseRadius * (0.82 + seeded(seed, index, "external-grain-radius") * 0.26);
       return {
-        x: 30 + seeded(seed, index, "external-grain-x") * (w - 60),
+        x: feedMargin + seeded(seed, index, "external-grain-x") * (w - 2 * feedMargin),
         y: 34 - seeded(seed, index, "external-grain-y") * 24,
         oldX: 0,
         oldY: 0,
@@ -5065,10 +5072,7 @@
     let pushX = 0;
     let pushY = 0;
     let contacts = 0;
-    for (let sample = 0; sample < 14; sample += 1) {
-      const angle = sample / 14 * TAU;
-      const nx = Math.cos(angle);
-      const ny = Math.sin(angle);
+    for (const [nx, ny] of externalGrainContactNormals) {
       if (state.mask.contains(particle.x + nx * particle.radius, particle.y + ny * particle.radius)) {
         pushX -= nx;
         pushY -= ny;
