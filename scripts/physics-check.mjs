@@ -845,7 +845,8 @@ try {
       const start = new Date(2026, 0, 1, ...clock.split(":").map(Number), 0).getTime();
       const url = new URL(`http://127.0.0.1:${port}/`);
       url.search = new URLSearchParams({ mode, start: new Date(start).toISOString(), ui: "0" });
-      await page.goto(url.href, { waitUntil: "networkidle" });
+      if (mode === "waterfill") url.searchParams.set("rate", "0.000001");
+      await page.goto(url.href, { waitUntil: "networkidle", timeout: 120_000 });
       const frames = await page.evaluate(async ({ start, mode }) => {
         const api = window.ChronoSimulations;
         const draw = api.draw;
