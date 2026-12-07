@@ -500,6 +500,7 @@
           adapter.free = !supported;
           if (adapter.free) adapter.vy += tankGravity * dt;
         }
+        root.TankFluid.equalizeConnectedAir(coupling, fluid);
         options.rigidBodies = root.TankFluid.attachPressureFaces(coupling, fluid, adapters);
         for (const body of options.rigidBodies) {
           body.headCorrection = root.TankFluid.verticalHeadCorrection(body, fluid, tankGravity, tankWaterDensity);

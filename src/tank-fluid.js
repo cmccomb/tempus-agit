@@ -341,6 +341,56 @@
     return forces;
   }
 
+  function equalizeConnectedAir(grid, fluid) {
+    // Low-Mach gas mixes within a connected resolved pocket faster than a
+    // body displaces a lattice cell. Retain each pocket's own mass and
+    // volume while keeping the pressure and velocity solve on the grid.
+    const { columns, rows, owners, queue } = grid;
+    const labels = new Int32Array(owners.length).fill(-1);
+    const groups = [];
+    const airAt = cell => 1 - fluid.water[cell];
+    for (let cell = 0; cell < owners.length; cell++) {
+      if (owners[cell] || labels[cell] >= 0 || airAt(cell) < 0.03) continue;
+      const label = groups.length;
+      const group = [];
+      groups.push(group);
+      labels[cell] = label;
+      queue[0] = cell;
+      let tail = 1;
+      for (let head = 0; head < tail; head++) {
+        const at = queue[head];
+        group.push(at);
+        for (let edge = 0; edge < 4; edge++) {
+          const next = cellNeighbor(at, edge, columns, rows);
+          if (next < 0 || owners[next] || labels[next] >= 0 || airAt(next) < 0.03) continue;
+          labels[next] = label;
+          queue[tail++] = next;
+        }
+      }
+    }
+    for (let cell = 0; cell < owners.length; cell++) {
+      if (owners[cell] || labels[cell] >= 0 || airAt(cell) <= 1e-7) continue;
+      let label = -1, ambiguous = false;
+      for (let edge = 0; edge < 4; edge++) {
+        const at = cellNeighbor(cell, edge, columns, rows);
+        if (at < 0 || labels[at] < 0) continue;
+        if (label >= 0 && labels[at] !== label) ambiguous = true;
+        label = labels[at];
+      }
+      // A thin mixed cell can join one pocket but cannot bridge two.
+      if (!ambiguous && label >= 0) groups[label].push(cell);
+    }
+    for (const group of groups) {
+      let mass = 0, volume = 0;
+      for (const at of group) {
+        mass += fluid.gasMass[at];
+        volume += airAt(at);
+      }
+      const perCell = mass / volume;
+      for (const at of group) fluid.gasMass[at] = perCell * airAt(at);
+    }
+  }
+
   function gasPockets(grid, fluid) {
     const closed = new Uint8Array(grid.owners.length);
     const visited = new Uint8Array(grid.owners.length);
@@ -383,6 +433,6 @@
     return { chambers, closed };
   }
 
-  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, verticalHeadCorrection, pressureLoads, gasPockets };
+  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, verticalHeadCorrection, pressureLoads, equalizeConnectedAir, gasPockets };
   if (typeof module === "object" && module.exports) module.exports = root.TankFluid;
 })(globalThis);

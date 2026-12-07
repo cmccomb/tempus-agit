@@ -113,3 +113,17 @@ test("half-cell hydrostatic face correction keeps a neutral submerged box at res
   flow.step(fluid, dt, { ports, wallU: grid.wallU, wallV: grid.wallV, rigidBodies });
   assert.ok(Math.abs(body.vy) < 1e-5, `neutral velocity ${body.vy}`);
 });
+
+test("resolved gas pockets mix without exchanging mass through a liquid seal", () => {
+  const grid = coupling.createCoupling(5, 1, 0.01, 0.01);
+  const fluid = {
+    water: Float64Array.from([0.2, 0.4, 1, 0.6, 0.2]),
+    gasMass: Float64Array.from([0.00014, 0.000014, 0, 0.00004, 0.0002])
+  };
+  coupling.equalizeConnectedAir(grid, fluid);
+  const gas = fluid.gasMass;
+  assert.ok(Math.abs(gas[0] + gas[1] - 0.000154) < 1e-15);
+  assert.ok(Math.abs(gas[3] + gas[4] - 0.00024) < 1e-15);
+  assert.ok(Math.abs(gas[0] / 0.8 - gas[1] / 0.6) < 1e-15);
+  assert.ok(Math.abs(gas[3] / 0.4 - gas[4] / 0.8) < 1e-15);
+});
