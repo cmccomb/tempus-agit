@@ -363,6 +363,42 @@ try {
     }
   }
 
+  // Resize after the new mode takes ownership, while the outgoing outline
+  // still overlays it. The new canvas must not inherit the old snapshot.
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 3900);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 6000);
+  const beforeResize = await page.evaluate(() => ({ ...document.body.dataset }));
+  if (beforeResize.transitionPhase !== "reveal" || beforeResize.selectedMode !== "electrostatics") {
+    throw new Error(`Expected an active reveal before resizing: ${JSON.stringify(beforeResize)}`);
+  }
+  await page.setViewportSize({ width: 800, height: 450 });
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 6000);
+  const afterResize = await page.evaluate(() => {
+    const layer = document.querySelector("#transition");
+    const legend = document.querySelector("#simulation-legend");
+    const pixels = layer.getContext("2d").getImageData(0, 0, layer.width, layer.height).data;
+    return {
+      ...document.body.dataset,
+      width: layer.width,
+      blank: !pixels.some(value => value !== 0),
+      opacity: layer.style.opacity,
+      transitioning: document.body.classList.contains("is-transitioning"),
+      outlinesOnly: document.body.classList.contains("transition-outlines-only"),
+      legendMode: legend.dataset.mode,
+      legendHidden: legend.hidden
+    };
+  });
+  if (afterResize.width !== 800 || !afterResize.blank || afterResize.opacity
+      || afterResize.transitionPhase || afterResize.transitionFrom || afterResize.transitionTo
+      || afterResize.transitioning || afterResize.outlinesOnly || afterResize.legendHidden
+      || afterResize.legendMode !== beforeResize.selectedMode
+      || afterResize.selectedMode !== beforeResize.selectedMode
+      || afterResize.selectionBucket !== beforeResize.selectionBucket) {
+    throw new Error(`Resize retained an old transition or changed the active selection: ${JSON.stringify(afterResize)}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   const start = encodeURIComponent(new Date(boundary - 10000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
