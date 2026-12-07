@@ -18,6 +18,8 @@
   }
 
   const { MODES, META, GEOMETRY } = Catalog;
+  const Forces = globalThis.ChronoForces;
+  const { arrow } = Forces;
 
   const RENDER_PROFILES = Object.freeze({
     [GEOMETRY.INTERNAL_DOMAIN]: Object.freeze({ gridAlpha: 0.024, gridSpacing: 76, transitionAxis: "horizontal", displacement: 22 }),
@@ -77,17 +79,6 @@
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
-    ctx.stroke();
-  }
-
-  function arrow(ctx, x1, y1, x2, y2, size = 8) {
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.lineTo(x2 - Math.cos(angle - 0.5) * size, y2 - Math.sin(angle - 0.5) * size);
-    ctx.moveTo(x2, y2);
-    ctx.lineTo(x2 - Math.cos(angle + 0.5) * size, y2 - Math.sin(angle + 0.5) * size);
     ctx.stroke();
   }
 
@@ -3412,26 +3403,37 @@
       ordered[Math.round(i * (ordered.length - 1) / (limit - 1))]);
   }
 
-  function drawFaceCompression(ctx, state, renderX, renderY, progress) {
-    const { top, bottom } = state.faceLoad;
-    const scale = Core.smoothstep(0, 1, progress);
-    if (!state.reactionN) return;
-    ctx.save();
-    ctx.strokeStyle = rgba(COLORS.orange, 0.36 + scale * 0.37);
-    ctx.lineWidth = 0.9;
-    for (const [face, direction] of [[top, 1], [bottom, -1]]) {
-      const count = Math.min(21, face.length);
-      for (let i = 0; i < count; i++) {
-        const { index, length } = face[Math.round(i * (face.length - 1) / Math.max(1, count - 1))];
-        const x = renderX(index), y = renderY(index);
-        const arrowLength = (12 + 24 * scale) * length / state.gridStep;
-        arrow(ctx, x, y - direction * arrowLength, x, y, Math.min(4.8, arrowLength * 0.35));
-      }
+  function drawFaceCompression(ctx, state, renderX, renderY, maxLength) {
+    const { top, bottom, topLength, bottomLength, resultant } = state.faceLoad;
+    if (!(state.reactionN > 0)) return;
+    const style = {
+      color: COLORS.forceApplied, ink: COLORS.ink, maxLength,
+      reference: resultant / Math.min(topLength, bottomLength)
+    };
+    for (const [face, traction] of [[top, state.reactionN / topLength], [bottom, -state.reactionN / bottomLength]]) {
+      Forces.drawLineLoad(ctx, face.filter(node => node.length > 0).map(node => node.index),
+        renderX, renderY, traction, style);
     }
-    ctx.restore();
   }
 
-  function drawStructuralFixtures(ctx, state, renderX, renderY, load) {
+  // Signed vertical component of the boundary force divided by EA.
+  // The per-node sums cancel contributions internal to a grip.
+  function relativeTrussReactions(state) {
+    const forces = state.renderFixtureForces ??= new Float64Array(state.x.length);
+    forces.fill(0);
+    for (const { ia, ib, component, damage, strain } of state.bonds) {
+      if (!state.loaded.has(component)) continue;
+      const dy = state.y[ib] - state.y[ia];
+      const length = Math.max(1e-8, Math.hypot(state.x[ib] - state.x[ia], dy));
+      const vertical = strain * (1 - damage) * dy / length;
+      forces[ia] -= vertical;
+      forces[ib] += vertical;
+    }
+    return forces;
+  }
+
+  function drawStructuralFixtures(ctx, state, renderX, renderY, maxLength) {
+    const reactions = relativeTrussReactions(state);
     ctx.save();
     ctx.lineWidth = 0.9;
     for (const constraint of state.constraints) {
@@ -3440,20 +3442,12 @@
       const topY = Math.min(...constraint.top.map(renderY));
       ctx.strokeStyle = rgba(COLORS.paper, 0.28);
       line(ctx, Math.min(...topXs) - 4, topY - 4, Math.max(...topXs) + 4, topY - 4);
-      ctx.strokeStyle = rgba(COLORS.orange, 0.5 + load * 0.28);
-      const arrowLength = 18 + load * 22;
-      for (const index of sampleFixtureJoints(constraint.top, renderX, 16)) {
-        const x = renderX(index);
-        const y = renderY(index);
-        arrow(ctx, x, y - arrowLength, x, y - 1.5, 5.2);
-      }
-
       const bottomXs = constraint.bottom.map(renderX);
       const bottomYs = constraint.bottom.map(renderY);
       const bearingY = Math.max(...bottomYs) + 6;
       const bearingLeft = Math.min(...bottomXs) - 5;
       const bearingRight = Math.max(...bottomXs) + 5;
-      ctx.strokeStyle = rgba(COLORS.cyan, 0.56);
+      ctx.strokeStyle = rgba(COLORS.paper, 0.36);
       for (const index of sampleFixtureJoints(constraint.bottom, renderX, 18)) {
         const x = renderX(index);
         const y = renderY(index);
@@ -3468,6 +3462,13 @@
       line(ctx, bearingLeft, bearingY + 7.5, bearingRight, bearingY + 7.5);
       for (let x = bearingLeft + 2; x < bearingRight; x += 8) {
         line(ctx, x, bearingY + 8, x - 5, bearingY + 13);
+      }
+      for (const [nodes, color] of [[constraint.top, COLORS.forceApplied], [constraint.bottom, COLORS.forceReaction]]) {
+        Forces.draw(ctx, {
+          ...Forces.midpoint(nodes, renderX, renderY),
+          fy: nodes.reduce((sum, node) => sum + reactions[node], 0),
+          reference: 0.12, maxLength, color, ink: COLORS.ink
+        });
       }
     }
     ctx.restore();
@@ -3525,8 +3526,14 @@
       ctx.fillRect(renderX(index) - 1, renderY(index) - 1, 2, 2);
     }
     ctx.restore();
-    if (state.faceLoad) drawFaceCompression(highlightCtx, state, renderX, renderY, progress);
-    else drawStructuralFixtures(highlightCtx, state, renderX, renderY, state.shownProgress);
+    const forceLength = Forces.lengthLimit(w, h);
+    if (state.faceLoad) {
+      drawFaceCompression(highlightCtx, state, renderX, renderY, forceLength);
+      env.legend = Forces.legend(env.legend, COLORS, "Face load · N/px");
+    } else {
+      drawStructuralFixtures(highlightCtx, state, renderX, renderY, forceLength);
+      env.legend = Forces.legend(env.legend, COLORS, "Applied load · relative", "Support reaction · relative");
+    }
     if (mask.negativeSpace) {
       let islandMovement = 0;
       for (let index = 0; index < state.mesh.points.length; index += 1) {
@@ -4034,28 +4041,29 @@
     ctx.restore();
 
     fixtureCtx.save();
-    fixtureCtx.strokeStyle = rgba(COLORS.orange, state.reactionN > 1 ? 0.52 : 0.24);
+    fixtureCtx.strokeStyle = rgba(COLORS.paper, 0.36);
     fixtureCtx.lineWidth = 1.15;
-    const grips = state.constraints.map(({ top, bottom, component }) => ({
-      component,
-      topY: top.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, top.length) - 9,
-      bottomY: bottom.reduce((sum, index) => sum + renderY(index), 0) / Math.max(1, bottom.length) + 9
-    }));
-    const fullExtension = 23 + state.shownProgress * 34;
-    // Keep the opposing load marks equally long on short displays, clear
-    // of the footer. This scales the arrows, not the applied tensile load.
-    const compact = !mask.negativeSpace && (h <= 420 || w <= 720);
-    const footer = h <= 420 ? 96 : 116;
-    const extension = compact ? Math.max(9, Math.min(fullExtension,
-      ...grips.map(({ topY, bottomY }) => Math.min(topY - 25, h - footer - bottomY)))) : fullExtension;
-    const headSize = Math.min(7, (extension - 3) * 0.45);
-    for (const { component, topY, bottomY } of grips) {
-      line(fixtureCtx, component.left - 3, topY, component.right + 3, topY);
-      line(fixtureCtx, component.left - 3, bottomY, component.right + 3, bottomY);
-      arrow(fixtureCtx, component.cx, topY - 3, component.cx, topY - extension, headSize);
-      arrow(fixtureCtx, component.cx, bottomY + 3, component.cx, bottomY + extension, headSize);
+    const reactions = mask.negativeSpace ? null : relativeTrussReactions(state);
+    const grips = state.constraints.flatMap(({ top, bottom, component }) =>
+      [[top, -1, state.topReactionN], [bottom, 1, state.bottomReactionN]]
+        .filter(([nodes]) => nodes.length)
+        .map(([nodes, side, plateReaction]) => ({
+          ...Forces.midpoint(nodes, renderX, renderY), component, side,
+          fy: reactions ? nodes.reduce((sum, node) => sum + reactions[node], 0) : plateReaction
+        })));
+    const forceLength = Math.min(Forces.lengthLimit(w, h),
+      ...grips.map(({ y }) => Math.min(y - 14, h - 65 - y)));
+    for (const { x, y, component, side, fy } of grips) {
+      const rail = y + side * 9;
+      line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
+      Forces.draw(fixtureCtx, {
+        x, y, fy, maxLength: forceLength, reference: mask.negativeSpace ? 8000 : 0.12,
+        color: COLORS.forceReaction, ink: COLORS.ink
+      });
     }
     fixtureCtx.restore();
+    env.legend = Forces.legend(env.legend, COLORS, null,
+      mask.negativeSpace ? "Grip reaction · N" : "Grip reaction · relative");
 
     const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
     if (mask.negativeSpace) {
@@ -4217,7 +4225,9 @@
 
   function drawVoidFracture(env) {
     const plateMask = negativeSpaceMask(env.mask, env.w, env.h);
-    const readout = drawFracture({ ...env, mask: plateMask });
+    const plate = { ...env, mask: plateMask };
+    const readout = drawFracture(plate);
+    env.legend = plate.legend;
     return readout.replace("EQUILIBRATED COHESIVE NUMERAL LATTICES", "COHESIVE PLATE FRACTURE FROM NUMERAL-VOID STRESS CONCENTRATIONS");
   }
 
@@ -5486,7 +5496,8 @@
     },
     springchain: {
       title: "Driven chain",
-      keys: [["line", "orange", "Actuator"], ["line", "cyan", "Spring"], ["line", "blue", "Damper / anchor"]]
+      keys: [["line", "orange", "Actuator"], ["line", "cyan", "Spring"], ["line", "blue", "Damper / anchor"],
+        ["force", "forceApplied", "Actuator force · N"], ["force", "forceReaction", "Stop reaction · N"]]
     },
     optics: {
       title: "Glass optics",

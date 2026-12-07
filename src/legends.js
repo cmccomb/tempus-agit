@@ -27,13 +27,15 @@
         const ticks = node("div", "legend-ticks");
         for (const tick of definition.ticks) ticks.append(node("span", "", tick));
         content.push(bar, ticks);
-      } else {
+      }
+      if (definition.keys) {
         const list = node("ul", "legend-key");
         for (const [shape, color, label] of definition.keys) {
           const item = node("li", "");
           const marker = node("span", `legend-mark legend-mark-${shape}`);
           marker.style.setProperty("--mark", color);
           marker.setAttribute("aria-hidden", "true");
+          if (shape === "force") item.title = "Arrow points in the force direction. Length increases with magnitude within this mode.";
           item.append(marker, node("span", "", label));
           list.append(item);
         }
