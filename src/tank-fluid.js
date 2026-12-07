@@ -14,7 +14,8 @@
       queue: new Int32Array(count),
       visited: new Uint32Array(count),
       swept: { water: new Float64Array(count), gasMass: new Float64Array(count) },
-      visit: 0
+      visit: 0, poseKey: null, blockedGeometry: false, geometryRevision: 0,
+      alignmentCache: null
     };
   }
 
@@ -218,7 +219,15 @@
     for (const at of neighbors) fluid.gasMass[at] = density * (1 - fluid.water[at]);
   }
 
+  function bodyPoseKey(bodies) {
+    return bodies.map(({ x, y, angle }) => `${x}/${y}/${angle}`).join(";");
+  }
+
   function updateObstacles(grid, fluid, bodies) {
+    const poseKey = bodyPoseKey(bodies);
+    if (!grid.blockedGeometry && grid.poseKey === poseKey) return 0;
+    grid.poseKey = poseKey;
+    grid.blockedGeometry = false;
     rasterize(grid, bodies);
     preserveSolidArea(grid, bodies);
     const { owners, nextOwners, columns, swept } = grid;
@@ -253,6 +262,7 @@
         swept.gasMass[cell] = 0;
       }
       if (failed < 0) break;
+      grid.blockedGeometry = true;
       const owner = nextOwners[failed];
       const opening = closestOpening(failed, owner);
       if (opening < 0) return 0;
@@ -277,10 +287,15 @@
     }
     grid.owners = nextOwners;
     grid.nextOwners = owners;
+    if (changes) grid.geometryRevision++;
     return changes;
   }
 
   function measureRasterAlignment(grid, bodies) {
+    const pose = bodyPoseKey(bodies);
+    if (grid.alignmentCache?.pose === pose && grid.alignmentCache.revision === grid.geometryRevision) {
+      return grid.alignmentCache.values;
+    }
     rasterize(grid, bodies);
     const { columns, dx, dy, owners, nextOwners } = grid;
     const data = bodies.map(() => ({ computed: 0, ideal: 0, common: 0, cx: 0, cy: 0, ix: 0, iy: 0 }));
@@ -302,11 +317,13 @@
         item.iy += y;
       }
     }
-    return data.map(({ computed, ideal, common, cx, cy, ix, iy }) => ({
+    const values = data.map(({ computed, ideal, common, cx, cy, ix, iy }) => ({
       computed, ideal, common,
       intersectionOverUnion: common / Math.max(1, computed + ideal - common),
       centroidErrorM: computed && ideal ? Math.hypot(cx / computed - ix / ideal, cy / computed - iy / ideal) : null
     }));
+    grid.alignmentCache = { pose, revision: grid.geometryRevision, values };
+    return values;
   }
 
   function updateWallVelocities(grid, bodies) {
