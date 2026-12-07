@@ -13,6 +13,7 @@
       wallV: new Float64Array(columns * (rows + 1)),
       queue: new Int32Array(count),
       visited: new Uint32Array(count),
+      swept: { water: new Float64Array(count), gasMass: new Float64Array(count) },
       visit: 0
     };
   }
@@ -220,38 +221,92 @@
   function updateObstacles(grid, fluid, bodies) {
     rasterize(grid, bodies);
     preserveSolidArea(grid, bodies);
-    let changes = 0;
-    for (let cell = 0; cell < grid.owners.length; cell++) {
-      const wasOccupied = Boolean(grid.owners[cell]);
-      const occupied = Boolean(grid.nextOwners[cell]);
-      if (wasOccupied === occupied) continue;
-      if (occupied && !redistributeSweptCell(grid, fluid, cell, fluid.water[cell], fluid.gasMass[cell])) {
-        grid.nextOwners[cell] = 0;
-        continue;
-      }
-      changes++;
-      fluid.active[cell] = Number(!occupied);
-      if (occupied) {
-        fluid.water[cell] = 0;
-        fluid.gasMass[cell] = 0;
-      } else {
-        fluid.pressure[cell] = ambient;
-      }
-    }
-    if (changes) {
-      for (let cell = 0; cell < grid.owners.length; cell++) {
-        if (grid.owners[cell] && !grid.nextOwners[cell]) {
-          // Gas swept into the wake remains present; only an empty submerged
-          // cell needs the conservative liquid-volume correction.
-          if (fluid.gasMass[cell] <= 1e-10) wetNewCellFromContinuedLiquid(grid, fluid, cell);
-          equilibrateNewGasCell(grid, fluid, cell);
+    const { owners, nextOwners, columns, swept } = grid;
+    if (!owners.some((owner, cell) => owner !== nextOwners[cell])) return 0;
+    // A swept-cell transfer and its matching newly exposed volume are one
+    // geometric operation. Roll back trial phase updates if a sealed pocket
+    // cannot be moved. This keeps a moving rigid glyph's volume constant.
+    const closestOpening = (closed, owner) => {
+      const x = closed % columns, y = Math.floor(closed / columns);
+      let nearest = -1, distance = Infinity;
+      for (let at = 0; at < owners.length; at++) {
+        if (owners[at] !== owner || nextOwners[at]) continue;
+        const gap = (x - at % columns) ** 2 + (y - Math.floor(at / columns)) ** 2;
+        if (gap < distance) {
+          nearest = at;
+          distance = gap;
         }
       }
+      return nearest;
+    };
+    while (true) {
+      swept.water.set(fluid.water);
+      swept.gasMass.set(fluid.gasMass);
+      let failed = -1;
+      for (let cell = 0; cell < owners.length; cell++) {
+        if (owners[cell] || !nextOwners[cell]) continue;
+        if (!redistributeSweptCell(grid, swept, cell, swept.water[cell], swept.gasMass[cell])) {
+          failed = cell;
+          break;
+        }
+        swept.water[cell] = 0;
+        swept.gasMass[cell] = 0;
+      }
+      if (failed < 0) break;
+      const owner = nextOwners[failed];
+      const opening = closestOpening(failed, owner);
+      if (opening < 0) return 0;
+      nextOwners[failed] = 0;
+      nextOwners[opening] = owner;
     }
-    const old = grid.owners;
-    grid.owners = grid.nextOwners;
-    grid.nextOwners = old;
+    fluid.water.set(swept.water);
+    fluid.gasMass.set(swept.gasMass);
+    let changes = 0;
+    for (let cell = 0; cell < owners.length; cell++) {
+      if (Boolean(owners[cell]) === Boolean(nextOwners[cell])) continue;
+      changes++;
+      fluid.active[cell] = Number(!nextOwners[cell]);
+      if (!nextOwners[cell]) fluid.pressure[cell] = ambient;
+    }
+    for (let cell = 0; cell < owners.length; cell++) {
+      if (!owners[cell] || nextOwners[cell]) continue;
+      // Gas swept into the wake remains present; only an empty submerged
+      // cell needs the conservative liquid-volume correction.
+      if (fluid.gasMass[cell] <= 1e-10) wetNewCellFromContinuedLiquid(grid, fluid, cell);
+      equilibrateNewGasCell(grid, fluid, cell);
+    }
+    grid.owners = nextOwners;
+    grid.nextOwners = owners;
     return changes;
+  }
+
+  function measureRasterAlignment(grid, bodies) {
+    rasterize(grid, bodies);
+    const { columns, dx, dy, owners, nextOwners } = grid;
+    const data = bodies.map(() => ({ computed: 0, ideal: 0, common: 0, cx: 0, cy: 0, ix: 0, iy: 0 }));
+    for (let cell = 0; cell < owners.length; cell++) {
+      const x = (cell % columns + 0.5) * dx;
+      const y = (Math.floor(cell / columns) + 0.5) * dy;
+      const computed = owners[cell], ideal = nextOwners[cell];
+      if (computed) {
+        const item = data[computed - 1];
+        item.computed++;
+        item.cx += x;
+        item.cy += y;
+        if (ideal === computed) item.common++;
+      }
+      if (ideal) {
+        const item = data[ideal - 1];
+        item.ideal++;
+        item.ix += x;
+        item.iy += y;
+      }
+    }
+    return data.map(({ computed, ideal, common, cx, cy, ix, iy }) => ({
+      computed, ideal, common,
+      intersectionOverUnion: common / Math.max(1, computed + ideal - common),
+      centroidErrorM: computed && ideal ? Math.hypot(cx / computed - ix / ideal, cy / computed - iy / ideal) : null
+    }));
   }
 
   function updateWallVelocities(grid, bodies) {
@@ -433,6 +488,6 @@
     return { chambers, closed };
   }
 
-  root.TankFluid = { createCoupling, rasterize, updateObstacles, updateWallVelocities, attachPressureFaces, verticalHeadCorrection, pressureLoads, equalizeConnectedAir, gasPockets };
+  root.TankFluid = { createCoupling, rasterize, updateObstacles, measureRasterAlignment, updateWallVelocities, attachPressureFaces, verticalHeadCorrection, pressureLoads, equalizeConnectedAir, gasPockets };
   if (typeof module === "object" && module.exports) module.exports = root.TankFluid;
 })(globalThis);

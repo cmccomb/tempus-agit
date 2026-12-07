@@ -479,7 +479,10 @@
       while (tank.fluid.time < finish - 1e-9) {
         const { coupling, fluid, pumps, vents } = tank;
         const remaining = finish - fluid.time;
-        const dt = root.TwoPhaseFlow.stableDt(fluid, Math.min(0.02, remaining));
+        const wallSpeed = tank.bodies.reduce((speed, body) => Math.max(speed,
+          Math.hypot(body.vx, body.vy) * tankMetresPerPitch + Math.abs(body.spin) * body.rasterRadius), 1e-6);
+        const wallStep = 0.3 * Math.min(fluid.dx, fluid.dy) / wallSpeed;
+        const dt = root.TwoPhaseFlow.stableDt(fluid, Math.min(0.02, remaining, wallStep));
         if (!Number.isFinite(dt) || dt < Math.min(1e-5, remaining)) {
           throw new Error(`Tank CFD lost its stable step at ${fluid.time}: maximum fluid speed ${fluid.maximumSpeed}`);
         }
@@ -819,6 +822,7 @@
       const [rx, ry] = rotated(body, x / unit - body.originX, y / unit - body.originY);
       return { dx: (body.x + rx) * unit - x, dy: (body.y + ry) * unit - y };
     };
+    const alignment = root.TankFluid.measureRasterAlignment(tank.coupling, physicalTankBodies(tank));
     const values = tank.bodies.map((body, index) => {
       const tethers = body.moorings.map(mooring => {
         const [rx, ry] = rotated(body, mooring.localX, body.attachY);
@@ -831,8 +835,7 @@
         vyPitchPerS: body.vy, pressureForceXPerMetre: load.x,
         pressureForceYPerMetre: load.y, pressureMomentPerMetre: load.torque,
         floorContact: body.floorContact, floorGapPx: (rest - body.y - Math.max(...outline.map(p => p[1]))) * unit,
-        pressureFaceCount: load.faces, rasterSolidCells: tank.coupling.owners.reduce(
-          (count, owner) => count + Number(owner === index + 1), 0),
+        pressureFaceCount: load.faces, raster: alignment[index],
         tethers, tension: body.tension };
     });
     const floating = values.filter(body => !body.floorContact).length;

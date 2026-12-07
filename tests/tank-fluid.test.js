@@ -36,9 +36,10 @@ test("translated and rotating tank obstacles conserve both phase inventories", (
     fluid.pressure[i] = 101325;
   }
   const sum = array => array.reduce((a, b) => a + b, 0);
-  const water = sum(fluid.water), gas = sum(fluid.gasMass);
+  const water = sum(fluid.water), gas = sum(fluid.gasMass), solidCells = sum(grid.owners);
   Object.assign(body, { x: 0.12, angle: 0.2, vx: 0.3, vy: -0.2, spin: 0.4 });
   assert.ok(coupling.updateObstacles(grid, fluid, [body]) > 0);
+  assert.equal(sum(grid.owners), solidCells);
   assert.equal(sum(fluid.water), water);
   assert.ok(Math.abs(sum(fluid.gasMass) - gas) < 1e-12);
   for (let i = 0; i < fluid.water.length; i++) {
