@@ -40,6 +40,45 @@
     }
   }
 
+  function preserveSolidArea(grid, bodies) {
+    const { columns, dx, dy, owners, nextOwners } = grid;
+    const appearing = bodies.map(() => []), disappearing = bodies.map(() => []);
+    function confidence(body, cell) {
+      const x = ((cell % columns) + 0.5) * dx - body.x;
+      const y = (Math.floor(cell / columns) + 0.5) * dy - body.y;
+      const c = Math.cos(body.angle), s = Math.sin(body.angle);
+      let covered = 0;
+      for (const ox of [-0.3, 0.3]) for (const oy of [-0.3, 0.3]) {
+        const px = x + ox * dx, py = y + oy * dy;
+        covered += Number(body.contains(c * px + s * py, -s * px + c * py));
+      }
+      return covered;
+    }
+    for (let cell = 0; cell < owners.length; cell++) {
+      const before = owners[cell], after = nextOwners[cell];
+      if (before === after) continue;
+      if (!before && after) {
+        if (confidence(bodies[after - 1], cell) < 3) nextOwners[cell] = 0;
+        else appearing[after - 1].push(cell);
+      }
+      if (before && !after) {
+        if (confidence(bodies[before - 1], cell) > 1) nextOwners[cell] = before;
+        else disappearing[before - 1].push(cell);
+      }
+    }
+    for (const [i, body] of bodies.entries()) {
+      const gain = appearing[i], loss = disappearing[i];
+      const delta = gain.length - loss.length;
+      if (delta > 0) {
+        gain.sort((a, b) => confidence(body, a) - confidence(body, b));
+        for (let n = 0; n < delta; n++) nextOwners[gain[n]] = 0;
+      } else if (delta < 0) {
+        loss.sort((a, b) => confidence(body, b) - confidence(body, a));
+        for (let n = 0; n < -delta; n++) nextOwners[loss[n]] = i + 1;
+      }
+    }
+  }
+
   function cellNeighbor(cell, edge, columns, rows) {
     const x = cell % columns;
     if (edge === 0) return x === 0 ? -1 : cell - 1;
@@ -51,36 +90,69 @@
   // Transport along exposed face-connected fluid cells. The first hop leaves
   // a cell swept by a moving body. The remaining route never crosses a solid.
   function redistributeSweptCell(grid, fluid, cell, water, gas) {
-    const { columns, rows, queue, visited, nextOwners } = grid;
+    const { columns, rows, queue, visited, owners, nextOwners } = grid;
+    const need = water + (gas > 0 ? 1e-7 : 0);
+    if (!need) return true;
     const stamp = ++grid.visit;
-    let tail = 1, capacity = 0, head = 0;
+    let tail = 1, capacity = 0, head = 0, localEnd = 1, depth = 0;
     queue[0] = cell;
     visited[cell] = stamp;
-    const need = water + (gas > 0 ? 1e-7 : 0);
-    while (head < tail && capacity + 1e-14 < need) {
+    const exposed = [];
+    const remaining = [];
+    while (head < tail && (depth < 5 || capacity + 1e-14 < need)) {
       const at = queue[head++];
-      if (at !== cell) capacity += 1 - fluid.water[at];
+      if (at !== cell) {
+        capacity += 1 - fluid.water[at];
+        (owners[at] && depth < 6 ? exposed : remaining).push(at);
+      }
       for (let edge = 0; edge < 4; edge++) {
         const other = cellNeighbor(at, edge, columns, rows);
         if (other < 0 || nextOwners[other] || visited[other] === stamp) continue;
         visited[other] = stamp;
         queue[tail++] = other;
       }
+      if (head === localEnd) {
+        depth++;
+        localEnd = tail;
+      }
     }
     // A cavity smaller than one voxel remains one fluid cell until a route
     // opens. Discarding or teleporting its inventory would erase a sealed gas
     // pocket on a subcell rotation.
     if (capacity + 1e-14 < need) return false;
-    let gasDestination = -1;
-    for (let i = 1; i < head; i++) {
-      const at = queue[i];
-      const room = 1 - fluid.water[at];
-      const moved = Math.min(water, room);
-      fluid.water[at] += moved;
+    const destinations = exposed.concat(remaining);
+    const transfers = new Map();
+    for (const at of destinations) {
+      const moved = Math.min(water, 1 - fluid.water[at]);
+      if (moved > 0) transfers.set(at, moved);
       water -= moved;
-      if (gasDestination < 0 && room - moved > 0) gasDestination = at;
+      if (water <= 0) break;
     }
-    if (gas > 0) fluid.gasMass[gasDestination] += gas;
+    if (gas > 0) {
+      const airAt = at => 1 - fluid.water[at] - (transfers.get(at) ?? 0);
+      const connected = new Set([cell]);
+      const route = [cell];
+      for (let head = 0; head < route.length; head++) {
+        const at = route[head];
+        for (let edge = 0; edge < 4; edge++) {
+          const next = cellNeighbor(at, edge, columns, rows);
+          if (next < 0 || nextOwners[next] || visited[next] !== stamp || connected.has(next)
+            || airAt(next) < 1e-4) continue;
+          connected.add(next);
+          route.push(next);
+        }
+      }
+      let pool = exposed.filter(at => connected.has(at));
+      if (!pool.length) pool = remaining.filter(at => connected.has(at));
+      const airRoom = pool.reduce((total, at) => total + airAt(at), 0);
+      // Occupied cells can only remap resolved pocket volume into meaningful
+      // void space, never into an arbitrarily small leftover gas fraction.
+      if (airRoom < Math.max(1e-4, (1 - fluid.water[cell]) * 0.25)) return false;
+      const mass = gas + pool.reduce((total, at) => total + fluid.gasMass[at], 0);
+      const density = mass / airRoom;
+      for (const at of pool) fluid.gasMass[at] = airAt(at) * density;
+    }
+    for (const [at, amount] of transfers) fluid.water[at] += amount;
     return true;
   }
 
@@ -110,6 +182,7 @@
 
   function updateObstacles(grid, fluid, bodies) {
     rasterize(grid, bodies);
+    preserveSolidArea(grid, bodies);
     let changes = 0;
     for (let cell = 0; cell < grid.owners.length; cell++) {
       const wasOccupied = Boolean(grid.owners[cell]);
