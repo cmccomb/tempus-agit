@@ -72,6 +72,16 @@ input { font: inherit; }
   pointer-events: none;
 }
 
+.identity, .playback-footer, .settings-toggle:not(:focus-visible) {
+  opacity: var(--apparatus-opacity, 1);
+}
+
+.transition-outlines-only .identity,
+.transition-outlines-only .playback-footer,
+.transition-outlines-only .settings-toggle {
+  visibility: hidden;
+}
+
 .identity {
   position: absolute;
   top: clamp(26px, 4.2vh, 52px);
@@ -487,8 +497,8 @@ body[data-settings-open="true"] .simulation-legend { visibility: hidden; }
   letter-spacing: 0;
 }
 
-body.ui-hidden .settings-toggle { opacity: 0.08; }
-body.ui-hidden .settings-toggle:hover { opacity: 1; }
+body.ui-hidden .settings-toggle { opacity: calc(0.08 * var(--apparatus-opacity, 1)); }
+body.ui-hidden .settings-toggle:hover { opacity: var(--apparatus-opacity, 1); }
 
 @media (max-width: 720px) {
   .clock { font-size: 21.5vw; }
