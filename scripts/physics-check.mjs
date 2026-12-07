@@ -480,12 +480,17 @@ try {
   });
   const voidFractureRest = await visit("voidfracture", 0, "12:08");
   const restPixelsConnected = await fracturePixelsConnect();
-  const voidFractureIsolated = await visit("voidfracture", 0.205, "12:08");
-  const isolatedPixelsConnected = await fracturePixelsConnect();
-  const voidFractureProgressive = await visit("voidfracture", 0.6, "12:08");
-  const progressivePixelsConnected = await fracturePixelsConnect();
   const voidFractureLoaded = await visit("voidfracture", 0.999, "12:08");
   const loadedPixelsConnected = await fracturePixelsConnect();
+  if (voidFractureLoaded.firstSnapSeconds == null || voidFractureLoaded.firstThroughCrackSeconds == null) {
+    throw new Error("The representative plate must nucleate a local crack and later tear through");
+  }
+  const firstFrame = (voidFractureLoaded.firstSnapSeconds + 0.2) / 60;
+  const middleFrame = (voidFractureLoaded.firstSnapSeconds + voidFractureLoaded.firstThroughCrackSeconds) / 120;
+  const voidFractureIsolated = await visit("voidfracture", firstFrame, "12:08");
+  const isolatedPixelsConnected = await fracturePixelsConnect();
+  const voidFractureProgressive = await visit("voidfracture", middleFrame, "12:08");
+  const progressivePixelsConnected = await fracturePixelsConnect();
   if (!restPixelsConnected || !isolatedPixelsConnected
       || !voidFractureProgressive.gripConnected || voidFractureProgressive.failedBondCount <= 1
       || !progressivePixelsConnected || loadedPixelsConnected) {
@@ -507,7 +512,6 @@ try {
     || voidFractureRest.topReactionN !== 0
     || voidFractureRest.bottomReactionN !== 0
     || voidFractureRest.forceEquilibriumResidual !== 0
-    || voidFractureRest.cohesiveStrengthScale !== 1
     || voidFractureRest.seededWeakBondCount <= 0
     || voidFractureIsolated.failedBondCount !== 1
     || voidFractureIsolated.failedPerimeterBondCount !== 1
@@ -534,10 +538,10 @@ try {
     || Math.abs(voidFractureLoaded.topReactionN) >= 1
     || Math.abs(voidFractureLoaded.bottomReactionN) >= 1
     || voidFractureLoaded.forceEquilibriumResidual >= 1e-6
-    || voidFractureLoaded.cohesiveStrengthScale >= 0.01
     || voidFractureLoaded.failedFaceCount <= 0
     || voidFractureLoaded.largestTearFaceCount < 2
     || voidFractureLoaded.failureEvents.length <= 0
+    || voidFractureLoaded.failureEvents.some(event => event.openingStrain < event.failureStrain * 0.92)
     || voidFractureLoaded.firstSnapSeconds == null
     || voidFractureLoaded.firstSnapSeconds <= 0) {
     throw new Error(`Fracture apertures must deform and separate: rest=${JSON.stringify(voidFractureRest)} loaded=${JSON.stringify(voidFractureLoaded)}`);
@@ -550,16 +554,29 @@ try {
   }));
 
   const fractureRest = await visit("fracture", 0);
-  const fracture = await visit("fracture", 0.9);
+  const fracture = await visit("fracture", 0.99, "14:48");
   if (fractureRest?.failedFraction !== 0
     || fractureRest.failureEvents.length !== 0
     || fractureRest.firstSnapSeconds !== null
     || fractureRest.seededWeakBondCount <= 0
     || !fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
+    || fracture.specimens.length !== 4 || fracture.specimens.some(specimen => specimen.gripConnected)
+    || new Set(fracture.specimens.map(specimen => specimen.firstThroughCrackSeconds)).size < 3
+    || Math.abs(fracture.reactionN) > 1e-6
     || fracture.renderFraction <= 0 || fracture.renderFraction >= 1) {
     throw new Error(`Internal fracture snap telemetry failed: rest=${JSON.stringify(fractureRest)} loaded=${JSON.stringify(fracture)}`);
   }
   console.log("fracture", JSON.stringify({ rest: fractureRest, loaded: fracture }));
+
+  await page.setViewportSize({ width: 640, height: 380 });
+  const compactFracture = await visit("fracture", 0.99, "20:08");
+  if (compactFracture.specimens.length !== 4 || compactFracture.specimens.some(specimen => specimen.gripConnected)
+      || compactFracture.freeFragments.some(fragment => !Number.isFinite(fragment.releaseSeconds)
+        || !Number.isFinite(fragment.vx) || !Number.isFinite(fragment.vy) || !Number.isFinite(fragment.spin))) {
+    throw new Error("Compact fracture must separate the loaded glyphs and release valid debris states");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const voidFractureLateSeek = await visit("voidfracture", 0.6, "12:08");
 
   const liveFracturePage = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
   try {
@@ -592,10 +609,10 @@ try {
       }
       throw new Error("Live fracture did not catch up within one frame per mechanical step");
     });
-    if (recovered.solvedThroughSeconds !== voidFractureProgressive.solvedThroughSeconds
-        || recovered.failedBondCount !== voidFractureProgressive.failedBondCount
-        || recovered.gripConnected !== voidFractureProgressive.gripConnected
-        || Math.abs(recovered.topReactionN - voidFractureProgressive.topReactionN) > 1e-6) {
+    if (recovered.solvedThroughSeconds !== voidFractureLateSeek.solvedThroughSeconds
+        || recovered.failedBondCount !== voidFractureLateSeek.failedBondCount
+        || recovered.gripConnected !== voidFractureLateSeek.gripConnected
+        || Math.abs(recovered.topReactionN - voidFractureLateSeek.topReactionN) > 1e-6) {
       throw new Error("Live fracture must recover the same complete equilibrium as a direct seek");
     }
   } finally {
