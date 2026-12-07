@@ -68,6 +68,24 @@
     return true;
   }
 
+  function upstreamFill(mesh, water, face, volume, donor) {
+    if (face.port?.gasOnly) return 0;
+    if (donor < 0) return face.port?.fill ?? 0;
+    const current = water[donor];
+    if (face.b < 0) return current;
+    const other = donor === face.a ? face.b : face.a;
+    const upstream = donor + donor - other;
+    if (!mesh.active[upstream] || (Math.abs(donor - other) === 1
+        && Math.floor(donor / mesh.columns) !== Math.floor(upstream / mesh.columns))) return current;
+    const left = current - water[upstream], right = water[other] - current;
+    if (left * right <= 0) return current;
+    // A monotone-upstream reconstruction keeps the miscible numerical
+    // transition only as wide as needed for an advecting volume fraction.
+    const slope = Math.sign(left) * Math.min(2 * Math.abs(left), 2 * Math.abs(right), 0.5 * Math.abs(left + right));
+    const courant = Math.min(1, Math.abs(volume) / mesh.areaOld[donor]);
+    return Math.min(1, Math.max(0, current + 0.5 * (1 - courant) * slope));
+  }
+
   function transport(state, dt) {
     const { mesh: { faces, area, areaOld, active }, water, gasMass,
       waterFlux, gasFlux, outWater, outGas, liquid, capacity } = state;
@@ -85,7 +103,7 @@
       const relief = face.b >= 0 || face.port;
       const volume = relief ? face.relativeFlux * dt : 0;
       const donor = volume >= 0 ? face.a : face.b;
-      const fill = donor >= 0 ? water[donor] : (face.port?.fill ?? 0);
+      const fill = upstreamFill(state.mesh, water, face, volume, donor);
       waterFlux[index] = volume * fill;
       if (donor >= 0) outWater[donor] += Math.abs(waterFlux[index]);
     }

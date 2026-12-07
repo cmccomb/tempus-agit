@@ -7,7 +7,7 @@
     const closed = new Uint8Array(active.length);
     const queue = new Int32Array(active.length);
     const chambers = [];
-    const openGas = cell => active[cell] && water[cell] < 0.97;
+    const openGas = cell => active[cell] && water[cell] < 0.5;
     for (let i = 0; i < active.length; i++) {
       if (label[i] >= 0 || !openGas(i)) continue;
       label[i] = i;

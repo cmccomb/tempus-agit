@@ -57,7 +57,7 @@
     let timeStep = maximum;
     for (const { a, b, flux } of state.mesh.faces) {
       const local = b >= 0 ? Math.min(state.mesh.area[a], state.mesh.area[b]) : state.mesh.area[a];
-      if (Math.abs(flux) > 1e-14) timeStep = Math.min(timeStep, 0.15 * local / Math.abs(flux));
+      if (Math.abs(flux) > 1e-14) timeStep = Math.min(timeStep, 0.24 * local / Math.abs(flux));
     }
     return timeStep;
   }

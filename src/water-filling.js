@@ -337,7 +337,7 @@
       gasMass: ale.gasMass, pressure: ale.pressure });
     const roof = mesh.faces.filter(face => face.side === "top");
     const pumps = mesh.faces.filter(face => face.side === "bottom");
-    for (const face of roof) face.port = { pressurePa: tankAtmosphere, fill: 0 };
+    for (const face of roof) face.port = { pressurePa: tankAtmosphere, fill: 0, gasOnly: true };
     for (const face of pumps) face.port = { inflow: 0, fill: 1 };
     for (let i = 0; i < fluid.pressure.length; i++) {
       if (!fluid.active[i]) continue;

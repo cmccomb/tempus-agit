@@ -75,7 +75,7 @@
       trialX: restX.slice(), trialY: restY.slice(),
       centerX: new Float64Array(cells), centerY: new Float64Array(cells),
       area: new Float64Array(cells).fill(dx * dy), areaOld: new Float64Array(cells).fill(dx * dy),
-      minimumArea: dx * dy * 0.20,
+      minimumArea: dx * dy * 0.05,
       dx, dy, columns, rows
     };
     advance(mesh, bodies);
