@@ -16,7 +16,8 @@
   // entry pressure exceeds the supply and the model's hydrostatic head.
   const membraneWaterEntryGauge = 100;
   const waterWeight = 9.81; // kPa per metre.
-  const supplyResistance = 465000; // Pa per m/s through the feed restriction.
+  const supplyResistance = 465000; // Pa per m/s at the reference aperture width.
+  const referenceFeedWidth = 2 / 28; // metres, with one metre per digit pitch.
   const gasVentResistance = 5000; // Pa per m/s through the dry membrane.
   // A mixed outlet cell vents through its gas-occupied area. Treat a face
   // resolved as almost fully liquid as wet at this grid resolution.
@@ -46,6 +47,54 @@
     return components;
   }
 
+  function sampleVesselCells(mask, left, top, cell, columns, rows) {
+    const active = new Uint8Array(columns * rows);
+    if (!mask.slots || typeof document === "undefined") {
+      for (let row = 1; row < rows - 1; row++) {
+        for (let col = 1; col < columns - 1; col++) {
+          active[row * columns + col] = Number(mask.contains(left + (col + 0.5) * cell, top + (row + 0.5) * cell));
+        }
+      }
+      return active;
+    }
+
+    // Sample each character in local ink coordinates. Identical translated
+    // glyphs then have identical cell topology and port locations.
+    const supersample = 4;
+    const raster = document.createElement("canvas");
+    const pad = cell * 2;
+    raster.width = Math.ceil((mask.pitch + pad * 2) * supersample);
+    raster.height = Math.ceil(rows * cell * supersample);
+    const ctx = raster.getContext("2d", { willReadFrequently: true });
+    ctx.scale(supersample, supersample);
+    ctx.font = mask.font;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const glyphs = new Map();
+    for (const slot of mask.slots) {
+      if (slot.index === null) continue;
+      let samples = glyphs.get(slot.char);
+      if (!samples) {
+        ctx.clearRect(0, 0, raster.width / supersample, raster.height / supersample);
+        ctx.fillText(slot.char, pad, mask.baseline - top);
+        const { data } = ctx.getImageData(0, 0, raster.width, raster.height);
+        samples = [];
+        const slotColumns = Math.ceil(mask.pitch / cell);
+        for (let row = 1; row < rows - 1; row++) {
+          const y = Math.floor((row + 0.5) * cell * supersample);
+          for (let col = -1; col <= slotColumns; col++) {
+            const x = Math.floor(((col + 0.5) * cell + pad) * supersample);
+            if (data[(y * raster.width + x) * 4 + 3] > 42) samples.push(row * columns + col);
+          }
+        }
+        glyphs.set(slot.char, samples);
+      }
+      const origin = Math.round((slot.left - left) / cell);
+      for (const sample of samples) active[sample + origin] = 1;
+    }
+    return active;
+  }
+
   function createVessel(mask) {
     const { bounds, pitch } = mask;
     const cell = Math.max(1.4, pitch / 28);
@@ -53,14 +102,7 @@
     const top = bounds.top - 2 * cell;
     const columns = 5 + Math.ceil(bounds.width / cell);
     const rows = 5 + Math.ceil(bounds.height / cell);
-    const active = new Uint8Array(columns * rows);
-    for (let row = 1; row < rows - 1; row++) {
-      for (let col = 1; col < columns - 1; col++) {
-        const x = left + (col + 0.5) * cell;
-        const y = top + (row + 0.5) * cell;
-        active[row * columns + col] = Number(mask.contains(x, y));
-      }
-    }
+    const active = sampleVesselCells(mask, left, top, cell, columns, rows);
 
     // Distinguish the real exterior from the enclosed counters before
     // finding a mounting face for the gas outlet on each numeral.
@@ -124,8 +166,11 @@
     state.initialGasMass = flow.inventory(state.cfd).gasMass;
     state.ports = [];
     for (const volume of volumes) {
+      // The equivalent parallel conductance is that of the real feed orifice,
+      // independent of how many complete numerical faces receive the liquid.
+      const resistance = supplyResistance * volume.ports.length * dx / referenceFeedWidth;
       volume.feeds = volume.ports.map(cell => ({ cell, direction: "top", pressurePa: (atmosphere + state.inletGauge) * 1000,
-        fill: 1, resistance: supplyResistance }));
+        fill: 1, resistance }));
       volume.vent = { cell: volume.outlet, direction: volume.direction, pressurePa: atmosphere * 1000, fill: 0,
         gasOnly: true, wetThreshold: ventWetThreshold, resistance: gasVentResistance };
       state.ports.push(...volume.feeds, volume.vent);
@@ -603,6 +648,10 @@
           flooded: water[volume.outlet] >= ventWetThreshold,
           gasExhausted: volume.gasExhausted,
           direction: volume.direction,
+          vesselCells: volume.cells.length,
+          inletFaceCount: volume.feeds.length,
+          physicalFeedWidthM: referenceFeedWidth,
+          ventBelowInletM: state.depth[volume.outlet],
           gasExhaustRate: volume.gasExhaustRate, liquidDischarge: 0
         })),
         escapedGasMass: state.volumes.reduce((sum, volume) => sum + volume.gasExhausted, 0),

@@ -896,8 +896,21 @@ try {
               || f.perDigitOutlet.some(outlet => outlet.liquidDischarge !== 0))) {
           throw new Error(`Conservation, phase-selective vent or pressure-driven numerical filling failed at ${width}px, ${clock}`);
         }
-        if (clock === "14:48" && !last.gasPockets.some(p => p.digit > 0 && p.volume > 8 && p.pressure > 135)) {
-          throw new Error("A looped or branched numeral must retain a resolved, compressed gas region");
+        if (clock === "14:48") {
+          if (!last.gasPockets.some(p => p.digit > 0 && p.volume > 8 && p.pressure > 135)) {
+            throw new Error("A looped or branched numeral must retain a resolved, compressed gas region");
+          }
+          for (const frame of frames) {
+            const [, a, b] = frame.perDigitOutlet;
+            const [, first4, second4] = frame.perDigitAir;
+            if (a.vesselCells !== b.vesselCells || a.inletFaceCount !== b.inletFaceCount
+                || a.physicalFeedWidthM !== b.physicalFeedWidthM || a.ventBelowInletM !== b.ventBelowInletM
+                || a.flooded !== b.flooded || Math.abs(first4.inletRateFraction - second4.inletRateFraction) > 0.002
+                || Math.abs(first4.retainedFraction - second4.retainedFraction) > 0.004
+                || Math.abs(frame.perDigitFill[1] - frame.perDigitFill[2]) > 0.004) {
+              throw new Error(`Translated copies of the same gauge and glyph must resolve matched geometry and retention at ${frame.seconds} s`);
+            }
+          }
         }
         console.log(`waterfill ${width}px, ${clock}: ${(100 * last.occupiedFraction).toFixed(1)}% water, ${(100 * last.retainedAirFraction).toFixed(1)}% trapped air, ${last.gasPressureMaxKPa.toFixed(2)} kPa abs peak`);
       } else {
