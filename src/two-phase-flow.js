@@ -58,7 +58,8 @@
       indices: [], interiorFaces: [], wetted: cells(), density: cells(), gasDensity: cells(),
       divergence: cells(), diagonal: cells(), rhs: cells(), guess: cells(),
       residual: cells(), direction: cells(), product: cells(), donor: cells(), receiver: cells(),
-      inversePivot: cells(), triangular: cells(), east: cells(), south: cells()
+      inversePivot: cells(), triangular: cells(), east: cells(), south: cells(),
+      forwardWest: cells(), forwardNorth: cells(), backwardEast: cells(), backwardSouth: cells()
     };
   }
 
@@ -167,7 +168,8 @@
   function project(state, dt) {
     const { active, indices, face, density, pressure, wetted, open, byFace, predicted,
       conductance, divergence, diagonal, rhs, guess, residual, direction, product,
-      donor: preconditioned, interiorFaces, inversePivot, triangular, east, south, columns } = state;
+      donor: preconditioned, interiorFaces, inversePivot, triangular, east, south, columns,
+      forwardWest, forwardNorth, backwardEast, backwardSouth } = state;
     const { cellVolume } = state;
     divergence.fill(0);
     conductance.fill(0);
@@ -213,24 +215,31 @@
     for (const i of indices) {
       const l = i - 1;
       const t = i - columns;
-      const left = (east[l] || 0) * (inversePivot[l] || 0);
-      const top = (south[t] || 0) * (inversePivot[t] || 0);
-      const correction = left * (south[l] || 0) * (inversePivot[l] || 0)
-        + top * (east[t] || 0) * (inversePivot[t] || 0);
+      const left = l >= 0 ? east[l] * inversePivot[l] : 0;
+      const top = t >= 0 ? south[t] * inversePivot[t] : 0;
+      const correction = (left ? left * south[l] * inversePivot[l] : 0)
+        + (top ? top * east[t] * inversePivot[t] : 0);
       const pivot = diagonal[i] - left * left - top * top - 0.97 * correction;
-      inversePivot[i] = 1 / Math.sqrt(Math.max(tiny, pivot < 0.25 * diagonal[i] ? diagonal[i] : pivot));
+      const inverse = 1 / Math.sqrt(Math.max(tiny, pivot < 0.25 * diagonal[i] ? diagonal[i] : pivot));
+      inversePivot[i] = inverse;
+      forwardWest[i] = left;
+      forwardNorth[i] = top;
+      backwardEast[i] = east[i] * inverse;
+      backwardSouth[i] = south[i] * inverse;
     }
     function precondition() {
       for (const i of indices) {
-        const l = i - 1;
-        const t = i - columns;
-        triangular[i] = (residual[i] - (east[l] || 0) * (inversePivot[l] || 0) * (triangular[l] || 0)
-          - (south[t] || 0) * (inversePivot[t] || 0) * (triangular[t] || 0)) * inversePivot[i];
+        let value = residual[i];
+        if (forwardWest[i]) value -= forwardWest[i] * triangular[i - 1];
+        if (forwardNorth[i]) value -= forwardNorth[i] * triangular[i - columns];
+        triangular[i] = value * inversePivot[i];
       }
       for (let k = indices.length - 1; k >= 0; k--) {
         const i = indices[k];
-        preconditioned[i] = (triangular[i] - inversePivot[i]
-          * (east[i] * (preconditioned[i + 1] || 0) + south[i] * (preconditioned[i + columns] || 0))) * inversePivot[i];
+        let value = triangular[i];
+        if (backwardEast[i]) value -= backwardEast[i] * preconditioned[i + 1];
+        if (backwardSouth[i]) value -= backwardSouth[i] * preconditioned[i + columns];
+        preconditioned[i] = value * inversePivot[i];
       }
     }
 
