@@ -749,7 +749,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const granularFlow = await visit("granularflow", 0.6);
-  if (granularFlow?.particleCount !== 1080
+  if (granularFlow?.particleCount !== 1500
     || granularFlow.wallGeometry !== "smooth-mask-contour"
     || granularFlow.outlineRenderOrder !== "after-particles"
     || granularFlow.persistentOutlineAlpha < 0.35
