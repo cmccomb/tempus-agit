@@ -542,6 +542,43 @@
     return tank.step === target;
   }
 
+  function tankInterface(fluid, unit, tank) {
+    const { columns, rows, active, water } = fluid;
+    const stepX = tank.span * unit / columns;
+    const stepY = tank.bottom * unit / rows;
+    const path = new Path2D();
+    for (let row = 0; row + 1 < rows; row++) {
+      for (let col = 0; col + 1 < columns; col++) {
+        const a = row * columns + col, b = a + 1, c = a + columns + 1, d = a + columns;
+        if (!active[a] || !active[b] || !active[c] || !active[d]) continue;
+        const f = [water[a], water[b], water[c], water[d]];
+        if (f.every(value => value < 0.5) || f.every(value => value >= 0.5)) continue;
+        const px = (col + 0.5) * stepX, py = (row + 0.5) * stepY;
+        const positions = [[px, py], [px + stepX, py], [px + stepX, py + stepY], [px, py + stepY]];
+        const crossings = [];
+        for (let edge = 0; edge < 4; edge++) {
+          const next = (edge + 1) % 4;
+          if ((f[edge] >= 0.5) === (f[next] >= 0.5)) continue;
+          const weight = (0.5 - f[edge]) / (f[next] - f[edge]);
+          const [x, y] = positions[edge];
+          crossings.push([x + weight * (positions[next][0] - x), y + weight * (positions[next][1] - y)]);
+        }
+        if (crossings.length === 2) {
+          path.moveTo(...crossings[0]);
+          path.lineTo(...crossings[1]);
+        } else if (crossings.length === 4) {
+          const centerWet = f.reduce((sum, value) => sum + value, 0) >= 2;
+          const adjacent = centerWet === (f[0] >= 0.5);
+          for (const [first, last] of adjacent ? [[0, 1], [2, 3]] : [[0, 3], [1, 2]]) {
+            path.moveTo(...crossings[first]);
+            path.lineTo(...crossings[last]);
+          }
+        }
+      }
+    }
+    return path;
+  }
+
   function drawTankFluids(ctx, tank, colors) {
     const { fluid } = tank;
     if (!tank.waterLayer) {
@@ -552,29 +589,44 @@
       tank.waterLayer = { canvas, paint, image: paint.createImageData(canvas.width, canvas.height) };
     }
     const layer = tank.waterLayer;
-    const water = (colors.waterLiquid ?? colors.blue).slice(1).match(/../g).map(value => parseInt(value, 16));
-    const air = (colors.pocketGas ?? colors.ink).slice(1).match(/../g).map(value => parseInt(value, 16));
-    const pockets = root.TankFluid.gasPockets(tank.coupling, fluid);
-    const phase = layer.image.data;
-    for (let i = 0; i < fluid.active.length; i++) {
-      const at = i * 4;
-      const fill = fluid.active[i] ? clamp(fluid.water[i]) : 0;
-      const gas = pockets.closed[i] ? 1 - fill : 0;
-      const visible = fill + gas;
-      if (visible <= 0) {
-        phase[at + 3] = 0;
-        continue;
-      }
-      const blend = fill / visible;
-      for (let channel = 0; channel < 3; channel++) {
-        phase[at + channel] = air[channel] + blend * (water[channel] - air[channel]);
-      }
-      phase[at + 3] = 176 * visible;
+    const waterColor = colors.waterLiquid ?? colors.blue;
+    const airColor = colors.pocketGas ?? colors.ink;
+    const palette = `${waterColor}/${airColor}`;
+    if (layer.time !== fluid.time) {
+      layer.pockets = root.TankFluid.gasPockets(tank.coupling, fluid);
+      layer.interface = tankInterface(fluid, tank.unit, tank);
     }
-    layer.paint.putImageData(layer.image, 0, 0);
+    if (layer.time !== fluid.time || layer.palette !== palette) {
+      const channels = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16));
+      const water = channels(waterColor), air = channels(airColor);
+      const phase = layer.image.data;
+      for (let i = 0; i < fluid.active.length; i++) {
+        const at = i * 4;
+        const fill = fluid.active[i] ? clamp(fluid.water[i]) : 0;
+        const gas = layer.pockets.closed[i] ? 1 - fill : 0;
+        const visible = fill + gas;
+        if (visible <= 0) {
+          phase[at + 3] = 0;
+          continue;
+        }
+        const blend = fill / visible;
+        for (let channel = 0; channel < 3; channel++) {
+          phase[at + channel] = air[channel] + blend * (water[channel] - air[channel]);
+        }
+        phase[at + 3] = 176 * visible;
+      }
+      layer.paint.putImageData(layer.image, 0, 0);
+      layer.time = fluid.time;
+      layer.palette = palette;
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(layer.canvas, 0, 0, tank.span * tank.unit, tank.bottom * tank.unit);
-    return pockets.chambers;
+    ctx.strokeStyle = colors.paper;
+    ctx.lineWidth = Math.max(0.8, tank.unit * 0.008);
+    ctx.globalAlpha = 0.72;
+    ctx.stroke(layer.interface);
+    ctx.globalAlpha = 1;
+    return layer.pockets.chambers;
   }
 
   function line(ctx, ax, ay, bx, by) {
@@ -852,6 +904,7 @@
       readout: `TWO-PHASE FLOW · MOVING RIGID BODIES\n${floating}/${values.length} OFF RESTS · ${taut}/${2 * values.length} TETHERS IN TENSION · ${chambers.length} CLOSED AIR REGIONS`,
       legend: { title: "Filling tank", keys: [["square", colors.waterLiquid ?? colors.blue, "Water"],
         ["outline", colors.outline ?? colors.cyan, "Rigid numeral"], ["square", colors.pocketGas ?? colors.ink, "Pocket air"],
+        ["line", colors.paper, "Water–air interface"],
         ["line", colors.orange, "Bottom tether"]] }
     };
   }
