@@ -2,13 +2,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4550 3040" stroke-width="148" data-digit-advance="825" data-space-advance="280" stroke="#172a2b" stroke-linecap="round" stroke-linejoin="round">
   <title>Tempus Round — editable cutter centerlines</title>
   <g id="zero" transform="translate(35 0)">
-    <path d="M 495 110 C 576 146 614 226 614 337 L 614 617 C 614 770 522 841 367 841 C 210 841 116 770 116 617 L 116 338 C 116 223 155 146 233 110" fill="none" />
+    <path d="M 508 110 C 589 146 626 226 626 337 L 626 617 C 626 770 532 841 377 841 C 222 841 128 770 128 617 L 128 337 C 128 226 165 146 246 110" fill="none" />
   </g>
   <g id="one" transform="translate(935 0)">
-    <path d="M 268 257 L 430 123 C 457 101 484 114 484 155 L 484 840" fill="none" />
+    <path d="M 268 257 L 430 123 C 457 101 484 114 484 155 L 484 792 Q 484 840 436 840 L 225 840" fill="none" />
+    <path d="M 435 840 L 527 840" fill="none" />
   </g>
   <g id="two" transform="translate(1835 0)">
-    <path d="M 119 270 C 145 161 239 100 363 100 C 517 100 603 174 603 289 C 603 388 551 439 454 510 L 208 682 C 161 716 135 741 135 771 C 135 812 170 840 236 840 L 587 840" fill="none" />
+    <path d="M 119 270 C 145 161 239 100 363 100 C 517 100 603 174 603 289 C 603 388 551 439 454 510 L 208 682 C 161 716 135 741 135 771 C 135 812 170 840 236 840 L 623 840" fill="none" />
   </g>
   <g id="three" transform="translate(2735 0)">
     <path d="M 135 216 C 188 143.6 267 100 373 100 C 514 100 601 173 601 284 C 601 372 543 423 441 448 C 416 454 403 460 403 470 C 403 480 418 486 443 492 C 557 519 617 575 617 672 C 617 779 524 841 376 841 C 264 841 175 810 111 744" fill="none" />

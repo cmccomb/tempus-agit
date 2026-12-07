@@ -5,8 +5,14 @@
 })(globalThis, function () {
   "use strict";
 
-  function rasterize(loops) {
-    const vertices = loops.flat();
+  function rasterize(loops, centerMirrorAxis) {
+    const original = loops.flat();
+    const center = (Math.min(...original.map(point => point.x)) + Math.max(...original.map(point => point.x))) / 2;
+    // A symmetric zero needs a reflection axis on a cell boundary. Keep
+    // the authored position by undoing this local shift on every lookup.
+    const phase = centerMirrorAxis ? center - Math.round(center) : 0;
+    const samples = phase ? loops.map(loop => loop.map(point => ({ x: point.x - phase, y: point.y }))) : loops;
+    const vertices = samples.flat();
     const left = Math.floor(Math.min(...vertices.map(point => point.x)));
     const right = Math.ceil(Math.max(...vertices.map(point => point.x)));
     const top = Math.floor(Math.min(...vertices.map(point => point.y)));
@@ -16,7 +22,7 @@
     for (let y = top; y < bottom; y++) {
       const center = y + 0.5;
       const intersections = [];
-      for (const loop of loops) {
+      for (const loop of samples) {
         for (let edge = 0; edge < loop.length; edge++) {
           const a = loop[edge], b = loop[(edge + 1) % loop.length];
           if ((a.y > center) === (b.y > center)) continue;
@@ -33,8 +39,9 @@
     }
     // Keep the atlas cells private. Solvers receive their own native grids.
     return Object.freeze({
-      left, right, top, bottom, width, height,
+      left: left + phase, right: right + phase, top, bottom, width, height,
       contains(x, y) {
+        x -= phase;
         return x >= left && x < right && y >= top && y < bottom
           && occupancy[(Math.floor(y) - top) * width + (Math.floor(x) - left)] === 1;
       }
@@ -45,7 +52,9 @@
     const entries = new Map();
     function digit(char, resolution) {
       const key = resolution + ":" + char;
-      if (!entries.has(key)) entries.set(key, rasterize(contours([{ char, left: 0 }], resolution, 0)));
+      if (!entries.has(key)) {
+        entries.set(key, rasterize(contours([{ char, left: 0 }], resolution, 0), char === "0"));
+      }
       return entries.get(key);
     }
 

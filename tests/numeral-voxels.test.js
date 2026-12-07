@@ -61,3 +61,31 @@ test("four-place swaps retain reusable stencil instances, but never share mutabl
   a.active.fill(0);
   assert(b.active.some(Boolean));
 });
+
+test("zero preserves its vertical mirror and connected upper opening at either atlas tier", () => {
+  const cache = atlas(contours);
+  for (const size of [120, 360]) {
+    const left = 17.375;
+    const baseline = size + 9.125;
+    const slots = [{ char: "0", left, index: 0 }];
+    const [loop] = contours(slots, size, baseline);
+    const edges = loop.map(point => point.x);
+    const axis = (Math.min(...edges) + Math.max(...edges)) / 2;
+    for (const { x, y } of loop) {
+      assert(proximity(2 * axis - x, y, [loop]).distance < 1e-9);
+    }
+    const stamp = cache.layout(slots, size, baseline);
+    const pitch = size / stamp.resolution;
+    const { top, bottom } = stamp.digits[0].stencil;
+    for (let y = top; y < bottom; y++) {
+      for (let x = 0; x < stamp.resolution / 2; x++) {
+        const dx = (x + 0.5) * pitch;
+        const py = baseline + (y + 0.5) * pitch;
+        assert.equal(stamp.contains(axis - dx, py), stamp.contains(axis + dx, py));
+      }
+    }
+    assert(!stamp.contains(axis, baseline - size * 0.9), "the top opens through the stroke");
+    assert(!stamp.contains(axis, baseline - size * 0.43), "the inner pocket stays clear");
+    assert(stamp.contains(axis, baseline - size * 0.1), "the lower stroke connects the sides");
+  }
+});
