@@ -69,7 +69,7 @@
       }
     }
     const mesh = {
-      active, faces, nodes, restX, restY, weight,
+      active, faces, nodes, restX, restY, weight, pinned,
       reference: bodies.map(({ x, y }) => ({ x, y })),
       x: restX.slice(), y: restY.slice(), oldX: restX.slice(), oldY: restY.slice(),
       trialX: restX.slice(), trialY: restY.slice(),
@@ -102,15 +102,51 @@
     for (let i = 0; i < nodes.length; i += 4) {
       for (let corner = 0; corner < 4; corner++) {
         const a = nodes[i + corner], b = nodes[i + (corner + 1) % 4], c = nodes[i + (corner + 2) % 4];
-        if (cross(x[b] - x[a], y[b] - y[a], x[c] - x[b], y[c] - y[b]) < minimumArea) return false;
+        const jacobian = cross(x[b] - x[a], y[b] - y[a], x[c] - x[b], y[c] - y[b]);
+        if (jacobian < minimumArea) {
+          mesh.rejected = { cell: i / 4, corner, jacobian };
+          return false;
+        }
       }
     }
     return true;
   }
 
+  function restoreMeshQuality(mesh) {
+    const { nodes, pinned, trialX: x, trialY: y, minimumArea } = mesh;
+    // The harmonic map is cheap and sufficient away from tight gaps. In
+    // a tight gap project free mesh nodes onto local positive-Jacobian
+    // constraints while leaving physical walls and the rigid poses fixed.
+    for (let sweep = 0; sweep < 32; sweep++) {
+      let corrected = false;
+      for (let i = 0; i < nodes.length; i += 4) {
+        for (let corner = 0; corner < 4; corner++) {
+          const a = nodes[i + corner], b = nodes[i + (corner + 1) % 4], c = nodes[i + (corner + 2) % 4];
+          const determinant = cross(x[b] - x[a], y[b] - y[a], x[c] - x[b], y[c] - y[b]);
+          if (determinant >= minimumArea) continue;
+          const gxA = pinned[a] ? 0 : y[b] - y[c], gyA = pinned[a] ? 0 : x[c] - x[b];
+          const gxB = pinned[b] ? 0 : y[c] - y[a], gyB = pinned[b] ? 0 : x[a] - x[c];
+          const gxC = pinned[c] ? 0 : y[a] - y[b], gyC = pinned[c] ? 0 : x[b] - x[a];
+          const normal = gxA ** 2 + gyA ** 2 + gxB ** 2 + gyB ** 2 + gxC ** 2 + gyC ** 2;
+          if (normal < 1e-16) continue;
+          const step = (minimumArea * 1.1 - determinant) / normal;
+          x[a] += gxA * step;
+          y[a] += gyA * step;
+          x[b] += gxB * step;
+          y[b] += gyB * step;
+          x[c] += gxC * step;
+          y[c] += gyC * step;
+          corrected = true;
+        }
+      }
+      if (!corrected || validateGeometry(mesh)) break;
+    }
+    return validateGeometry(mesh);
+  }
+
   function advance(mesh, bodies) {
     mapNodes(mesh, bodies);
-    if (!validateGeometry(mesh)) return false;
+    if (!validateGeometry(mesh) && !restoreMeshQuality(mesh)) return false;
     const { x, y, trialX, trialY, oldX, oldY, nodes, area, areaOld, centerX, centerY } = mesh;
     oldX.set(x);
     oldY.set(y);

@@ -21,12 +21,13 @@
       outWater: new Float64Array(count), outGas: new Float64Array(count),
       liquid: new Float64Array(count), capacity: new Float64Array(count),
       queued: new Uint8Array(count), revisits: new Uint8Array(count), queue: [],
-      waterIn: 0, waterOut: 0, gasIn: 0, gasOut: 0
+      waterIn: 0, waterOut: 0, gasIn: 0, gasOut: 0, balanceCorrectionM2: 0
     };
   }
 
   function validateLiquid(state) {
-    const { mesh: { faces }, adjacency, liquid, capacity, queue, queued, revisits, waterFlux } = state;
+    const { mesh: { faces, area }, adjacency, liquid, capacity, queue, queued, revisits, waterFlux } = state;
+    let correctionTotal = 0;
     const tolerance = 1e-14;
     queue.length = 0;
     queued.fill(0);
@@ -60,30 +61,28 @@
         liquid[donor] += correction;
         enqueue(donor);
       }
+      // Reconcile only projection-scale volume error with neighboring
+      // open capacity. This remains an equal-and-opposite volume transfer.
+      if (excess > tolerance && excess <= area[cell] * 1e-6) {
+        for (const index of adjacency[cell]) {
+          const face = faces[index];
+          const neighbor = face.a === cell ? face.b : face.a;
+          if (neighbor < 0) continue;
+          const moved = Math.min(excess, Math.max(0, capacity[neighbor] - liquid[neighbor]));
+          liquid[cell] -= moved;
+          liquid[neighbor] += moved;
+          correctionTotal += moved;
+          excess -= moved;
+          if (excess <= tolerance) break;
+        }
+      }
       if (excess > tolerance) {
         state.badLiquidCell = { cell, excess, liquid: liquid[cell], capacity: capacity[cell] };
         return false;
       }
     }
+    state.balanceCorrectionM2 += correctionTotal;
     return true;
-  }
-
-  function upstreamFill(mesh, water, face, volume, donor) {
-    if (face.port?.gasOnly) return 0;
-    if (donor < 0) return face.port?.fill ?? 0;
-    const current = water[donor];
-    if (face.b < 0) return current;
-    const other = donor === face.a ? face.b : face.a;
-    const upstream = donor + donor - other;
-    if (!mesh.active[upstream] || (Math.abs(donor - other) === 1
-        && Math.floor(donor / mesh.columns) !== Math.floor(upstream / mesh.columns))) return current;
-    const left = current - water[upstream], right = water[other] - current;
-    if (left * right <= 0) return current;
-    // A monotone-upstream reconstruction keeps the miscible numerical
-    // transition only as wide as needed for an advecting volume fraction.
-    const slope = Math.sign(left) * Math.min(2 * Math.abs(left), 2 * Math.abs(right), 0.5 * Math.abs(left + right));
-    const courant = Math.min(1, Math.abs(volume) / mesh.areaOld[donor]);
-    return Math.min(1, Math.max(0, current + 0.5 * (1 - courant) * slope));
   }
 
   function transport(state, dt) {
@@ -103,7 +102,8 @@
       const relief = face.b >= 0 || face.port;
       const volume = relief ? face.relativeFlux * dt : 0;
       const donor = volume >= 0 ? face.a : face.b;
-      const fill = upstreamFill(state.mesh, water, face, volume, donor);
+      const fill = face.port?.gasOnly ? 0
+        : donor >= 0 ? water[donor] : (face.port?.fill ?? 0);
       waterFlux[index] = volume * fill;
       if (donor >= 0) outWater[donor] += Math.abs(waterFlux[index]);
     }

@@ -258,8 +258,10 @@
       const inertia = mass * ((1 - ballastFraction) * (glyph.radius2 / unit ** 2 + ballastOffset ** 2)
         + ballastFraction * (shoeCenterY ** 2 + shoeWidth ** 2 / 12));
       const initialY = rest - foot;
-      const moorings = [shoeLeft, shoeRight].map(localX => ({
-        localX, anchorX: x + localX, length: bottom - rest + 0.032, tension: 0
+      const splay = 0.10;
+      const moorings = [shoeLeft, shoeRight].map((localX, index) => ({
+        localX, anchorX: x + localX + (index ? splay : -splay),
+        length: Math.hypot(bottom - rest + 0.028, splay), tension: 0
       }));
       const rasterRadius = tankMetresPerPitch * Math.max(...support.map(([px, py]) => Math.hypot(px, py)));
       function contains(localX, localY) {
@@ -346,7 +348,7 @@
     }
     root.TankALEMomentum.attach(ale);
     const initialGas = fluid.gasMass.reduce((sum, mass) => sum + mass, 0);
-    Object.assign(tank, { coupling, fluid, ale, pressure, pumps, step: 0, aleLayer: null, interfaceTime: null, stepFailure: null,
+    Object.assign(tank, { coupling, fluid, ale, pressure, pumps, roof, step: 0, aleLayer: null, interfaceTime: null, stepFailure: null,
       initialGas, load: tank.bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 })) });
   }
 
@@ -461,12 +463,13 @@
   }
 
   function tankFluidStep(tank, dt) {
-    const { ale, fluid, pressure, pumps } = tank;
+    const { ale, fluid, pressure, pumps, roof } = tank;
     const { faces } = ale.mesh;
     const ramp = clamp((fluid.time / tankTimeScale - 2) / 3);
     const flow = fluid.time < 53 * tankTimeScale
       ? tank.volumeTarget * smooth(ramp) / (49.5 * tankTimeScale) : 0;
     for (const face of pumps) face.port.inflow = flow / pumps.length;
+    for (const face of roof) face.port.pressurePa = fluid.water[face.a] < 0.97 ? tankAtmosphere : undefined;
 
     const before = tank.bodies.map(body => ({ ...body, moorings: body.moorings.map(mooring => ({ ...mooring })) }));
     const previous = physicalTankBodies(tank);
@@ -507,7 +510,7 @@
     const validPressure = fluid.pressure.every((value, i) => !fluid.active[i] || Number.isFinite(value) && value > 0);
     const transported = geometry && validPressure && root.TankALETransport.transport(ale, dt);
     if (!transported) {
-      tank.failedStage = !geometry ? "deformation" : !validPressure ? "pressure"
+      tank.failedStage = !geometry ? `deformation ${JSON.stringify(ale.mesh.rejected)}` : !validPressure ? "pressure"
         : `transport ${JSON.stringify(ale.badLiquidCell)}`;
       tank.bodies.forEach((body, i) => Object.assign(body, before[i]));
       if (moving && geometry) root.TankALEMesh.advance(ale.mesh, physicalTankBodies(tank));
@@ -908,7 +911,7 @@
       });
       const outline = body.support.map(p => rotated(body, ...p));
       const load = tank.load[index];
-      return { digit: body.glyph.char, risePx: (body.y0 - body.y) * unit, angle: body.angle,
+      return { digit: body.glyph.char, risePx: (body.y0 - body.y) * unit, shiftPx: (body.x - body.originX) * unit, angle: body.angle,
         vyPitchPerS: body.vy, pressureForceXPerMetre: load.x,
         pressureForceYPerMetre: load.y, pressureMomentPerMetre: load.torque,
         floorContact: body.floorContact, floorGapPx: (rest - body.y - Math.max(...outline.map(p => p[1]))) * unit,
@@ -932,6 +935,7 @@
         maximumSpeed: mesh.faces.reduce((peak, face) => Math.max(peak, Math.abs(face.flux) / face.area), 0),
         meshBalanceResidual: tank.pressure.maximumGCLResidual ?? 0,
         continuityResidual: tank.pressure.maximumContinuityResidual ?? 0,
+        balanceCorrectionM2: tank.ale.balanceCorrectionM2,
         minimumPressurePa: tank.fluid.pressure.reduce((value, p, i) => tank.fluid.active[i] ? Math.min(value, p) : value, Infinity),
         maximumPressurePa: tank.fluid.pressure.reduce((value, p, i) => tank.fluid.active[i] ? Math.max(value, p) : value, 0),
         stepFailure: tank.stepFailure ?? null },
