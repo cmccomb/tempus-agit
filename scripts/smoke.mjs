@@ -25,7 +25,7 @@ const solverSignatures = {
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
   waterfill: "TWO-PHASE FLOW",
-  watertank: "PLANAR FILLING TANK",
+  watertank: "TWO-PHASE FLOW",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",

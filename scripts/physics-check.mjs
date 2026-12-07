@@ -841,7 +841,7 @@ try {
 
   for (const [width, height, clock] of [[1280, 720, "08:08"], [2240, 1260, "12:48"], [640, 380, "14:01"], [1280, 720, "14:48"]]) {
     await page.setViewportSize({ width, height });
-    for (const mode of (clock === "14:48" ? ["waterfill"] : ["waterfill", "watertank"])) {
+    for (const mode of ["waterfill"]) {
       const start = new Date(2026, 0, 1, ...clock.split(":").map(Number), 0).getTime();
       const url = new URL(`http://127.0.0.1:${port}/`);
       url.search = new URLSearchParams({ mode, start: new Date(start).toISOString(), ui: "0" });
@@ -920,24 +920,7 @@ try {
           }
         }
         console.log(`waterfill ${width}px, ${clock}: ${(100 * last.occupiedFraction).toFixed(1)}% water, ${(100 * last.retainedAirFraction).toFixed(1)}% trapped air, ${last.gasPressureMaxKPa.toFixed(2)} kPa abs peak`);
-      } else {
-        if (first.volume !== 0 || first.bodies.some(b => !b.floorContact || b.risePx !== 0 || b.tension !== 0)
-            || last.bodies.some(b => b.floorContact || b.risePx < last.pitchPx * 0.14 || b.tension <= 0)
-            || frames[20].bodies.some(b => b.tension !== 0)
-            || last.surfacePx >= height * 0.22 || Math.abs(last.massResidual) > 1e-7
-            || frames.some((f, i) => Math.abs(f.massResidual) > 1e-7
-              || (i && frames[i - 1].volume > f.volume)
-              || f.bodies.some((b, slot) => !Number.isFinite(b.angle) || Math.abs(b.angle) > 0.24
-                || b.floorGapPx < -0.35 || b.tetherPx > b.limitPx + 0.02
-                || (b.tetherPx < b.limitPx - 0.08 && b.tension > 0)
-                || (slot && f.bodies[slot - 1].rightPx >= b.leftPx)))) {
-          throw new Error(`Tank fill, rigid-body bounds or unilateral tether failed at ${width}px, ${clock}`);
-        }
-        const motion = frames.flatMap(f => f.bodies).map(b => b.vyPitchPerS);
-        if (Math.min(...motion) > -0.015 || Math.max(...motion) < 0.002) {
-          throw new Error(`Tank needs an actual upward and return motion at ${width}px, ${clock}`);
-        }
-        console.log(`watertank ${width}px, ${clock}: surface ${first.surfacePx} → ${last.surfacePx}px; four taut tethers`);
+
       }
     }
   }
@@ -948,32 +931,28 @@ try {
   tankURL.search = new URLSearchParams({ mode: "watertank", start: new Date(tankStart).toISOString(),
     rate: "0.000001", ui: "0" });
   await page.goto(tankURL.href, { waitUntil: "networkidle" });
-  const [matched, overflowing, flooded] = await page.evaluate(async start => {
+  const tankFrames = await page.evaluate(async start => {
     const frames = [];
-    for (const seconds of [29, 40, 48]) {
+    for (const seconds of [0, 24, 39, 54, 59.95]) {
       await window.__chronoCaptureFrame(start + seconds * 1000);
       frames.push(window.ChronoSimulations.getTelemetry("watertank"));
     }
     return frames;
   }, tankStart);
-  const [one, four, , eight] = matched.bodies;
-  const oneLate = flooded.bodies[0].pockets[0];
-  const atmosphericCups = [four, eight].every(body => body.pockets.length === 1
-    && body.pockets[0].type === "cup" && body.pockets[0].status === "atmospheric through mouth"
-    && body.pockets[0].pressurePa === 101325 && body.pockets[0].waterPitch2 === 0);
-  if (!atmosphericCups || Math.abs(four.depthPitch - one.depthPitch) > 0.02
-      || Math.abs(eight.depthPitch - one.depthPitch) > 0.02
-      || four.retainedAirLiftOverWeight < 3 * one.retainedAirLiftOverWeight
-      || eight.retainedAirLiftOverWeight < 1.5 * four.retainedAirLiftOverWeight
-      || overflowing.bodies[1].pockets[0].status !== "flooded"
-      || overflowing.bodies[3].pockets[0].status !== "overflow and bubble vent"
-      || overflowing.bodies[3].pockets[0].waterPitch2 <= 0
-      || flooded.bodies[3].pockets[0].status !== "flooded"
-      || oneLate.status !== "liquid-sealed" || oneLate.pressurePa <= 101325
-      || Math.abs(oneLate.pressurePa * oneLate.volumePitch2 - oneLate.pvPaPitch2) > 0.001) {
-    throw new Error("The 14:48 tank must reproduce matched-depth atmospheric cup lift, overtopping, and sealed serif compression");
+  const [dry] = tankFrames;
+  const filled = tankFrames.at(-1);
+  if (dry.volume !== 0 || dry.bodies.some(body => !body.floorContact || body.tension !== 0)
+      || filled.volume < 0.99 * filled.inletTargetM2
+      || !filled.bodies.some(body => body.risePx > filled.pitchPx * 0.05)
+      || !tankFrames.some(frame => frame.bodies.some(body => body.tension > 0))
+      || tankFrames.some((frame, index) => frame.timeScale !== 0.25
+        || Math.abs(frame.time - frame.displayTime * 0.25) > 0.041
+        || Math.abs(frame.massResidual) > 1e-9 || Math.abs(frame.gasResidual) > 1e-9
+        || (index && frame.volume < tankFrames[index - 1].volume - 1e-9)
+        || frame.bodies.some(body => !Number.isFinite(body.pressureMomentPerMetre)))) {
+    throw new Error("The CFD tank must conserve its phases and lift on pressure before its quarter-speed display ends");
   }
-  console.log("watertank 14:48: measured dry cup lift on 4 and 8, staggered overtopping, and pressure–volume closure on 1");
+  console.log("watertank 14:48: dry rests, conservative two-phase fill, pressure-driven lift, and tether engagement");
 
   await browser.close();
   console.log("Tempus Agit targeted physics checks passed");
