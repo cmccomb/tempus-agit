@@ -23,7 +23,21 @@
         sand: "#cbb88d",
         sandDark: "#806f50",
         violet: "#a59abc",
-        ink: "#080b0e"
+        ink: "#080b0e",
+        outline: "#bdd7df",
+        rampLow: "#628eac",
+        rampNeutral: "#4c656d",
+        rampHigh: "#e4a873",
+        foamFilm: "#abc6ce",
+        grainBoundary: "#182325",
+        grainAccent: "#cbb88d",
+        liquidHot: "#d9925b",
+        liquidCool: "#a59abc",
+        phaseFront: "#edf0e3",
+        waterLiquid: "#477a8d",
+        pocketGas: "#aeb7c1",
+        particle: "#cbb88d",
+        foamCell: "#6e919c"
       }),
       ui: Object.freeze({ muted: "#8e9aa0", panel: "#0c1013", control: "#11171a", glow: "#1f272b", accent: "cyan" })
     }),
@@ -39,7 +53,21 @@
         sand: "#c8aa79",
         sandDark: "#765c3f",
         violet: "#9e8eaa",
-        ink: "#0c0908"
+        ink: "#0c0908",
+        outline: "#d7cec1",
+        rampLow: "#73999f",
+        rampNeutral: "#5d6b60",
+        rampHigh: "#eeaa69",
+        foamFilm: "#b7a48b",
+        grainBoundary: "#211612",
+        grainAccent: "#d79e79",
+        liquidHot: "#ed9557",
+        liquidCool: "#99778d",
+        phaseFront: "#f8dbad",
+        waterLiquid: "#477b82",
+        pocketGas: "#b3a393",
+        particle: "#d4ac6f",
+        foamCell: "#8d775d"
       }),
       ui: Object.freeze({ muted: "#a08f82", panel: "#140e0b", control: "#211711", glow: "#452a1d", accent: "orange" })
     }),
@@ -55,7 +83,21 @@
         sand: "#bcae92",
         sandDark: "#6c6557",
         violet: "#aa98ca",
-        ink: "#060812"
+        ink: "#060812",
+        outline: "#cad9f1",
+        rampLow: "#6e89d1",
+        rampNeutral: "#4e507a",
+        rampHigh: "#f0ab94",
+        foamFilm: "#abacd8",
+        grainBoundary: "#12172d",
+        grainAccent: "#b4a2d5",
+        liquidHot: "#e49f88",
+        liquidCool: "#767bc0",
+        phaseFront: "#d5e1ff",
+        waterLiquid: "#405a9e",
+        pocketGas: "#a7b2dc",
+        particle: "#b4a4d6",
+        foamCell: "#6b80b7"
       }),
       ui: Object.freeze({ muted: "#8e94b1", panel: "#090c1c", control: "#151b30", glow: "#242d52", accent: "cyan" })
     }),
@@ -71,7 +113,21 @@
         sand: "#ecdb9f",
         sandDark: "#7c744e",
         violet: "#a9a5f2",
-        ink: "#071529"
+        ink: "#071529",
+        outline: "#b2edff",
+        rampLow: "#4296ef",
+        rampNeutral: "#416c9b",
+        rampHigh: "#ffd57b",
+        foamFilm: "#6bdfff",
+        grainBoundary: "#092240",
+        grainAccent: "#63aed5",
+        liquidHot: "#f6bd60",
+        liquidCool: "#587dba",
+        phaseFront: "#e5f7ff",
+        waterLiquid: "#278ac2",
+        pocketGas: "#a1c5e6",
+        particle: "#ead599",
+        foamCell: "#438bb4"
       }),
       ui: Object.freeze({ muted: "#91b2d0", panel: "#0b1d34", control: "#142d49", glow: "#164d7d", accent: "cyan" })
     }),
@@ -87,7 +143,21 @@
         sand: "#d9d58d",
         sandDark: "#717543",
         violet: "#adb6df",
-        ink: "#091912"
+        ink: "#091912",
+        outline: "#b0f0d2",
+        rampLow: "#58b49a",
+        rampNeutral: "#426d5b",
+        rampHigh: "#f5b36c",
+        foamFilm: "#86e5b7",
+        grainBoundary: "#0d2c23",
+        grainAccent: "#6fbba2",
+        liquidHot: "#e8a06e",
+        liquidCool: "#75a7b5",
+        phaseFront: "#def5c6",
+        waterLiquid: "#267b69",
+        pocketGas: "#b7ccb0",
+        particle: "#d9d18b",
+        foamCell: "#4f997d"
       }),
       ui: Object.freeze({ muted: "#9ebca8", panel: "#10251b", control: "#19382a", glow: "#255d41", accent: "cyan" })
     }),
@@ -103,17 +173,71 @@
         sand: "#e3cb9a",
         sandDark: "#865c5b",
         violet: "#ce93c8",
-        ink: "#1b0d20"
+        ink: "#1b0d20",
+        outline: "#e4cdf2",
+        rampLow: "#a087db",
+        rampNeutral: "#705a90",
+        rampHigh: "#ffad8d",
+        foamFilm: "#e4a7d4",
+        grainBoundary: "#2c1531",
+        grainAccent: "#c690ba",
+        liquidHot: "#ee927e",
+        liquidCool: "#8e80bf",
+        phaseFront: "#f7e5ff",
+        waterLiquid: "#6e71aa",
+        pocketGas: "#c5accb",
+        particle: "#dfa5bc",
+        foamCell: "#9476a0"
       }),
       ui: Object.freeze({ muted: "#c0a7bc", panel: "#29132d", control: "#3b2340", glow: "#673d66", accent: "cyan" })
     })
   });
   const COLOR_SCHEMES = Object.freeze(Object.keys(PALETTES));
 
+  const COLOR_ROLES = Object.freeze([
+    ["Scene", [
+      ["ink", "Background"], ["outline", "Numeral outline"]
+    ]],
+    ["Physical scale", [
+      ["rampLow", "Low"], ["rampNeutral", "Midpoint"], ["rampHigh", "High"]
+    ]],
+    ["Foam", [
+      ["foamFilm", "Films"], ["foamCell", "Cells"]
+    ]],
+    ["Solidification", [
+      ["grainBoundary", "Grain boundaries"], ["grainAccent", "Grain accent"],
+      ["liquidCool", "Cool melt"], ["liquidHot", "Warm melt"], ["phaseFront", "Freezing front"]
+    ]],
+    ["Water and grains", [
+      ["waterLiquid", "Liquid water"], ["pocketGas", "Pocket air"], ["particle", "Granular particles"]
+    ]]
+  ]);
+  const editableRoles = COLOR_ROLES.flatMap(([, roles]) => roles.map(([role]) => role));
+
+  function normalizeColor(value) {
+    return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+  }
+
+  function sanitizePaletteOverrides(overrides) {
+    if (!overrides || typeof overrides !== "object") return {};
+    const result = {};
+    for (const name of COLOR_SCHEMES) {
+      const supplied = overrides[name];
+      if (!supplied || typeof supplied !== "object") continue;
+      const entries = editableRoles.flatMap(role => {
+        const value = normalizeColor(supplied[role]);
+        return value && value !== PALETTES[name].colors[role] ? [[role, value]] : [];
+      });
+      if (entries.length) result[name] = Object.fromEntries(entries);
+    }
+    return result;
+  }
+
   const DEFAULTS = Object.freeze({
     clockFormat: "hhmm",
     view: "museum",
     colorScheme: "mineral",
+    paletteOverrides: Object.freeze({}),
     enabledModes: MODES,
     rotationMinutes: 1
   });
@@ -380,6 +504,7 @@
       colorScheme: COLOR_SCHEMES.includes(value.colorScheme)
         ? value.colorScheme : DEFAULTS.colorScheme,
       enabledModes,
+      paletteOverrides: sanitizePaletteOverrides(value.paletteOverrides),
       rotationMinutes: sanitizeRotationMinutes(value.rotationMinutes, legacyCadence)
     };
   }
@@ -388,6 +513,9 @@
     MODES,
     COLOR_SCHEMES,
     PALETTES,
+    COLOR_ROLES,
+    normalizeColor,
+    sanitizePaletteOverrides,
     DEFAULTS,
     CADENCES,
     clamp,
