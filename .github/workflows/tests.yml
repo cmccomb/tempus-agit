@@ -47,9 +47,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:mac
+      - run: npm run build:saver
       - run: |
           codesign --verify --deep --strict "build/Tempus Agit.app"
           test "$(lipo -archs 'build/Tempus Agit.app/Contents/MacOS/TempusAgit' | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          codesign --verify --deep --strict "build/Tempus Agit.saver"
+          test "$(lipo -archs 'build/Tempus Agit.saver/Contents/MacOS/TempusAgitScreenSaver' | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
 
   secrets:
     name: Scan for secrets

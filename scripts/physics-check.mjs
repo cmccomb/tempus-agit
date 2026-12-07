@@ -651,7 +651,7 @@ try {
   if (fractureRest?.failedFraction !== 0
     || fractureRest.failureEvents.length !== 0
     || fractureRest.firstSnapSeconds !== null
-    || fractureRest.seededWeakBondCount <= 0
+    || fracture.seededWeakBondCount <= 0
     || !fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
     || fracture.specimens.length !== 4 || fracture.specimens.some(specimen => specimen.gripConnected)
     || new Set(fracture.specimens.map(specimen => specimen.firstThroughCrackSeconds)).size < 3

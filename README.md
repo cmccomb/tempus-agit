@@ -8,7 +8,7 @@ Tempus Agit is a clock whose digits shape live physics experiments. Watch waves 
 
 ## Experiments in motion
 
-Browse 30 experiments captured from the v0.9.1 development branch. The public v0.9.0 download includes 26 experiments. [Development gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0)
+Browse 30 experiments captured from the current v0.9.1 checkout. The public v0.9.0 download includes 26 experiments. [Development gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0)
 
 <a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 30 experiments in the current Tempus Agit preview, labeled by mode. Open the gallery to view an individual animation."></a>
 
@@ -20,6 +20,17 @@ The public download is a standalone full-screen app for Apple silicon and Intel 
 2. Unzip it, move **Tempus Agit.app** to Applications, and open it.
 
 The public app is signed locally and has no Apple notarization. If macOS prompts you on first launch, see [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
+
+To build the current checkout as a native screen saver:
+
+```sh
+npm ci
+npm run build:saver
+mkdir -p "$HOME/Library/Screen Savers"
+ditto "build/Tempus Agit.saver" "$HOME/Library/Screen Savers/Tempus Agit.saver"
+```
+
+Then select **Tempus Agit** in System Settings → Wallpaper → Screen Saver. The universal bundle supports Apple silicon and Intel Macs running macOS 13 or later.
 
 ## Watch and adjust
 
