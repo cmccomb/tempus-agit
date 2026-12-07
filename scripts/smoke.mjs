@@ -24,7 +24,7 @@ const solverSignatures = {
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
-  waterfill: "PRESSURE-DRIVEN FRONTS",
+  waterfill: "TWO-PHASE FLOW",
   watertank: "PLANAR FILLING TANK",
   optics: "GEOMETRIC OPTICS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
