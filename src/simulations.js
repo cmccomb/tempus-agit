@@ -3013,7 +3013,8 @@
           output[b + 1] -= fy;
         }
       };
-      displacement.fill(0);
+      const warmScale = state.fractureWarmStartStrain ? state.endStrain / state.fractureWarmStartStrain : 0;
+      for (let dof = 0; dof < size; dof += 1) displacement[dof] = reference[dof] * warmScale;
       fixedDof.fill(0);
       for (let index = 0; index < state.x.length; index += 1) {
         if (state.fixedX[index]) {
@@ -3035,6 +3036,8 @@
         sourceNorm2 += residual[dof] ** 2;
         inner += residual[dof] * preconditioned[dof];
       }
+      const estimatedLoadNorm2 = state.fractureLoadNorm2 * warmScale ** 2 || 0;
+      const stoppingNorm2 = Math.max(sourceNorm2, estimatedLoadNorm2);
       let residualNorm2 = sourceNorm2;
       for (let iteration = 0; iteration < 800 && inner > 1e-22; iteration += 1) {
         multiply(direction, product);
@@ -3059,7 +3062,7 @@
           residualNorm2 += residual[dof] ** 2;
           nextInner += residual[dof] * preconditioned[dof];
         }
-        if (residualNorm2 <= sourceNorm2 * 1e-8) {
+        if (residualNorm2 <= stoppingNorm2 * 1e-8) {
           inner = nextInner;
           break;
         }
@@ -3072,7 +3075,9 @@
       applyDisplacement();
       reference.set(displacement);
       state.fractureReferenceStrain = state.endStrain;
-      state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, sourceNorm2));
+      state.fractureWarmStartStrain = state.endStrain;
+      state.fractureLoadNorm2 = stoppingNorm2;
+      state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, stoppingNorm2));
     };
 
     // Resolve nucleation at the most overdriven member. Later passes can
@@ -3280,13 +3285,13 @@
     const negativeFracture = kind === "fracture" && mask.negativeSpace;
     const totalSteps = kind === "fracture" ? 72 : 64;
     const targetStep = Math.floor(Core.clamp(progress) * totalSteps);
-    const maximumEndStrain = fracture ? (negativeFracture ? 0.075 : 0.078) : 0.042;
+    const maximumEndStrain = fracture ? (negativeFracture ? 0.075 : 0.11) : 0.042;
     advancePlaybackSteps(state, targetStep, live, reset, () => {
       state.previousEquilibriumX.set(state.x);
       state.previousEquilibriumY.set(state.y);
       state.step += 1;
       const load = Core.smoothstep(0, 1, state.step / totalSteps);
-      state.endStrain = (negativeFracture ? load ** 1.45 : load) * maximumEndStrain;
+      state.endStrain = (fracture ? load ** (negativeFracture ? 1.45 : 1.30) : load) * maximumEndStrain;
       applyMechanicalConstraints(state, state.endStrain);
       if (fracture) {
         if (state.firstGripDisconnectStep == null) solveFractureEquilibrium(state);
