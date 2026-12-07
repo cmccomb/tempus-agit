@@ -7,6 +7,25 @@
     return x0 * y1 - y0 * x1;
   }
 
+  function restOwners(columns, rows, dx, dy, bodies) {
+    const owners = new Uint8Array(columns * rows);
+    for (const [index, body] of bodies.entries()) {
+      const reach = body.rasterRadius;
+      const left = Math.max(0, Math.floor((body.x - reach) / dx));
+      const right = Math.min(columns - 1, Math.floor((body.x + reach) / dx));
+      const top = Math.max(0, Math.floor((body.y - reach) / dy));
+      const bottom = Math.min(rows - 1, Math.floor((body.y + reach) / dy));
+      for (let row = top; row <= bottom; row++) {
+        const y = (row + 0.5) * dy - body.y;
+        for (let col = left; col <= right; col++) {
+          const x = (col + 0.5) * dx - body.x;
+          if (body.contains(x, y)) owners[row * columns + col] = index + 1;
+        }
+      }
+    }
+    return owners;
+  }
+
   function create({ columns, rows, dx, dy, owners, bodies }) {
     const stride = columns + 1;
     const cells = rows * columns;
@@ -181,7 +200,7 @@
     return true;
   }
 
-  const api = { create, advance };
+  const api = { restOwners, create, advance };
   root.TankALEMesh = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(globalThis);

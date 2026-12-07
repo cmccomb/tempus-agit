@@ -279,7 +279,7 @@
     const fullHeight = Math.min(bottom - 0.12, height * 0.59 / unit);
     const volumeTarget = span * fullHeight - bodies.reduce((area, body) => area + body.area, 0);
     const tank = { geo, unit, span, rest, bottom, bodies,
-      volumeTarget: volumeTarget * tankMetresPerPitch ** 2, step: 0, rasterChanges: 0 };
+      volumeTarget: volumeTarget * tankMetresPerPitch ** 2, step: 0 };
     resetTankFluid(tank);
     return tank;
   }
@@ -328,11 +328,9 @@
     const rows = Math.round(columns * tank.bottom / tank.span);
     const dx = tank.span * tankMetresPerPitch / columns;
     const dy = tank.bottom * tankMetresPerPitch / rows;
-    const coupling = root.TankFluid.createCoupling(columns, rows, dx, dy);
-    root.TankFluid.rasterize(coupling, physicalTankBodies(tank));
-    coupling.owners.set(coupling.nextOwners);
-    const mesh = root.TankALEMesh.create({ columns, rows, dx, dy,
-      owners: coupling.owners, bodies: physicalTankBodies(tank) });
+    const bodies = physicalTankBodies(tank);
+    const owners = root.TankALEMesh.restOwners(columns, rows, dx, dy, bodies);
+    const mesh = root.TankALEMesh.create({ columns, rows, dx, dy, owners, bodies });
     const ale = root.TankALETransport.create(mesh);
     const fluid = { ...mesh, water: ale.water, gasMass: ale.gasMass, pressure: ale.pressure, time: 0 };
     const pressure = root.TankALEPressure.create({ ...mesh, water: ale.water,
@@ -348,7 +346,7 @@
     }
     root.TankALEMomentum.attach(ale);
     const initialGas = fluid.gasMass.reduce((sum, mass) => sum + mass, 0);
-    Object.assign(tank, { coupling, fluid, ale, pressure, pumps, roof, step: 0, aleLayer: null, interfaceTime: null, stepFailure: null,
+    Object.assign(tank, { fluid, ale, pressure, pumps, roof, step: 0, aleLayer: null, interfaceTime: null, stepFailure: null,
       initialGas, load: tank.bodies.map(() => ({ x: 0, y: 0, torque: 0, faces: 0 })) });
   }
 
