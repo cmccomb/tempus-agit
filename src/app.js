@@ -354,10 +354,7 @@
     currentMaskKey = "";
     selectionBucket = null;
     selectionContract = "";
-    plannedSelection = null;
-    endTransition();
-    lastScene = null;
-    steadyEdge = null;
+    invalidateScene();
   }
 
   function resize() {
@@ -373,12 +370,13 @@
     transitionCanvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
-    transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
-    transitionState = null;
-    plannedSelection = null;
-    clearTransitionMetadata();
     currentMaskKey = "";
+    invalidateScene();
+  }
+
+  function invalidateScene() {
+    endTransition();
+    plannedSelection = null;
     lastScene = null;
     steadyEdge = null;
   }
@@ -402,12 +400,7 @@
 
   function frame(frameTime) {
     const nowMs = virtualNow(frameTime);
-    if (nowMs < lastRenderedNowMs) {
-      endTransition();
-      plannedSelection = null;
-      lastScene = null;
-      steadyEdge = null;
-    }
+    if (nowMs < lastRenderedNowMs) invalidateScene();
     const date = new Date(nowMs);
     const physicalClock = Core.formatClock(date, "hhmm");
     const physicalText = Core.formatDisplayClock(date, "hhmm");
@@ -643,14 +636,9 @@
   }
 
   function endTransition() {
-    if (!transitionState) return;
     transitionState = null;
     transitionCtx.setTransform(1, 0, 0, 1, 0, 0);
     transitionCtx.clearRect(0, 0, transitionCanvas.width, transitionCanvas.height);
-    clearTransitionMetadata();
-  }
-
-  function clearTransitionMetadata() {
     transitionCanvas.style.opacity = "";
     stage.style.removeProperty("--apparatus-opacity");
     document.body.classList.remove("is-transitioning", "transition-outlines-only");
