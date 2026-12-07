@@ -56,7 +56,7 @@ The current source includes 31 full-minute experiments.
 | Wave | distal pulses travel through the numeral strokes | top-down acoustic pulses scatter around rigid numeral obstacles, and driven numeral boundaries radiate into the exterior field in a separate mode |
 | Reaction–diffusion | FitzHugh–Nagumo excitation inside connected numeral domains | excitation fronts propagating around impermeable numeral obstacles |
 | Fluid | D2Q9 lattice–Boltzmann flow through four numeral pipes connected to screen-edge inlets and outlets, separated by an unmeshed gap | top-to-bottom D2Q9 CFD around no-slip numerals |
-| Free-surface water | pressurized roof inlets fill the numeral strokes against trapped air | a planar filling tank lifts tethered rigid numerals with dry, venting, or compressed air in their open recesses |
+| Free-surface water | pressurized roof inlets drive two-phase air and water flow in the numeral strokes | a planar filling tank lifts tethered rigid numerals with dry, venting, or compressed air in their open recesses |
 | Granular | hard-disk DEM hourglasses inside the numerals | hard-disk DEM falling around numeral obstacles |
 | Solid mechanics | nonlinear numeral trusses and cohesive numeral coupons | loaded plates containing numeral-shaped voids |
 | Ray optics | — | refraction and total internal reflection through solid glass digits and air-filled counters |
@@ -75,7 +75,7 @@ Every visible state is produced by a reduced governing model:
 - explicit finite-difference heat and wave equations;
 - FitzHugh–Nagumo reaction–diffusion integration;
 - D2Q9 BGK lattice–Boltzmann fluid dynamics with bounce-back walls;
-- conservative pressure-driven water fronts inside the numeral vessels with isothermal air pockets;
+- planar two-phase air and water flow in the numeral vessels, with conservative liquid volume and gas mass, variable-density pressure projection, isothermal gas compression, and visible gas-only membrane vents;
 - a volume-conserving hydrostatic tank with rigid-body contact and unilateral tethers. The plate-confined section resolves geometric spill lips, atmospheric cups, and isothermal compression in liquid-sealed pockets. The displaced water sets the hydrostatic force and moment;
 - geometrically nonlinear spring networks under displacement control, paired with soft plane-stress finite elements for solid numerals and perforated plates;
 - tensile fracture of the corresponding soft specimens along an irreversible cohesive interface that can separate into two free faces; the soft plane-stress modes color the computed von Mises stress divided by Young’s modulus;
