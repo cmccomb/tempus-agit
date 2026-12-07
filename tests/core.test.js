@@ -184,6 +184,7 @@ test("legacy display preferences normalize while other settings persist", () => 
     clockFormat: "hhmm",
     view: "museum",
     colorScheme: "oxide",
+    paletteOverrides: {},
     enabledModes: ["thermal", "granular"],
     rotationMinutes: 7
   });
@@ -209,6 +210,21 @@ test("settings validation safely repairs unknown values", () => {
     enabledModes: ["telepathy"],
     rotationMinutes: -3
   }), Core.DEFAULTS);
+});
+test("palette overrides accept only editable hex colors for known presets", () => {
+  const value = Core.sanitizeSettings({
+    colorScheme: "oxide",
+    paletteOverrides: {
+      oxide: { ink: "#A3B315", rampHigh: "bad", foamFilm: Core.PALETTES.oxide.colors.foamFilm },
+      verdigris: { grainBoundary: "#123456", paper: "#123456" },
+      stalePreset: { ink: "#112233" },
+      plum: 10
+    }
+  });
+  assert.deepEqual(value.paletteOverrides, {
+    oxide: { ink: "#a3b315" },
+    verdigris: { grainBoundary: "#123456" }
+  });
 });
 test("explicitly disabling all modes leaves no selection", () => {
   assert.deepEqual(Core.sanitizeSettings({ enabledModes: [] }).enabledModes, []);

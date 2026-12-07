@@ -55,6 +55,13 @@
         <select id="color-scheme"></select>
       </label>
 
+      <details id="palette-editor" class="palette-editor">
+        <summary>Customize colors</summary>
+        <div class="palette-preview" aria-hidden="true"><span>12 48</span><i></i></div>
+        <div id="palette-roles" class="palette-roles"></div>
+        <button id="reset-palette" class="settings-action" type="button">Reset this preset</button>
+      </details>
+
       <label>
         <span>Minutes between simulation changes</span>
         <input id="rotation-minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" value="1">
@@ -64,8 +71,8 @@
       <fieldset class="mode-selection" aria-describedby="mode-selection-note">
         <legend>Included simulations</legend>
         <div class="mode-selection-actions">
-          <button id="select-all-modes" type="button" aria-controls="mode-options">Select all</button>
-          <button id="select-no-modes" type="button" aria-controls="mode-options">Select none</button>
+          <button class="settings-action" id="select-all-modes" type="button" aria-controls="mode-options">Select all</button>
+          <button class="settings-action" id="select-no-modes" type="button" aria-controls="mode-options">Select none</button>
           <output id="mode-selection-count" aria-live="polite"></output>
         </div>
         <div id="mode-options" class="mode-options"></div>
