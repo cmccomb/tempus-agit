@@ -18,13 +18,18 @@
 
   // Start at the point of application and point in the direction of force on
   // the object. The reference gives half the available length. Very small
-  // forces do not leave a directionally ambiguous dot.
-  function draw(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink }) {
+  // forces do not leave a directionally ambiguous dot. A wall contact may
+  // keep the head at the actual application point if the arrow points out.
+  function draw(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink, horizontalBounds }) {
     const magnitude = Math.hypot(fx, fy);
     const length = maxLength * magnitude / (reference + magnitude);
     if (!(length >= 2)) return;
     const scale = length / magnitude;
-    const tipX = x + fx * scale;
+    const dx = fx * scale;
+    const bounded = horizontalBounds && fy === 0
+      && (x + dx < horizontalBounds[0] || x + dx > horizontalBounds[1]);
+    const tailX = bounded ? x - dx : x;
+    const tipX = bounded ? x : x + dx;
     const tipY = y + fy * scale;
     const head = Math.min(7, length * 0.52);
     ctx.save();
@@ -32,10 +37,10 @@
     ctx.lineCap = "round";
     ctx.strokeStyle = ink;
     ctx.lineWidth = 3.4;
-    arrow(ctx, x, y, tipX, tipY, head);
+    arrow(ctx, tailX, y, tipX, tipY, head);
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.55;
-    arrow(ctx, x, y, tipX, tipY, head);
+    arrow(ctx, tailX, y, tipX, tipY, head);
     ctx.restore();
   }
 

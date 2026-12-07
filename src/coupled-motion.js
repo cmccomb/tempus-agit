@@ -275,11 +275,11 @@
     const forceCtx = fg || ctx;
     forceCtx.save();
     forceCtx.globalAlpha = opacity;
-    for (const [x, fx, color] of [[positions[0], applied, colors.forceApplied],
-      [positions.at(-1), reaction, colors.forceReaction]]) {
+    for (const [x, fx, color] of [[anchors[0], applied, colors.forceApplied],
+      [stop, reaction, colors.forceReaction]]) {
       Forces.draw(forceCtx, {
         x, y: supportY, fx, color, ink: colors.ink, reference: 0.6,
-        maxLength: Forces.lengthLimit(w, h)
+        maxLength: Forces.lengthLimit(w, h), horizontalBounds: [wall, stop]
       });
     }
     forceCtx.restore();
