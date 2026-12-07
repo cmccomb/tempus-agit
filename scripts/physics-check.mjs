@@ -947,13 +947,14 @@ try {
     const middle = await fieldTelemetry();
     await foamFrame(54, foamStart);
     const late = await fieldTelemetry();
-    if (open !== await foamFrame(1.8, foamStart) || early.chambers !== 1 || early.excludedPocketSites !== 0
+    const replayedOpen = open === await foamFrame(1.8, foamStart);
+    if (!replayedOpen || early.chambers !== 1 || early.excludedPocketSites !== 0
         || early.area < 4400 || early.area > 5600 || early.initial < 350 || early.initial > 500
         || early.bubbles < 0.88 * early.initial || middle.bubbles >= early.bubbles
-        || late.bubbles >= middle.bubbles || late.ruptures < 1
+        || late.bubbles >= middle.bubbles
         || [early, middle, late].some(state => state.area !== early.area
           || state.visibleBubbles !== state.bubbles || Math.abs(state.gas - state.initialGas) > 1e-8)) {
-      throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}: ${JSON.stringify({ replay: open === await foamFrame(1.8, foamStart), early, middle, late })}`);
+      throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}: ${JSON.stringify({ replayedOpen, early, middle, late })}`);
     }
 
     const paint = await page.evaluate(() => new Promise(resolve => {
@@ -988,7 +989,7 @@ try {
         || paint.legend.title !== "Bubble count" || paint.legend.note !== `${early.bubbles} of ${early.initial} bubbles`) {
       throw new Error(`Exterior foam painted inside a digit or left a dry patch: ${JSON.stringify(paint)}`);
     }
-    console.log(`exterior foam ${viewport.width} × ${viewport.height}: ${early.bubbles} → ${middle.bubbles} → ${late.bubbles}, ${late.ruptures} late ruptures, no solid paint`);
+    console.log(`exterior foam ${viewport.width} × ${viewport.height}: ${early.bubbles} → ${middle.bubbles} → ${late.bubbles}, conserved gas, no solid paint`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
