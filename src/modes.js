@@ -42,6 +42,7 @@
     softvoidfracture: { name: "SOFT NEGATIVE-SPACE FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRESS", geometry: GEOMETRY.PROXY_OBJECT },
+    foamfield: { name: "EXTERNAL SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.EXTERNAL_FIELD }
   });
   Object.values(META).forEach(Object.freeze);
 

@@ -28,6 +28,7 @@ const solverSignatures = {
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
+  foamfield: "CONNECTED EXTERIOR",
   solidification: "DIRECTIONAL SOLIDIFICATION",
   solidificationfield: "EXTERNAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",

@@ -183,6 +183,71 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   assert.deepEqual(model.labels, labels);
 });
 
+test("exterior foam coarsens around a rigid wall and reaches only the open counter", () => {
+  const w = 192, h = 120;
+  const mask = {
+    bounds: { left: 30, right: 155, top: 30, bottom: 85 },
+    contains(x, y) {
+      if (y < 30 || y > 85) return false;
+      if (x >= 30 && x <= 80) {
+        return (x < 35 || x > 75 || y < 35 || y > 80)
+          && !(y < 35 && x > 50 && x < 61);
+      }
+      return x >= 105 && x <= 155 && (x < 110 || x > 150 || y < 35 || y > 80);
+    }
+  };
+  const grid = foam.exteriorGrid(mask, w, h);
+  const { cells, neighbors } = grid;
+  assert.ok(grid.excludedPocketSites > 100);
+  assert.ok(cells.some(p => p.x > 45 && p.x < 65 && p.y > 45 && p.y < 65));
+  assert.ok(!cells.some(p => p.x > 110 && p.x < 150 && p.y > 35 && p.y < 80));
+  for (const [i, a] of cells.entries()) {
+    assert.ok(!mask.contains(a.x, a.y));
+    for (let side = 0; side < 8; side++) {
+      const j = neighbors[i * 8 + side];
+      if (j < 0) continue;
+      const reverse = side < 4 ? (side + 2) % 4 : 4 + (side - 2) % 4;
+      assert.equal(neighbors[j * 8 + reverse], i);
+      const b = cells[j];
+      for (let t = 0; t <= 1; t += 0.1) {
+        assert.ok(!mask.contains(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+      }
+    }
+  }
+  const model = foam.newFoam(grid, 181);
+  assert.equal(model.chambers, 1);
+  assert.ok(model.initial > 300);
+  foam.advanceFoam(model, 720);
+  assert.ok(model.area.filter(Boolean).length < model.initial / 2);
+  assert.equal(model.area.reduce((sum, area) => sum + area, 0), cells.length);
+  assert.ok(model.gas.every(amount => amount >= 0));
+  assert.ok(Math.abs(model.gas.reduce((sum, amount) => sum + amount, 0) - model.initialGas) < 1e-8);
+  const seen = new Uint8Array(cells.length);
+  const components = new Set();
+  for (let i = 0; i < cells.length; i++) {
+    if (seen[i]) continue;
+    const label = model.labels[i];
+    assert.ok(!components.has(label), `Fragmented bubble ${label}`);
+    components.add(label);
+    const queue = [i];
+    seen[i] = 1;
+    for (let n = 0; n < queue.length; n++) {
+      for (let side = 0; side < 4; side++) {
+        const j = neighbors[queue[n] * 8 + side];
+        if (j >= 0 && !seen[j] && model.labels[j] === label) {
+          seen[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+    assert.equal(queue.length, model.area[label]);
+  }
+  const labels = model.labels.slice();
+  foam.advanceFoam(model, 12);
+  foam.advanceFoam(model, 720);
+  assert.deepEqual(model.labels, labels);
+});
+
 test("a drained shared film ruptures and joins two bubbles in one step", () => {
   const model = foam.newFoam(chamber(), 17);
   foam.advanceFoam(model, 720);

@@ -5206,7 +5206,7 @@
     return (env) => {
       if (env.geometry) {
         env.geometry.wall = env.mask;
-        env.geometry.plate = { edgeWidth: Math.max(0.9, env.mask.pitch * 0.009), filled: env.mode !== "foam" };
+        env.geometry.plate = { edgeWidth: Math.max(0.9, env.mask.pitch * 0.009), filled: !env.mode.startsWith("foam") };
       }
       const { values, readout, legend } = solveAndDraw(env, COLORS);
       if (legend) env.legend = legend;
@@ -5238,6 +5238,7 @@
     pendulums: experimentDrawer(globalThis.NumeralPendulums.draw),
     magneticfield: experimentDrawer(globalThis.GlyphMaterials.drawField),
     foam: experimentDrawer(globalThis.NumeralFoam.draw),
+    foamfield: experimentDrawer(globalThis.NumeralFoam.drawExternal),
     solidification: experimentDrawer(globalThis.DirectionalSolidification.draw),
     solidificationfield: experimentDrawer(globalThis.DirectionalSolidification.drawExternal),
     seismic: drawShakeTable,
@@ -5303,11 +5304,6 @@
       title: "Pendulum linkage",
       keys: [["ring", "paper", "Center of mass"], ["arrow", "orange", "Initial impulse · left pendulum"],
         ["line", "orange", "Coupling spring"]]
-    },
-    foam: {
-      title: "Soap foam",
-      keys: [["line", "foamFilm", "Film"], ["square", "orange", "Shrinking bubbles"], ["square", "foamCell", "Other bubbles"]],
-      note: "Warmth increases below 72% of starting area"
     },
     magneticfield: {
       title: "Magnetic polarity",

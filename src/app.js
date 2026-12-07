@@ -694,12 +694,7 @@
       label = "OPEN INTERFACE";
       measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
     }
-    const foam = mode === "foam" ? Simulations.getTelemetry(mode) : null;
-    if (foam) {
-      phaseLabel.textContent = `BUBBLES ${foam.bubbles} / ${foam.initial}`;
-    } else {
-      phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
-    }
+    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     technicalReadout.hidden = !technical;
     if (technical) {

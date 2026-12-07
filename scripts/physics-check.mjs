@@ -877,12 +877,12 @@ try {
       initialByChamber: initialFoam.initialByChamber
     }));
   }
-  const foamStart = new Date(2026, 0, 1, 8, 8, 0).getTime();
+  const ruptureStart = Date.parse("2026-01-01T12:34:00-05:00");
   const foamUrl = new URL(`http://127.0.0.1:${port}/`);
-  foamUrl.search = new URLSearchParams({ mode: "foam", start: new Date(foamStart).toISOString(), ui: "0" });
+  foamUrl.search = new URLSearchParams({ mode: "foam", start: new Date(ruptureStart).toISOString(), ui: "0" });
   await page.goto(foamUrl.href, { waitUntil: "networkidle" });
-  async function foamFrame(seconds) {
-    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+  async function foamFrame(seconds, start = ruptureStart) {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), start + seconds * 1000);
     return page.locator("#simulation").evaluate(canvas => canvas.toDataURL());
   }
 
@@ -899,7 +899,7 @@ try {
     throw new Error("Foam films must move within a solver step and replay consistently after seeking");
   }
   async function foamTelemetry(seconds) {
-    await page.evaluate(time => window.__chronoCaptureFrame(time), foamStart + seconds * 1000);
+    await page.evaluate(time => window.__chronoCaptureFrame(time), ruptureStart + seconds * 1000);
     return page.evaluate(() => window.ChronoSimulations.getTelemetry("foam"));
   }
 
@@ -915,6 +915,106 @@ try {
     throw new Error("Foam must keep the bubbles visible until an abrupt, gas-conserving merge");
   }
   console.log("foam: continuous films, reproducible seek and abrupt gas-conserving rupture");
+
+  const foamfieldUrl = new URL(foamUrl);
+  const foamStart = Date.parse("2026-01-01T08:08:00-05:00");
+  foamfieldUrl.searchParams.set("start", new Date(foamStart).toISOString());
+  foamfieldUrl.searchParams.set("mode", "foamfield");
+  foamfieldUrl.searchParams.set("rate", "0.000001");
+  for (const viewport of [{ width: 640, height: 380 }, { width: 1600, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(foamfieldUrl.href, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const fieldTelemetry = () => page.evaluate(() => window.ChronoSimulations.getTelemetry("foamfield"));
+    const open = await foamFrame(1.8, foamStart);
+    const early = await fieldTelemetry();
+    await foamFrame(30, foamStart);
+    const middle = await fieldTelemetry();
+    await foamFrame(54, foamStart);
+    const late = await fieldTelemetry();
+    if (open !== await foamFrame(1.8, foamStart) || early.chambers !== 1 || early.excludedPocketSites !== 0
+        || early.area < 4400 || early.area > 5600 || early.initial < 350 || early.initial > 500
+        || early.bubbles < 0.88 * early.initial || middle.bubbles >= early.bubbles
+        || late.bubbles >= middle.bubbles || late.ruptures < 1
+        || [early, middle, late].some(state => state.area !== early.area
+          || state.visibleBubbles !== state.bubbles || Math.abs(state.gas - state.initialGas) > 1e-8)) {
+      throw new Error(`Exterior foam density, replay, or material balance failed at ${viewport.width} × ${viewport.height}`);
+    }
+
+    const paint = await page.evaluate(() => new Promise(resolve => {
+      const api = window.ChronoSimulations;
+      const original = api.draw;
+      api.draw = (mode, env) => {
+        const readout = original(mode, env);
+        const { ctx, mask, w, h } = env;
+        const { data, width } = ctx.getImageData(0, 0, w, h);
+        const ink = api.COLORS.ink;
+        const channels = [1, 3, 5].map(i => Number.parseInt(ink.slice(i, i + 2), 16));
+        let solidSamples = 0, solidPaint = 0, exteriorSamples = 0, dryExterior = 0;
+        const pixelIsInk = (x, y) => channels.every((c, i) => data[4 * (y * width + x) + i] === c);
+        for (let y = 5; y < h - 5; y += 4) {
+          for (let x = 5; x < w - 5; x += 4) {
+            const nearby = [[0, 0], [-3, 0], [3, 0], [0, -3], [0, 3]].map(([dx, dy]) => mask.contains(x + dx, y + dy));
+            if (nearby.every(Boolean)) {
+              solidSamples++;
+              if (!pixelIsInk(x, y)) solidPaint++;
+            } else if (nearby.every(inside => !inside)) {
+              exteriorSamples++;
+              if (pixelIsInk(x, y)) dryExterior++;
+            }
+          }
+        }
+        api.draw = original;
+        resolve({ solidSamples, solidPaint, exteriorSamples, dryExterior, legend: env.legend });
+        return readout;
+      };
+    }));
+    if (paint.solidSamples < 50 || paint.solidPaint || paint.dryExterior / paint.exteriorSamples > 0.001
+        || paint.legend.title !== "Bubble count" || paint.legend.note !== `${early.bubbles} of ${early.initial} bubbles`) {
+      throw new Error(`Exterior foam painted inside a digit or left a dry patch: ${JSON.stringify(paint)}`);
+    }
+    console.log(`exterior foam ${viewport.width} × ${viewport.height}: ${early.bubbles} → ${middle.bubbles} → ${late.bubbles}, ${late.ruptures} late ruptures, no solid paint`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // A normal rotation withdraws the bath and reserves only the numeral skin
+  // for the outline handoff. Lattice sites are neither walls nor morph cells.
+  const rotationUrl = new URL(foamfieldUrl);
+  rotationUrl.searchParams.delete("mode");
+  await page.goto(rotationUrl.href, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const foamHandoff = await page.evaluate(async start => {
+    const modes = ["optics", "foamfield"];
+    for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
+      option.checked = modes.includes(option.value);
+    }
+    const interval = document.getElementById("rotation-minutes");
+    interval.value = "1";
+    interval.dispatchEvent(new Event("change", { bubbles: true }));
+    const core = window.ChronoCore;
+    const minute = [start, start + 60_000].find(time => core.pickEnabledMode(time, 1, modes) === "foamfield");
+    await window.__chronoCaptureFrame(minute + 55_299);
+    const api = window.ChronoTransitions;
+    const paint = api.paint;
+    let capture;
+    api.paint = (ctx, state, elapsed, ...args) => {
+      const phase = paint(ctx, state, elapsed, ...args);
+      capture = { from: state.fromMode, to: state.toMode, phase, skin: state.source.loops.length,
+        cells: Boolean(state.source.cells), lattice: Boolean(state.source.lattice), filled: state.source.plate?.filled };
+      return phase;
+    };
+    try {
+      await window.__chronoCaptureFrame(minute + 56_900);
+      return { ...capture, outlinesOnly: document.body.classList.contains("transition-outlines-only") };
+    } finally {
+      api.paint = paint;
+    }
+  }, foamStart);
+  if (foamHandoff.from !== "foamfield" || foamHandoff.to !== "optics" || !foamHandoff.outlinesOnly
+      || foamHandoff.skin !== 4 || foamHandoff.cells || foamHandoff.lattice || foamHandoff.filled !== false) {
+    throw new Error(`Exterior foam did not hand off the rigid walls as outlines: ${JSON.stringify(foamHandoff)}`);
+  }
+  console.log("exterior foam: outlines-only handoff with the four rigid numeral walls");
 
   for (const clock of ["12:48", "08:06"]) {
     const warmMelt = await visit("solidification", 0.025, clock);
