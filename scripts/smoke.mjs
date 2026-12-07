@@ -261,8 +261,22 @@ try {
       return draw(mode, nextScene);
     };
     ChronoTransitions.paint = (ctx, state, ...args) => {
-      transition = state;
-      return paint(ctx, state, ...args);
+      const methods = ["drawImage", "fill", "fillRect", "stroke"];
+      const originals = methods.map(name => [name, ctx[name]]);
+      const counts = Object.fromEntries(methods.map(name => [name, 0]));
+      for (const [name, method] of originals) {
+        ctx[name] = function (...drawArgs) {
+          counts[name]++;
+          return method.apply(this, drawArgs);
+        };
+      }
+      try {
+        transition = state;
+        return paint(ctx, state, ...args);
+      } finally {
+        for (const [name, method] of originals) ctx[name] = method;
+        window.transitionPrimitives = counts;
+      }
     };
     window.measureRimStrength = inTransition => {
       const shape = inTransition ? transition.source : ChronoTransitions.capture(scene);
@@ -311,7 +325,10 @@ try {
     const state = await page.evaluate(() => ({
       ...document.body.dataset,
       legendHidden: document.querySelector("#simulation-legend").hidden,
-      legendMode: document.querySelector("#simulation-legend").dataset.mode
+      legendMode: document.querySelector("#simulation-legend").dataset.mode,
+      legendOpacity: Number(getComputedStyle(document.querySelector(".playback-footer")).opacity),
+      outlineOpacity: Number(getComputedStyle(document.querySelector("#transition")).opacity),
+      outlinesOnly: document.body.classList.contains("transition-outlines-only")
     }));
     if (expected === "morph") {
       const contrast = await page.evaluate(() => window.measureRimStrength(true));
@@ -327,9 +344,15 @@ try {
     if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
       throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
     }
-    if (state.legendHidden !== Boolean(expected)
-        || (!expected && state.legendMode !== state.selectedMode)) {
-      throw new Error(`Stale legend at mode handoff: ${JSON.stringify(state)}`);
+    if (expected === "recover" || expected === "morph") {
+      const { fillRect, fill, drawImage, stroke } = await page.evaluate(() => window.transitionPrimitives);
+      if (!state.outlinesOnly || state.legendOpacity !== 0 || state.outlineOpacity !== 1 || !state.legendHidden
+          || fillRect !== 1 || fill || drawImage || !stroke) {
+        throw new Error(`Simulation overlays remained visible during the outline phase: ${JSON.stringify(state)}`);
+      }
+    } else if ((expected === "reveal" || !expected)
+        && (state.legendHidden || state.legendMode !== state.selectedMode)) {
+      throw new Error(`The incoming legend did not return with its simulation: ${JSON.stringify(state)}`);
     }
     if (state.transitionPhase !== expected || (expected && (!state.transitionFrom
       || !state.transitionTo || state.transitionFrom === state.transitionTo))) {
@@ -344,10 +367,15 @@ try {
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
   const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
-  const sameMode = await page.evaluate(() => ({ ...document.body.dataset }));
+  const sameMode = await page.evaluate(() => ({
+    ...document.body.dataset,
+    outlinesOnly: document.body.classList.contains("transition-outlines-only"),
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
   if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
     || sameMode.selectedMode !== "thermal" || sameMode.rotationMinutes !== "3"
-    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells") {
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "cells"
+    || !sameMode.outlinesOnly || !sameMode.legendHidden) {
     throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);

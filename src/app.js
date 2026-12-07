@@ -523,21 +523,25 @@
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = String(1 - entrance);
     }
-    const visibleMode = isModeChange && elapsed < transitionState.revealMs
+    const visibleMode = transitionState && elapsed < transitionState.revealMs
       ? transitionState.fromMode : mode;
     if (visibleMode !== lastMode) {
       modeName.textContent = Simulations.META[visibleMode].name;
       lastMode = visibleMode;
     }
 
-    legend(mode, isModeChange ? null : scene.legend);
-    const detailsOpacity = isModeChange
-      ? 1 - Core.smoothstep(0, 1150, elapsed) + entrance : 1;
-    if (!isModeChange || elapsed >= transitionState.revealMs) {
+    const withdrawing = transitionState
+      ? 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
+    const apparatusOpacity = transitionState ? withdrawing + entrance : 1;
+    const quiet = Boolean(transitionState && apparatusOpacity === 0);
+    stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
+    document.body.classList.toggle("transition-outlines-only", quiet);
+    if (!transitionState || elapsed >= transitionState.revealMs) {
+      legend(mode, scene.legend);
       updateTelemetry(mode, experiment, readout);
+    } else if (quiet) {
+      legend(null, null);
     }
-    technicalReadout.style.opacity = detailsOpacity;
-    telemetry.style.opacity = detailsOpacity;
     lastScene = scene;
     publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
   }
@@ -571,33 +575,20 @@
   }
 
   function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
-    let snapshot;
-    if (!nextText) {
-      snapshot = document.createElement("canvas");
-      snapshot.width = canvas.width;
-      snapshot.height = canvas.height;
-      const layer = snapshot.getContext("2d", { alpha: false });
-      layer.drawImage(canvas, 0, 0);
-      layer.drawImage(foreground, 0, 0);
-    }
+    const snapshot = document.createElement("canvas");
+    snapshot.width = canvas.width;
+    snapshot.height = canvas.height;
+    const layer = snapshot.getContext("2d", { alpha: false });
+    layer.drawImage(canvas, 0, 0);
+    layer.drawImage(foreground, 0, 0);
     const source = Transitions.capture(outgoing);
-    const { pitch, slots, bounds } = outgoing.mask;
-    const digits = nextText ? slots.flatMap((slot, index) => {
-      if (slot.index === null || slot.char === nextText[index]) return [];
-      return [{
-        x: slot.left,
-        y: bounds.top - pitch * 0.24,
-        width: slot.right - slot.left,
-        height: bounds.height + pitch * 0.48
-      }];
-    }) : null;
+    const digits = Boolean(nextText);
     transitionState = {
       snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
       edgeContinuity: digits ? steadyEdge : null,
       revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
-      sourceColors: Transitions.sampleBoundaryColors(source, snapshot ? [snapshot] : [canvas, foreground],
-        width, height, Simulations.COLORS, true)
+      sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
     if (!digits) {
       document.body.classList.add("is-transitioning");
@@ -657,7 +648,8 @@
 
   function clearTransitionMetadata() {
     transitionCanvas.style.opacity = "";
-    document.body.classList.remove("is-transitioning");
+    stage.style.removeProperty("--apparatus-opacity");
+    document.body.classList.remove("is-transitioning", "transition-outlines-only");
     delete document.body.dataset.transitionFrom;
     delete document.body.dataset.transitionTo;
     delete document.body.dataset.transitionPhase;
