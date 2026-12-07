@@ -111,9 +111,10 @@ try {
     const reactionFieldStates = [reactionFieldRest, reactionFieldContact, reactionFieldLate];
     if (reactionFieldStates.some((state) => !state?.seedInConnectedExterior
         || state.seedDistanceCells < 3 || state.seedDistanceCells > 7
-        || state.seedXNormalized < 0.25 || state.seedXNormalized > 0.75
-        || state.seedYNormalized < 0.25 || state.seedYNormalized > 0.75
-        || state.localizedSeedCellCount < 4 || state.localizedSeedCellCount > 24
+        || state.seedBoundaryClearanceCells < 4
+        || state.seedCandidateCount < 2
+        || state.localizedSeedCellCount !== 13
+        || state.seedCell !== reactionFieldRest.seedCell
         || state.numeralObstacleCellCount <= 0
         || state.exteriorCellCount <= state.numeralObstacleCellCount
         || state.boundaryStimulusCount !== 0
@@ -128,6 +129,25 @@ try {
     }
     console.log(`reactionfield-${clock}`, JSON.stringify({ reactionFieldRest, reactionFieldContact, reactionFieldLate }));
   }
+
+  await page.setViewportSize({ width: 640, height: 380 });
+  const reactionSeeds = [];
+  for (const clock of ["11:11", "12:34", "12:35", "12:36", "14:48", "18:08", "20:58", "20:59"]) {
+    const fixture = await visit("reactionfield", 0, clock);
+    if (!fixture?.seedInConnectedExterior || fixture.localizedSeedCellCount !== 13
+        || fixture.seedBoundaryClearanceCells < 4 || fixture.seedDistanceCells < 3 || fixture.seedDistanceCells > 7) {
+      throw new Error(`External Reaction Field picked an invalid compact source at ${clock}`);
+    }
+    reactionSeeds.push(fixture.seedCell);
+  }
+  const replay = await visit("reactionfield", 0, "11:11");
+  const compactContact = await visit("reactionfield", 0.17, "11:11");
+  if (new Set(reactionSeeds).size < 7 || replay.seedCell !== reactionSeeds[0]
+      || compactContact.seedCell !== reactionSeeds[0] || compactContact.firstInteractionSeconds == null
+      || compactContact.firstInteractionSeconds > 10) {
+    throw new Error("External Reaction Field needs varied compact seeds and deterministic early contact when replayed");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   const waveScatteringRest = await visit("wavescattering", 0, "12:08");
   const waveScattering = await visit("wavescattering", 0.5, "12:08");

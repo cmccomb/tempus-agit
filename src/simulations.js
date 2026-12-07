@@ -1494,19 +1494,19 @@
         }
       }
 
-      let seedCell = -1;
-      let seedScore = Infinity;
-      for (let cell = 0; cell < exterior.length; cell += 1) {
-        if (!exterior[cell] || distanceToNumeral[cell] < 3 || distanceToNumeral[cell] > 7) continue;
-        const x = cell % columns;
-        const y = Math.floor(cell / columns);
-        const centerDistance = Math.hypot(x - columns * 0.5, y - rows * 0.5);
-        const score = centerDistance + Math.abs(distanceToNumeral[cell] - 5) * 3;
-        if (score < seedScore) {
-          seedScore = score;
-          seedCell = cell;
+      const seedCandidates = [];
+      const edgeClearance = 4;
+      // The distance band keeps the full source disk clear of solid and
+      // close enough for the expanding front to meet a glyph early.
+      for (let y = edgeClearance; y < rows - edgeClearance; y += 1) {
+        for (let x = edgeClearance; x < columns - edgeClearance; x += 1) {
+          const cell = y * columns + x;
+          const distance = distanceToNumeral[cell];
+          if (exterior[cell] && distance >= 3 && distance <= 7) seedCandidates.push(cell);
         }
       }
+      const selection = Math.floor(seeded(seed, 0, "external-fhn-source-position") * seedCandidates.length);
+      const seedCell = seedCandidates[selection] ?? -1;
       const source = new Uint8Array(active.length);
       if (seedCell >= 0) {
         const seedX = seedCell % columns;
@@ -1525,7 +1525,8 @@
       }
       reactionFieldCache = {
         key, columns, rows, active, solid, punctuation, u, v, source, exterior, numeralSolid,
-        seedCell, seedDistanceCells: seedCell >= 0 ? distanceToNumeral[seedCell] : -1,
+        seedCell, seedCandidateCount: seedCandidates.length,
+        seedDistanceCells: seedCell >= 0 ? distanceToNumeral[seedCell] : -1,
         interactionCells, firstInteractionStep: null,
         totalSteps: 1200, step: 0, progress: 0
       };
@@ -1620,6 +1621,9 @@
       seedXNormalized: seedX >= 0 ? (seedX + 0.5) / state.columns : null,
       seedYNormalized: seedY >= 0 ? (seedY + 0.5) / state.rows : null,
       seedDistanceCells: state.seedDistanceCells,
+      seedCandidateCount: state.seedCandidateCount,
+      seedBoundaryClearanceCells: seedX < 0 ? -1
+        : Math.min(seedX, seedY, state.columns - 1 - seedX, state.rows - 1 - seedY),
       seedInConnectedExterior: state.seedCell >= 0 && Boolean(state.exterior[state.seedCell]),
       localizedSeedCellCount: state.source.reduce((sum, value) => sum + value, 0),
       firstInteractionSeconds: state.firstInteractionStep == null
