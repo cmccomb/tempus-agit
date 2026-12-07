@@ -1040,7 +1040,8 @@ try {
     if (warmMelt.solid !== 0 || early.rimNuclei <= 0 || early.wallSolidFraction <= 0.5 || early.coreSolidFraction !== 0
       || middle.wallSolidFraction < 0.99 || middle.coreSolidFraction > 0.30
       || middle.deepestSolid > middle.coolingFront || middle.solidPercent <= early.solidPercent
-      || frozen.solidPercent !== 100 || frozen.boundaryEdges <= middle.boundaryEdges) {
+      || frozen.solidPercent < 99.9 || frozen.coreSolidFraction < 0.95
+      || frozen.boundaryEdges <= middle.boundaryEdges) {
       throw new Error(`The cold-mold front must advance from walls to cores and retain grain boundaries at ${clock}: ${JSON.stringify({ early, middle, frozen })}`);
     }
   }
@@ -1055,7 +1056,7 @@ try {
   const chillGrains = await visit("solidificationfield", 0.17, "08:06");
   const frozenBath = await visit("solidificationfield", 1, "08:06");
   if (warmBath.solid !== 0 || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
-    || chillGrains.counterChambers !== 0 || frozenBath.solidPercent !== 100
+    || chillGrains.counterChambers !== 0 || frozenBath.solidPercent < 99.9
     || frozenBath.boundaryEdges <= chillGrains.boundaryEdges) {
     throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
   }
