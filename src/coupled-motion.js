@@ -177,6 +177,27 @@
     line(ctx, piston, y, x2, y);
   }
 
+  function drawChainLink(ctx, left, right, restLength, springY, damperY, pitch, terminal, colors) {
+    // The terminal spans use longer rigid rods, not a different spring
+    // coefficient. The active coil and piston still follow both endpoints.
+    const activeLength = terminal ? Math.min(restLength, pitch * 0.75) : restLength;
+    const rod = (restLength - activeLength) * 0.5;
+    const x1 = left + rod, x2 = right - rod;
+    ctx.strokeStyle = colors.cyan;
+    if (rod) {
+      line(ctx, left, springY, x1, springY);
+      line(ctx, x2, springY, right, springY);
+    }
+    spring(ctx, x1, x2, springY, pitch * 0.03);
+    ctx.strokeStyle = colors.blue;
+    if (rod) {
+      line(ctx, left, damperY, x1, damperY);
+      line(ctx, x2, damperY, right, damperY);
+    }
+    dashpot(ctx, x1, x2, damperY, pitch * 0.019, activeLength);
+    return { left, right, activeLeft: x1, activeRight: x2 };
+  }
+
   const chains = new WeakMap();
   function drawChain({ ctx, fg, mask, w, h, progress, geometry: sceneGeometry }, colors) {
     const geometry = glyphGeometry(mask);
@@ -188,11 +209,10 @@
     const railY = bounds.bottom + pitch * 0.38;
     const supportY = railY - pitch * 0.115;
     const scale = pitch * 0.98;
-    // Fit the fixed end hardware inside the display. The driven rod and
-    // spring endpoints still follow the solved displacements.
-    const margin = Math.max(10, pitch * 0.08);
-    const mount = Math.max(digits[0].cx - pitch * 1.02, margin + pitch * 0.27);
-    const stop = Math.min(digits[3].cx + pitch * 0.94, w - margin - pitch * 0.12);
+    const wall = 0;
+    const stop = w;
+    const cylinderEnd = pitch * 0.14;
+    const mount = pitch * 0.29;
     const positions = digits.map((g, i) => g.cx + state.x[i] * scale);
     if (sceneGeometry) {
       const offsets = state.x.map((x) => x * scale);
@@ -206,31 +226,24 @@
     ctx.lineJoin = "round";
     ctx.lineWidth = Math.max(1, pitch * 0.011);
     ctx.strokeStyle = colors.cyanDim;
-    line(ctx, mount - pitch * 0.27, railY, stop + pitch * 0.12, railY);
+    line(ctx, wall, railY, stop, railY);
     for (const g of digits) line(ctx, g.cx, railY + 3, g.cx, railY + pitch * 0.058);
-    for (let i = 0; i < anchors.length - 1; i++) {
-      const x1 = anchors[i] + pitch * 0.031,
-        x2 = anchors[i + 1] - pitch * 0.031;
-      ctx.strokeStyle = colors.cyan;
-      spring(ctx, x1, x2, supportY - pitch * 0.05, pitch * 0.03);
-      ctx.strokeStyle = colors.blue;
-      dashpot(
-        ctx,
-        x1,
-        x2,
-        supportY + pitch * 0.022,
-        pitch * 0.019,
-        resting[i + 1] - resting[i] - pitch * 0.062
-      );
+    const springY = supportY - pitch * 0.05, damperY = supportY + pitch * 0.022;
+    const links = [];
+    for (let i = 0; i < anchors.length - 1; i += 1) {
+      links.push(drawChainLink(ctx, anchors[i], anchors[i + 1], resting[i + 1] - resting[i],
+        springY, damperY, pitch, i === 0 || i === anchors.length - 2, colors));
     }
     ctx.strokeStyle = colors.orange;
-    ctx.strokeRect(mount - pitch * 0.26, supportY - pitch * 0.12, pitch * 0.12, pitch * 0.2);
-    line(ctx, mount - pitch * 0.14, supportY, anchors[0], supportY);
+    ctx.strokeRect(wall, supportY - pitch * 0.12, cylinderEnd, pitch * 0.2);
+    line(ctx, cylinderEnd, supportY, anchors[0], supportY);
     line(ctx, anchors[0], supportY - pitch * 0.085, anchors[0], supportY + pitch * 0.07);
     ctx.strokeStyle = colors.blue;
     line(ctx, stop, supportY - pitch * 0.13, stop, railY);
-    for (let j = 0; j < 4; j++)
-      line(ctx, stop, supportY + j * pitch * 0.035, stop + pitch * 0.045, supportY + (j - 1) * pitch * 0.035);
+    for (let j = 0; j < 4; j += 1) {
+      line(ctx, stop, supportY + j * pitch * 0.035,
+        stop - pitch * 0.045, supportY + (j + 1) * pitch * 0.035);
+    }
     for (const [i, g] of digits.entries()) {
       const x = positions[i];
       ctx.strokeStyle = colors.cyanDim;
@@ -271,8 +284,15 @@
     }
     forceCtx.restore();
     return {
-      values: { displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x,
-        actuatorForceN: applied, stopReactionN: reaction },
+      values: {
+        displacement: [...state.x], velocity: [...state.v], masses: state.masses, actuator: drive.x,
+        actuatorForceN: applied, stopReactionN: reaction,
+        layout: {
+          walls: [wall, stop], centers: positions, centeredRest: resting.slice(1, -1),
+          actuatorRest: mount, actuatorPiston: anchors[0], actuatorHousingEnd: cylinderEnd,
+          springY, damperY, railY, links
+        }
+      },
       readout: `ACTUATED MASS–SPRING CHAIN · FOUR CARRIAGES · FIVE SPRING–DAMPER LINKS\n${t < 44 ? "FREQUENCY SWEEP" : "FREE DECAY"} · DRIVE ${(100 * drive.x).toFixed(1)} cm · END CARRIAGE ${(100 * state.x[3]).toFixed(1)} cm`
     };
   }
