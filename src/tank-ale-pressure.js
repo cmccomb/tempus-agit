@@ -16,7 +16,11 @@
     const count = faces.length;
     const values = {
       columns, rows, active, areaOld, area, water, waterVolume, gasMass, pressure, faces, maximumIterations,
-      indices: [], bodyFaces: [], interior: [],
+      indices: Array.from(active.keys()).filter(i => active[i]),
+      interior: Array.from(faces.keys()).filter(i => faces[i].b >= 0),
+      faceA: Int32Array.from(faces, face => face.a),
+      faceB: Int32Array.from(faces, face => face.b),
+      bodyFaces: [],
       density: cell(), storage: cell(), compressibilityDefect: cell(), gcl: cell(),
       divergence: cell(), diagonal: cell(), bodyDiagonal: cell(), rhs: cell(),
       guess: cell(), residual: cell(), z: cell(), direction: cell(), product: cell(),
@@ -47,10 +51,8 @@
 
   function assemble(s, dt, bodies, coupleBodies) {
     const { active, areaOld, area, water, waterVolume, gasMass, pressure, faces,
-      indices, bodyFaces, interior, columns, density, storage, compressibilityDefect,
+      indices, bodyFaces, columns, density, storage, compressibilityDefect,
       gcl, divergence, diagonal, bodyDiagonal, rhs, guess, east, south, predicted, conductance } = s;
-    indices.length = 0;
-    interior.length = 0;
     bodyFaces.length = bodies.length;
     for (let i = 0; i < bodies.length; i++) bodyFaces[i] = [];
     gcl.fill(0);
@@ -63,11 +65,9 @@
     conductance.fill(0);
     let minimumAreaRatio = Infinity;
 
-    for (let i = 0; i < active.length; i++) {
-      if (!active[i]) continue;
+    for (const i of indices) {
       if (!(areaOld[i] > 0 && area[i] > 0)) throw new RangeError("ALE fluid cells must have positive geometric area");
       if (!(pressure[i] > 0)) throw new RangeError("ALE pressure must be positive and absolute");
-      indices.push(i);
       minimumAreaRatio = Math.min(minimumAreaRatio, area[i] / areaOld[i]);
       const liquid = waterVolume ? waterVolume[i] : water[i] * areaOld[i];
       const gasVolume = gasMass[i] * airRT / pressure[i];
@@ -124,7 +124,6 @@
       diagonal[a] += coefficient;
       if (interiorFace) {
         diagonal[b] += coefficient;
-        interior.push(k);
         const low = Math.min(a, b), high = Math.max(a, b);
         if (high - low === 1 && Math.floor(low / columns) === Math.floor(high / columns)) east[low] = -coefficient;
         if (high - low === columns) south[low] = -coefficient;
@@ -140,7 +139,7 @@
   }
 
   function solve(s, dt, bodies) {
-    const { columns, indices, bodyFaces, interior, faces, diagonal, bodyDiagonal, conductance,
+    const { columns, indices, bodyFaces, interior, faceA, faceB, diagonal, bodyDiagonal, conductance,
       inverse, triangle, west, north, east, south, rhs, guess, residual, z, direction, product } = s;
     inverse.fill(0);
     for (const i of indices) {
@@ -175,16 +174,26 @@
     function multiply(x, out) {
       for (const i of indices) out[i] = diagonal[i] * x[i];
       for (const k of interior) {
-        const { a, b } = faces[k];
-        out[a] -= conductance[k] * x[b];
-        out[b] -= conductance[k] * x[a];
+        const a = faceA[k], b = faceB[k];
+        const transfer = conductance[k];
+        out[a] -= transfer * x[b];
+        out[b] -= transfer * x[a];
       }
       // dV/dt = Gv, traction = +G^T p, v = v* + dt M^-1 G^T p.
       // Substitution contributes the symmetric positive rigid operator.
-      for (const [i, group] of bodyFaces.entries()) {
+      for (let i = 0; i < bodyFaces.length; i++) {
+        const group = bodyFaces[i];
         if (!group.length) continue;
-        const response = momentum(group, x, bodies[i], dt);
-        for (const face of group) out[face.a] += bodySpeed(response, face);
+        let forceX = 0, forceY = 0, torque = 0;
+        for (const face of group) {
+          const p = x[face.a];
+          forceX += face.gx * p;
+          forceY += face.gy * p;
+          torque += face.spin * p;
+        }
+        const { mass, inertia } = bodies[i];
+        const vx = dt * forceX / mass, vy = dt * forceY / mass, omega = dt * torque / inertia;
+        for (const face of group) out[face.a] += face.gx * vx + face.gy * vy + face.spin * omega;
       }
     }
 
