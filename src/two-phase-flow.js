@@ -54,6 +54,7 @@
       time: 0, waterIn: 0, waterOut: 0, gasIn: 0, gasOut: 0, pressureIterations: 0, maximumSpeed: 0,
       gravity, drag, viscosity, maximumIterations,
       predicted: faces(), conductance: faces(), flux: faces(), waterFlux: faces(), gasFlux: faces(),
+      overfull: [], waterQueued: new Uint8Array(size),
       flatVelocity: faces(), open: new Uint8Array(face.length), byFace: new Map(), portFlows: new Map(),
       indices: [], interiorFaces: [], wetted: cells(), density: cells(), gasDensity: cells(),
       divergence: cells(), diagonal: cells(), rhs: cells(), guess: cells(),
@@ -348,34 +349,47 @@
       const from = flux[k] >= 0 ? a : b;
       if (active[from]) waterFlux[k] *= donor[from];
     }
-    // Reduce incoming flux where the phase would exceed a cell's capacity.
-    // This always changes both adjacent inventories by the same amount.
-    for (let pass = 0; pass < 4; pass++) {
-      donor.fill(0);
-      receiver.fill(0);
-      for (let k = 0; k < face.length; k++) {
-        const amount = waterFlux[k];
-        if (!amount) continue;
+    // Cancel just enough incoming transfer to respect capacity. A cancelled
+    // transfer restores water to its donor, so revisit that cell if needed.
+    // No cell inventory is clipped or changed apart from shared face fluxes.
+    const { overfull, waterQueued, cellFaces } = state;
+    const tolerance = cellVolume * 1e-10;
+    overfull.length = 0;
+    waterQueued.fill(0);
+    const capacity = i => cellVolume * (gasMass[i] > 1e-10 ? 1 - 1e-7 : 1);
+    for (const i of indices) receiver[i] = water[i] * cellVolume;
+    for (let k = 0; k < face.length; k++) {
+      const amount = waterFlux[k];
+      if (!amount) continue;
+      const { a, b } = face[k];
+      if (active[a]) receiver[a] -= amount;
+      if (active[b]) receiver[b] += amount;
+    }
+    for (const i of indices) {
+      if (receiver[i] <= capacity(i) + tolerance) continue;
+      overfull.push(i);
+      waterQueued[i] = 1;
+    }
+    for (let j = 0; j < overfull.length; j++) {
+      const i = overfull[j];
+      waterQueued[i] = 0;
+      let excess = receiver[i] - capacity(i);
+      for (let dir = 0; dir < 4 && excess > tolerance; dir++) {
+        const k = cellFaces[i * 4 + dir];
         const { a, b } = face[k];
-        const from = amount > 0 ? a : b;
-        const to = amount > 0 ? b : a;
-        if (active[from]) donor[from] += Math.abs(amount);
-        if (active[to]) receiver[to] += Math.abs(amount);
-      }
-      let limited = false;
-      for (const i of indices) {
-        const reserve = gasMass[i] > 1e-10 ? 1e-7 : 0;
-        const capacity = Math.max(0, (1 - reserve - water[i]) * cellVolume + donor[i]);
-        if (receiver[i] > capacity + 1e-14) {
-          receiver[i] = capacity / receiver[i];
-          limited = true;
-        } else receiver[i] = 1;
-      }
-      if (!limited) break;
-      for (let k = 0; k < face.length; k++) {
-        const { a, b } = face[k];
-        const to = waterFlux[k] >= 0 ? b : a;
-        if (active[to]) waterFlux[k] *= receiver[to];
+        const sign = i === b ? 1 : -1;
+        const incoming = sign * waterFlux[k];
+        if (incoming <= tolerance) continue;
+        const correction = Math.min(incoming, excess);
+        waterFlux[k] -= sign * correction;
+        receiver[i] -= correction;
+        excess -= correction;
+        const from = sign === 1 ? a : b;
+        if (!active[from]) continue;
+        receiver[from] += correction;
+        if (receiver[from] <= capacity(from) + tolerance || waterQueued[from]) continue;
+        waterQueued[from] = 1;
+        overfull.push(from);
       }
     }
     donor.fill(0);
