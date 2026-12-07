@@ -32,13 +32,14 @@ try {
     return page.evaluate((selectedMode) => window.ChronoSimulations.getTelemetry(selectedMode), mode);
   };
 
-  for (const [width, height, clock, minimumBottom, sideExits] of [
-    [2240, 1260, "17:03", 22, 0],
-    [1280, 720, "14:48", 22, 1],
-    [640, 380, "08:08", 25, 0]
+  for (const [width, height, clock, phase, minimumBottom, sideExits] of [
+    [2240, 1260, "17:03", 1, 22, 0],
+    [1280, 720, "14:48", 1, 22, 0],
+    [640, 380, "08:08", 1, 25, 0],
+    [640, 380, "17:03", 0.6, 25, 1]
   ]) {
     await page.setViewportSize({ width, height });
-    const { streamlineSeedCount, streamlineEndings } = await visit("aerodynamics", 1, clock);
+    const { streamlineSeedCount, streamlineEndings } = await visit("aerodynamics", phase, clock);
     if (streamlineSeedCount !== 27 || streamlineEndings.bottom < minimumBottom
         || streamlineEndings.left + streamlineEndings.right !== sideExits || streamlineEndings.budget !== 0
         || Object.values(streamlineEndings).reduce((sum, count) => sum + count, 0) !== streamlineSeedCount) {
