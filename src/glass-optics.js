@@ -173,7 +173,7 @@
   }
 
   function draw({ ctx, mask, progress, w, geometry, sharedRim }, colors) {
-    if (geometry && sharedRim) geometry.rim = colors.cyan;
+    if (geometry && sharedRim) geometry.rim = colors.outline;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
     const field = caches.get(mask),
@@ -202,7 +202,7 @@
         end = pts[pts.length - 1];
       if (Math.abs(end[1] - receiverY) < 0.1) bins[Math.floor(end[0] / 4)]++;
       ctx.globalAlpha = light * (0.38 + 0.62 * Math.sin((Math.PI * i) / 44)) * (i % 5 === 2 ? 0.88 : 0.23);
-      ctx.strokeStyle = i % 5 === 2 ? colors.orange : colors.cyan;
+      ctx.strokeStyle = i % 5 === 2 ? colors.rampNeutral : colors.rampLow;
       ctx.lineWidth = i % 5 === 2 ? Math.max(1.1, pitch * 0.01) : 0.85;
       ctx.beginPath();
       ctx.moveTo(...pts[0]);
@@ -210,9 +210,9 @@
       ctx.stroke();
     }
     ctx.globalAlpha = light * 0.62;
-    ctx.fillStyle = colors.cyanDim;
+    ctx.fillStyle = colors.rampNeutral;
     ctx.fillRect(0, receiverY, w, 1);
-    ctx.fillStyle = colors.orange;
+    ctx.fillStyle = colors.rampHigh;
     for (let i = 0; i < bins.length; i++)
       if (bins[i]) {
         ctx.globalAlpha = light * Math.min(1, 0.23 + bins[i] * 0.16);

@@ -54,6 +54,11 @@
     return `rgba(${mixRgb(a, b, t).join(", ")}, ${alpha})`;
   }
 
+  function signedFieldColor(value, magnitude, alpha) {
+    const endpoint = value < 0 ? COLORS.rampLow : COLORS.rampHigh;
+    return mixColor(COLORS.rampNeutral, endpoint, magnitude, alpha);
+  }
+
   function legendNumber(value) {
     if (value === 0) return "0";
     return Math.abs(value) < 0.001 ? value.toExponential(1) : String(Number(value.toPrecision(3)));
@@ -472,9 +477,9 @@
   function temperatureColor(level, exterior) {
     const split = exterior ? 0.46 : 0.48;
     if (level < split) {
-      return mixColor(COLORS.blue, COLORS.cyan, level / split, exterior ? level * 0.46 : 0.28 + level * 0.62);
+      return mixColor(COLORS.rampLow, COLORS.rampNeutral, level / split, exterior ? level * 0.46 : 0.28 + level * 0.62);
     }
-    return mixColor(COLORS.cyan, COLORS.orange, (level - split) / (1 - split),
+    return mixColor(COLORS.rampNeutral, COLORS.rampHigh, (level - split) / (1 - split),
       exterior ? 0.24 + level * 0.62 : 0.58 + level * 0.38);
   }
 
@@ -494,7 +499,7 @@
     env.legend = temperatureLegend(false);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.active, steadyEdge: true,
-      rim: env.sharedRim ? COLORS.orange : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -599,7 +604,7 @@
     env.legend = temperatureLegend(true);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.heater, edgeWidth: wallLineWidth,
-      rim: env.sharedRim ? mixRgb(COLORS.cyan, COLORS.orange, state.sourceTemperature) : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -630,7 +635,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => mixColor(COLORS.cyan, COLORS.orange, state.sourceTemperature, 0.56)
+      () => rgba(COLORS.outline, 0.56)
     );
     ctx.restore();
     return `EXPLICIT HEAT EQUATION · NUMERAL-SHAPED DIRICHLET HEATERS\nα ${state.diffusivityM2S.toExponential(1)} m²/s · t ${(progress * 60).toFixed(1)} s · THEATER ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / state.temperature.length).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
@@ -729,7 +734,7 @@
     }
     const scale = Math.max(0.018, maximumDisplacement * 0.72);
     env.legend = signedLegend("Wave displacement (model)", scale,
-      [[0, rgba(COLORS.violet, 0.73)], [0.5, rgba(COLORS.cyan, 0.06)], [1, rgba(COLORS.cyan, 0.73)]],
+      [[0, rgba(COLORS.rampLow, 0.73)], [0.5, rgba(COLORS.rampNeutral, 0.06)], [1, rgba(COLORS.rampHigh, 0.73)]],
       "Distal launch · steep fronts brighten");
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
@@ -742,9 +747,7 @@
         const gradient = Math.hypot(east - displacement, south - displacement);
         const normalized = Core.clamp(Math.abs(displacement) / scale);
         const front = Core.clamp(gradient / scale);
-        ctx.fillStyle = displacement >= 0
-          ? rgba(COLORS.cyan, 0.06 + normalized * 0.67 + front * 0.18)
-          : rgba(COLORS.violet, 0.06 + normalized * 0.67 + front * 0.18);
+        ctx.fillStyle = signedFieldColor(displacement, normalized, 0.06 + normalized * 0.67 + front * 0.18);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
     }
@@ -1005,7 +1008,7 @@
     const metrics = externalWaveFieldMetrics(state);
     const scale = Math.max(0.006, metrics.maximum * 0.7);
     env.legend = signedLegend("Acoustic pressure (model)", scale,
-      [[0, rgba(COLORS.violet, 0.54)], [0.5, COLORS.ink], [1, rgba(COLORS.cyan, 0.54)]], source);
+      [[0, rgba(COLORS.rampLow, 0.54)], [0.5, rgba(COLORS.rampNeutral, 0.04)], [1, rgba(COLORS.rampHigh, 0.54)]], source);
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -1013,9 +1016,7 @@
         if (state.solid[index]) continue;
         const normalized = Core.clamp(Math.abs(state.current[index]) / scale);
         if (normalized < 0.012) continue;
-        ctx.fillStyle = state.current[index] >= 0
-          ? rgba(COLORS.cyan, 0.04 + normalized * 0.50)
-          : rgba(COLORS.violet, 0.04 + normalized * 0.50);
+        ctx.fillStyle = signedFieldColor(state.current[index], normalized, 0.04 + normalized * 0.50);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
       }
     }
@@ -1026,7 +1027,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => rgba(COLORS.paper, outlineAlpha)
+      () => rgba(COLORS.outline, outlineAlpha)
     );
     ctx.restore();
     return metrics;
@@ -1077,7 +1078,7 @@
     const state = waveScatteringState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.solid, edgeWidth: wallLineWidth,
-      rim: env.sharedRim ? COLORS.paper : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
     const secondsPerStep = 60 / state.totalSteps;
@@ -1398,8 +1399,8 @@
         excitationSum += excitation;
         recoverySum += recovery;
         const color = excitation > 0.48
-          ? mixColor(COLORS.violet, COLORS.orange, Core.smoothstep(0.48, 0.9, excitation), 0.4 + excitation * 0.56)
-          : mixColor(COLORS.cyanDim, COLORS.violet, recovery, 0.16 + recovery * 0.34);
+          ? mixColor(COLORS.rampNeutral, COLORS.rampHigh, Core.smoothstep(0.48, 0.9, excitation), 0.4 + excitation * 0.56)
+          : mixColor(COLORS.rampLow, COLORS.rampNeutral, recovery, 0.16 + recovery * 0.34);
         ctx.fillStyle = color;
         ctx.fillRect(gx * cellWidth, gy * cellHeight, cellWidth + 0.55, cellHeight + 0.55);
       }
@@ -1570,7 +1571,7 @@
     const state = reactionFieldState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.solid, edgeWidth: wallLineWidth,
-      rim: env.sharedRim ? COLORS.cyan : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -1589,8 +1590,8 @@
         if (state.u[index] > -0.35) excitedCells += 1;
         if (excitation < 0.04 && recovery < 0.12) continue;
         ctx.fillStyle = excitation > 0.48
-          ? mixColor(COLORS.violet, COLORS.orange, Core.smoothstep(0.48, 0.9, excitation), 0.12 + excitation * 0.38)
-          : mixColor(COLORS.cyanDim, COLORS.violet, recovery, recovery * 0.24);
+          ? mixColor(COLORS.rampNeutral, COLORS.rampHigh, Core.smoothstep(0.48, 0.9, excitation), 0.12 + excitation * 0.38)
+          : mixColor(COLORS.rampLow, COLORS.rampNeutral, recovery, recovery * 0.24);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
       }
     }
@@ -1609,7 +1610,7 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => rgba(COLORS.cyan, 0.54)
+      () => rgba(COLORS.outline, 0.54)
     );
     ctx.restore();
     const seedX = state.seedCell >= 0 ? state.seedCell % state.columns : -1;
@@ -1925,7 +1926,7 @@
     const state = aerodynamicsState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.solid, edgeWidth: wallLineWidth, steadyEdge: true,
-      rim: env.sharedRim ? COLORS.paper : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -1935,7 +1936,7 @@
     let maximumVorticity = 0;
     const swirlLimit = 0.035;
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
-      [[0, rgba(COLORS.cyan, 0.5)], [0.5, COLORS.ink], [1, rgba(COLORS.orange, 0.54)]],
+      [[0, rgba(COLORS.rampLow, 0.5)], [0.5, rgba(COLORS.rampNeutral, 0.05)], [1, rgba(COLORS.rampHigh, 0.54)]],
       "Speed also brightens the field");
     prepareScene(env, "aerodynamics");
 
@@ -1953,9 +1954,8 @@
         maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
         const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
         const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
-        ctx.fillStyle = vorticity >= 0
-          ? rgba(COLORS.orange, intensity * 0.54 + speed * 0.65)
-          : rgba(COLORS.cyan, intensity * 0.5 + speed * 0.65);
+        const alpha = intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65;
+        ctx.fillStyle = signedFieldColor(vorticity, intensity, alpha);
         ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.4, cellHeight + 0.4);
       }
     }
@@ -1972,7 +1972,7 @@
           if (state.solid[neighbor]) continue;
           wallSpeed = Math.max(wallSpeed, Math.hypot(state.velocityX[neighbor], state.velocityY[neighbor]));
         }
-        return rgba(COLORS.paper, 0.13 + Core.clamp(wallSpeed / 0.07) * 0.3);
+        return rgba(COLORS.outline, 0.13 + Core.clamp(wallSpeed / 0.07) * 0.3);
       }
     );
     const streamlineSeeds = Array.from({ length: 27 }, (_, index) => ({
@@ -1991,7 +1991,7 @@
         return result.points;
       },
       lineWidth: 0.8,
-      strokeStyle: (index) => index % 6 === 0 ? rgba(COLORS.orange, 0.42) : rgba(COLORS.paper, 0.16)
+      strokeStyle: (index) => index % 6 === 0 ? rgba(COLORS.rampNeutral, 0.42) : rgba(COLORS.paper, 0.16)
     });
     simulationTelemetry.aerodynamics = { streamlineSeedCount: streamlineSeeds.length, streamlineEndings: endings };
     ctx.restore();
@@ -2310,12 +2310,12 @@
     let maximumVorticity = 0;
     const swirlLimit = 0.026;
     const channels = hex => [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16));
-    const slow = channels(COLORS.cyanDim);
-    const clockwise = channels(COLORS.orange);
-    const counterclockwise = channels(COLORS.cyan);
+    const slow = channels(COLORS.rampNeutral);
+    const clockwise = channels(COLORS.rampHigh);
+    const counterclockwise = channels(COLORS.rampLow);
     const speedHighlight = channels(COLORS.paper);
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
-      [[0, COLORS.cyan], [0.5, COLORS.cyanDim], [1, COLORS.orange]],
+      [[0, COLORS.rampLow], [0.5, COLORS.rampNeutral], [1, COLORS.rampHigh]],
       "Speed also brightens the field");
     if (!state.field) {
       const canvas = document.createElement("canvas");
@@ -2363,7 +2363,7 @@
     ctx.restore();
 
     const wallColor = cell => rgba(
-      COLORS.cyan,
+      COLORS.outline,
       0.36 + Core.clamp(Math.hypot(state.velocityX[cell], state.velocityY[cell]) / 0.065) * 0.34
     );
     ctx.lineWidth = wallLineWidth;
@@ -2398,11 +2398,11 @@
       const x = cell % state.columns;
       const y = Math.floor(cell / state.columns);
       if (state.inlet[cell] && !state.active[cell - state.columns]) {
-        ctx.strokeStyle = rgba(COLORS.cyan, 0.78);
+        ctx.strokeStyle = rgba(COLORS.rampLow, 0.78);
         line(ctx, x * cellWidth, y * cellHeight, (x + 1) * cellWidth, y * cellHeight);
       }
       if (state.outlet[cell] && !state.active[cell + state.columns]) {
-        ctx.strokeStyle = rgba(COLORS.orange, 0.78);
+        ctx.strokeStyle = rgba(COLORS.rampHigh, 0.78);
         line(ctx, x * cellWidth, (y + 1) * cellHeight, (x + 1) * cellWidth, (y + 1) * cellHeight);
       }
     }
@@ -2462,10 +2462,10 @@
         lineWidth: 1.15,
         strokeStyle: (index) => {
           if (index >= trunkSeedCount && index < trunkSeedCount + branchInletSeeds.length) {
-            return rgba(COLORS.orange, 0.62);
+            return rgba(COLORS.rampHigh, 0.62);
           }
-          if (index >= trunkSeedCount + branchInletSeeds.length) return rgba(COLORS.cyan, 0.5);
-          return index % 4 === 0 ? rgba(COLORS.orange, 0.68) : rgba(COLORS.paper, 0.42);
+          if (index >= trunkSeedCount + branchInletSeeds.length) return rgba(COLORS.rampLow, 0.5);
+          return index % 4 === 0 ? rgba(COLORS.rampNeutral, 0.68) : rgba(COLORS.paper, 0.42);
         }
       }
     );
@@ -5115,7 +5115,7 @@
   }
 
   function electrostaticFieldLayer(state, w, h) {
-    const stops = [COLORS.blue, COLORS.cyan, COLORS.orange];
+    const stops = [COLORS.rampLow, COLORS.rampNeutral, COLORS.rampHigh];
     const palette = stops.join(":");
     if (state.fieldLayer?.palette === palette) return state.fieldLayer;
 
@@ -5194,7 +5194,7 @@
     const state = electrostaticState(mask, seed, w, h);
     if (env.geometry) Object.assign(env.geometry, {
       grid: state, active: state.solid, edgeWidth: wallLineWidth,
-      rim: env.sharedRim ? COLORS.paper : null
+      rim: env.sharedRim ? COLORS.outline : null
     });
     const drive = Core.smoothstep(0.02, 0.72, progress);
     const appliedVoltage = 120 * drive;
@@ -5239,7 +5239,7 @@
           lineWidth: 0.9,
           strokeStyle: (index) => index % 5 === 0
             ? rgba(COLORS.paper, drive * 0.36)
-            : rgba(COLORS.cyan, drive * 0.29)
+            : rgba(COLORS.rampNeutral, drive * 0.29)
         }
       );
     }
@@ -5250,14 +5250,14 @@
       state.rows,
       cellWidth,
       cellHeight,
-      () => rgba(COLORS.paper, 0.29 + drive * 0.11)
+      () => rgba(COLORS.outline, 0.29 + drive * 0.11)
     );
     ctx.restore();
 
     const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage;
     env.legend = {
       title: "Electric field |E| (kV/m)",
-      stops: [[0, COLORS.ink], [0.25, rgba(COLORS.cyan, 0.19 * drive)], [1, rgba(COLORS.orange, 0.38 * drive)]],
+      stops: [[0, rgba(COLORS.rampLow, 0)], [0.25, rgba(COLORS.rampNeutral, 0.19 * drive)], [1, rgba(COLORS.rampHigh, 0.38 * drive)]],
       ticks: drive > 0 ? ["0", legendNumber(maximumFieldVPerM / 1000)] : ["0"],
       note: drive > 0 ? "Dark interiors are grounded" : "Boundary drive off"
     };
@@ -5345,7 +5345,7 @@
 
   const reactionKey = {
     title: "Reaction state",
-    keys: [["square", "cyanDim", "Rest"], ["square", "violet", "Recovery / onset"], ["square", "orange", "Excitation"]]
+    keys: [["square", "rampLow", "Rest"], ["square", "rampNeutral", "Recovery / onset"], ["square", "rampHigh", "Excitation"]]
   };
   const fractureKey = {
     title: "Cohesive fracture",
@@ -5378,7 +5378,7 @@
     },
     optics: {
       title: "Glass optics",
-      keys: [["line", "cyan", "Sample rays"], ["line", "cyanDim", "Receiver"], ["square", "orange", "Receiver hits"]]
+      keys: [["line", "rampLow", "Sample rays"], ["line", "rampNeutral", "Receiver"], ["square", "rampHigh", "Receiver hits"]]
     },
     pendulums: {
       title: "Pendulum linkage",
@@ -5392,7 +5392,7 @@
     },
     magneticfield: {
       title: "Magnetic polarity",
-      keys: [["square", "cyan", "Negative"], ["square", "orange", "Positive"], ["arrow", "paper", "Field direction"]],
+      keys: [["square", "rampLow", "Negative"], ["square", "rampHigh", "Positive"], ["arrow", "paper", "Field direction"]],
       note: "Hue: stray potential / spins · glow: relative field strength"
     },
     solidification: solidificationKey,
