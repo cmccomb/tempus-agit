@@ -4,7 +4,7 @@
 
 Choose an experiment to watch the digits act as an obstacle, a boundary, or part of the material. Each animation samples a single clock minute. Most show 14:48. Negative-Space Fracture shows 12:08 so you can see the surviving ligament before the plate separates.
 
-These 30 animations show the v0.9.1 development branch. The public v0.9.0 app includes 26 experiments. [Capture manifest](media/tempus-agit-animated-contact.manifest.md) · [Public v0.9.0 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0)
+These 30 animations show the v0.9.1 runtime. [Capture manifest](media/tempus-agit-animated-contact.manifest.md) · [Public v0.9.1 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1)
 
 [Heat, waves, and reaction](#heat-waves-and-reaction) · [Flow and materials](#flow-and-materials) · [Structures and motion](#structures-and-motion) · [Fields and optics](#fields-and-optics)
 

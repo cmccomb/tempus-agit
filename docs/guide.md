@@ -4,7 +4,7 @@
 
 ## Experiments
 
-The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [animated gallery](gallery.md) shows the current 30-mode v0.9.1 preview. Its [capture manifest](media/tempus-agit-animated-contact.manifest.md) identifies the exact preview source. [Public v0.9.0](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) ships 26 modes. [v0.9.0 guide](https://github.com/cmccomb/tempus-agit/tree/v0.9.0#readme)
+The [catalog](../src/modes.js) lists the modes, stable URL identifiers, and measured quantities for this checkout. The [animated gallery](gallery.md) shows the 30-mode v0.9.1 release. Its [capture manifest](media/tempus-agit-animated-contact.manifest.md) identifies the exact preview source. [Public v0.9.1](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1) ships all 30 modes. [v0.9.1 guide](https://github.com/cmccomb/tempus-agit/tree/v0.9.1#readme)
 
 | Family | Models |
 | --- | --- |
@@ -18,7 +18,7 @@ These real-time models reduce the governing physics for visualization and qualit
 
 ## Preview settings
 
-The v0.9.1 preview starts with all 30 modes enabled. **Select none** leaves the plain `HH MM` clock, and **Select all** restores the complete shuffle. The preview includes Mineral, Oxide, Nocturne, Blueprint, Verdigris, and Plum. Its color editor can adjust the numeral outline and physical color roles such as temperature, grains, and foam films. Palette and interval choices persist across launches.
+The v0.9.1 release starts with all 30 modes enabled. **Select none** leaves the plain `HH MM` clock, and **Select all** restores the complete shuffle. It includes Mineral, Oxide, Nocturne, Blueprint, Verdigris, and Plum. Its color editor can adjust the numeral outline and physical color roles such as temperature, grains, and foam films. Palette and interval choices persist across launches.
 
 ## Reproducible browser examples
 

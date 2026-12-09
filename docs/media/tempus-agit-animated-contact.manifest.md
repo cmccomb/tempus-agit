@@ -1,6 +1,6 @@
-# Tempus Agit v0.9.1 development preview captures
+# Tempus Agit v0.9.1 captures
 
-These visuals record the 30-mode development runtime. [Public v0.9.0](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) ships 26 experiments.
+These visuals record the 30-mode v0.9.1 runtime. [Public v0.9.1](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1) ships all 30 experiments.
 
 - Exact source: [a549116](https://github.com/cmccomb/tempus-agit/tree/a549116fde2097637c88de09993edf4a18f323ce)
 - Web runtime fingerprint: `10e2a2df86007143fd6f02b9acca7fa24ad1e3d719749a710aa73be0e3f13d8a`

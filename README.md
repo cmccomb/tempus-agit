@@ -2,13 +2,13 @@
 
 Tempus Agit is a clock whose digits shape live physics experiments. Watch waves scatter around the time, heat spread through its strokes, and loaded numerals crack.
 
-[Watch the development gallery](docs/gallery.md) · [Download the v0.9.0 Mac app](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0) · [Run this checkout in a browser](#run-in-a-browser)
+[Watch the gallery](docs/gallery.md) · [Download the v0.9.1 Mac app](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1) · [Run this checkout in a browser](#run-in-a-browser)
 
 <img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts travel downward and scatter around four clock digits">
 
 ## Experiments in motion
 
-Browse 30 experiments captured from the current v0.9.1 checkout. The public v0.9.0 download includes 26 experiments. [Development gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0)
+Browse 30 experiments captured from the v0.9.1 runtime. [Gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1)
 
 <a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 30 experiments in the current Tempus Agit preview, labeled by mode. Open the gallery to view an individual animation."></a>
 
@@ -16,7 +16,7 @@ Browse 30 experiments captured from the current v0.9.1 checkout. The public v0.9
 
 The public download is a standalone full-screen app for Apple silicon and Intel Macs running macOS 13 or later.
 
-1. Download the macOS universal ZIP from the [v0.9.0 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.0).
+1. Download the macOS universal ZIP from the [v0.9.1 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1).
 2. Unzip it, move **Tempus Agit.app** to Applications, and open it.
 
 The public app is signed locally and has no Apple notarization. If macOS prompts you on first launch, see [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).

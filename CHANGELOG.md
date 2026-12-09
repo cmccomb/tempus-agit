@@ -2,6 +2,7 @@
 
 ## 0.9.1
 
+- Added a native macOS application icon and its public square source artwork.
 - Expanded the current catalog from 26 to 30 experiments with numeral-driven acoustic waves, exterior soap-foam coarsening, and five soft-continuum mechanics modes, while retiring three superseded experiments.
 - Added a universal native macOS screen-saver bundle alongside the standalone display app, with asset validation, code-signature checks, and Intel/Apple-silicon CI coverage for both bundles.
 - Reworked Tempus Round geometry, voxel conversion, physical rims, and minute-boundary handoffs so compatible material and field boundaries remain legible through transitions.

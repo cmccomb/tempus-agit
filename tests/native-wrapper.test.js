@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "macos", "TempusAgitApp.swift"), "utf8");
 const info = fs.readFileSync(path.join(__dirname, "..", "macos", "Info.plist"), "utf8");
+const build = fs.readFileSync(path.join(__dirname, "..", "scripts", "build-macos.sh"), "utf8");
 
 test("native playback receipts use the bundle version", () => {
   assert.match(source, /object\(forInfoDictionaryKey: "CFBundleShortVersionString"\)/);
@@ -15,6 +16,13 @@ test("native window activation follows display mode", () => {
   assert.match(info, /<key>LSUIElement<\/key>\s*<false\/>/);
   assert.match(source, /if fullscreen \{\s+NSApp\.setActivationPolicy\(\.accessory\)/);
   assert.match(source, /\} else \{\s+NSApp\.setActivationPolicy\(\.regular\)/);
+});
+
+test("native app declares and stages its icon", () => {
+  assert.match(info, /<key>CFBundleIconFile<\/key>\s*<string>AppIcon<\/string>/);
+  assert.match(build, /macos\/AppIcon\.icns/);
+  assert.ok(fs.statSync(path.join(__dirname, "..", "macos", "AppIcon.icns")).size > 0);
+  assert.ok(fs.statSync(path.join(__dirname, "..", "assets", "app-icon.png")).size > 0);
 });
 
 test("native window exits on Escape or Command-Q", () => {
