@@ -26,6 +26,7 @@ lipo -create \
   -output "$app_dir/Contents/MacOS/TempusAgit"
 
 cp "$repo_dir/macos/Info.plist" "$app_dir/Contents/Info.plist"
+cp "$repo_dir/macos/AppIcon.icns" "$app_dir/Contents/Resources/AppIcon.icns"
 cp "$repo_dir/index.html" "$repo_dir/styles.css" "$app_dir/Contents/Resources/web/"
 cp "$repo_dir/fonts/tempus-round/TempusRound-Regular.ttf" "$app_dir/Contents/Resources/web/fonts/tempus-round/"
 cp "$repo_dir"/src/*.js "$app_dir/Contents/Resources/web/src/"

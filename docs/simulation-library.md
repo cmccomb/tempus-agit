@@ -19,7 +19,7 @@ Review and capture use the catalog order unless an explicit comma-separated mode
 
 Default previews use 12:34 on January 1, 2026 in America/New_York. Set the browser context time zone as well as the start timestamp. Solver seeds include the local minute and its UTC offset. Warm up inside the minute, wait for playback readiness, and pin each recorded frame with the app's capture hook. Capture transitions use the same time zone for both the browser and the Node clock formatter when choosing a rollover.
 
-The [v0.9.1 development gallery](gallery.md) uses the same mode IDs with an explicit fixed clock and recorded runtime fingerprint. The [capture manifest](media/tempus-agit-animated-contact.manifest.md) records its per-mode sampler and byte hashes.
+The [v0.9.1 gallery](gallery.md) uses the same mode IDs with an explicit fixed clock and recorded runtime fingerprint. The [capture manifest](media/tempus-agit-animated-contact.manifest.md) records its per-mode sampler and byte hashes.
 
 ## Follow-up priorities
 

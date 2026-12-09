@@ -50,6 +50,8 @@ jobs:
       - run: npm run build:saver
       - run: |
           codesign --verify --deep --strict "build/Tempus Agit.app"
+          test -f "build/Tempus Agit.app/Contents/Resources/AppIcon.icns"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' 'build/Tempus Agit.app/Contents/Info.plist')" = "AppIcon"
           test "$(lipo -archs 'build/Tempus Agit.app/Contents/MacOS/TempusAgit' | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
           codesign --verify --deep --strict "build/Tempus Agit.saver"
           test "$(lipo -archs 'build/Tempus Agit.saver/Contents/MacOS/TempusAgitScreenSaver' | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
