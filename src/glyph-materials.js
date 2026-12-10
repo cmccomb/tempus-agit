@@ -36,6 +36,12 @@
         localContours, cols * cell, rows * cell, cols, rows, Boolean(mask.exterior)
       )
       : null;
+    if (mesh) {
+      mesh.localContours = mesh.contours;
+      mesh.contours = mask.contours;
+      mesh.originX = originX;
+      mesh.originY = originY;
+    }
     const ids = new Int32Array(rows * cols).fill(-1);
     const cells = [];
     for (let r = 1; r < rows - 1; r++)
@@ -212,7 +218,7 @@
       fieldX: new Float64Array(count),
       fieldY: new Float64Array(count),
       layer,
-      image: layer.getContext("2d").createImageData(columns, rows),
+      image: layer.getContext("2d", { willReadFrequently: true }).createImageData(columns, rows),
       solvedChanges: -1,
       solvedTime: -1,
       referencePotential: 0,
@@ -584,10 +590,7 @@
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    ctx.save();
-    root.NumeralGeometry.clip(ctx, mask, w, h, true);
-    ctx.drawImage(field.layer, 0, 0, w, h);
-    ctx.restore();
+    root.NumeralGeometry.paintConformingRaster(ctx, field.layer, field.mesh, w, h);
     const moments = geo.glyphs.map(() => 0);
     const sites = geo.glyphs.map(() => 0);
     let totalMoment = 0;
@@ -608,29 +611,15 @@
     const rfimGrid = state.magnet.grid;
     ctx.save();
     ctx.globalAlpha = 0.3;
+    const spinTints = new Array(rfimGrid.mesh.active.length);
     respondingSpins.forEach((spin, index) => {
       const { row, col } = rfimGrid.cells[index];
       const meshCell = row * rfimGrid.cols + col;
-      ctx.fillStyle = state.tints[Math.max(0, Math.min(256, Math.round((1 + spin) * 128)))];
-      const elements = rfimGrid.mesh?.elements[meshCell];
-      if (!elements?.length) {
-        ctx.fillRect(
-          rfimGrid.originX + col * rfimGrid.cell,
-          rfimGrid.originY + row * rfimGrid.cell,
-          rfimGrid.cell,
-          rfimGrid.cell
-        );
-        return;
-      }
-      ctx.beginPath();
-      for (const triangle of elements) {
-        ctx.moveTo(rfimGrid.originX + triangle[0].x, rfimGrid.originY + triangle[0].y);
-        ctx.lineTo(rfimGrid.originX + triangle[1].x, rfimGrid.originY + triangle[1].y);
-        ctx.lineTo(rfimGrid.originX + triangle[2].x, rfimGrid.originY + triangle[2].y);
-        ctx.closePath();
-      }
-      ctx.fill();
+      spinTints[meshCell] = state.tints[Math.max(0, Math.min(256, Math.round((1 + spin) * 128)))];
     });
+    root.NumeralGeometry.paintConformingCells(
+      ctx, rfimGrid.mesh, cell => spinTints[cell], rfimGrid.originX, rfimGrid.originY
+    );
     ctx.restore();
 
     let fieldLineCount = 0;

@@ -97,9 +97,10 @@
     requestAnimationFrame(animate);
   }
   // Give the first simulation frame the same glyphs as the on-screen clock.
-  let roundFontReady = false;
   document.fonts.load(`400 1em ${clockFont}`, "0123456789").then(faces => {
-    roundFontReady = faces.some(face => face.family.replace(/["']/g, "") === "Tempus Round");
+    if (!faces.some(face => face.family.replace(/["']/g, "") === "Tempus Round")) {
+      console.warn("Tempus Round could not load. The canonical numeral geometry remains active.");
+    }
   }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
@@ -707,6 +708,7 @@
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
+    let canonicalContours = null;
 
     let left = width;
     let right = 0;
@@ -757,6 +759,7 @@
     }
 
     function contains(x, y) {
+      if (canonicalContours) return NumeralGeometry.contains(x, y, canonicalContours);
       const px = Math.floor(x);
       const py = Math.floor(y);
       if (px < 0 || px >= width || py < 0 || py >= height) return false;
@@ -776,10 +779,28 @@
     const middleAscent = maskCtx.measureText(text).actualBoundingBoxAscent;
     maskCtx.textBaseline = "alphabetic";
     const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
-    const contours = roundFontReady ? NumeralGeometry.contours(slots, fontSize, baseline) : null;
+    const contours = NumeralGeometry.contours(slots, fontSize, baseline);
+    canonicalContours = contours;
+    const contourPoints = contours.flat();
+    if (contourPoints.length) {
+      const xs = contourPoints.map(point => point.x);
+      const ys = contourPoints.map(point => point.y);
+      Object.assign(bounds, {
+        left: Math.min(...xs), right: Math.max(...xs),
+        top: Math.min(...ys), bottom: Math.max(...ys)
+      });
+      bounds.width = bounds.right - bounds.left;
+      bounds.height = bounds.bottom - bounds.top;
+      bounds.cx = (bounds.left + bounds.right) * 0.5;
+      bounds.cy = (bounds.top + bounds.bottom) * 0.5;
+    }
+    maskCtx.clearRect(0, 0, width, height);
+    maskCtx.fillStyle = "#fff";
+    NumeralGeometry.trace(maskCtx, contours, width, height);
+    maskCtx.fill("evenodd");
     maskCache = {
       canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
-      voxels: roundFontReady ? digitAtlas.layout(slots, fontSize, baseline) : null,
+      voxels: digitAtlas.layout(slots, fontSize, baseline),
       font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
     };
     currentMaskKey = key;

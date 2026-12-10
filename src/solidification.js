@@ -352,7 +352,7 @@
     const cellCanvas = document.createElement("canvas");
     cellCanvas.width = grid.cols;
     cellCanvas.height = grid.rows;
-    const cells = cellCanvas.getContext("2d");
+    const cells = cellCanvas.getContext("2d", { willReadFrequently: true });
     const pixels = cells.createImageData(grid.cols, grid.rows);
     const layerCanvas = document.createElement("canvas");
     layerCanvas.width = Math.ceil(grid.cols * grid.cell);
@@ -398,6 +398,10 @@
     }
     const { state, view, sheen } = instance;
     const { grid, time, liquidus, orientations, labels, parent, edges, sites, counters } = state;
+    if (env.geometry) {
+      env.geometry.domainMesh = grid.mesh;
+      env.geometry.wall = null;
+    }
     const t = 60 * progress;
     const palette = [colors.liquidHot, colors.liquidCool, colors.grainAccent,
       colors.grainBoundary, colors.phaseFront].join(":");
@@ -465,7 +469,9 @@
       layer.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
       layer.save();
       layer.translate(-x, -y);
-      layer.drawImage(cells.canvas, x, y, grid.cols * grid.cell, grid.rows * grid.cell);
+      root.NumeralGeometry.paintConformingRaster(
+        layer, cells.canvas, grid.mesh, grid.cols * grid.cell, grid.rows * grid.cell, x, y
+      );
       const front = new Path2D(),
         boundaries = new Path2D();
       let boundaryEdges = 0;
@@ -480,6 +486,9 @@
         path.lineTo(edge.x + edge.dx, edge.y + edge.dy);
         if (atBoundary) boundaryEdges++;
       }
+      layer.save();
+      root.NumeralGeometry.trace(layer, mask.contours, env.w, env.h, bath);
+      layer.clip("evenodd");
       layer.lineCap = "round";
       layer.strokeStyle = colors.grainBoundary;
       layer.globalAlpha = 0.9;
@@ -490,8 +499,7 @@
       layer.lineWidth = Math.max(1.05, grid.cell * 0.55);
       layer.stroke(front);
       layer.globalAlpha = 1;
-      layer.globalCompositeOperation = bath ? "destination-out" : "destination-in";
-      layer.drawImage(mask.canvas, 0, 0);
+      layer.restore();
       layer.restore();
 
       view.time = t;

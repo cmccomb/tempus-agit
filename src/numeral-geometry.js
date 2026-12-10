@@ -257,7 +257,10 @@
         }
       }
     }
-    return { columns, rows, cellWidth, cellHeight, active, full, area, elements, boundary, contours: loops, exterior };
+    return {
+      width, height, columns, rows, cellWidth, cellHeight,
+      active, full, area, elements, boundary, contours: loops, exterior
+    };
   }
 
   const conformingGridCache = new WeakMap();
@@ -298,6 +301,136 @@
   function conformingGrid(loops, width, height, columns, rows, exterior = false) {
     const pair = conformingGridPair(loops, width, height, columns, rows);
     return exterior ? pair.exterior : pair.material;
+  }
+
+  const rasterCaches = new WeakMap();
+
+  function rasterCache(mesh) {
+    let cache = rasterCaches.get(mesh);
+    if (cache) return cache;
+    const mask = document.createElement("canvas");
+    mask.width = mesh.columns;
+    mask.height = mesh.rows;
+    const maskContext = mask.getContext("2d");
+    const pixels = maskContext.createImageData(mesh.columns, mesh.rows);
+    for (let cell = 0; cell < mesh.full.length; cell++) {
+      if (mesh.full[cell]) pixels.data[cell * 4 + 3] = 255;
+    }
+    maskContext.putImageData(pixels, 0, 0);
+    const interior = document.createElement("canvas");
+    interior.width = mesh.columns;
+    interior.height = mesh.rows;
+    cache = { mask, interior, context: interior.getContext("2d", { willReadFrequently: true }) };
+    rasterCaches.set(mesh, cache);
+    return cache;
+  }
+
+  function traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY) {
+    ctx.moveTo(originX + triangle[0].x * scaleX, originY + triangle[0].y * scaleY);
+    ctx.lineTo(originX + triangle[1].x * scaleX, originY + triangle[1].y * scaleY);
+    ctx.lineTo(originX + triangle[2].x * scaleX, originY + triangle[2].y * scaleY);
+    ctx.closePath();
+  }
+
+  // Paint the Cartesian interior as complete control volumes, then paint every
+  // cut boundary volume from its actual triangles. Nothing is hidden by a
+  // glyph-shaped canvas clip: the visible edge is the mesh edge itself.
+  function paintConformingRaster(ctx, source, mesh, width = mesh.width, height = mesh.height,
+    originX = 0, originY = 0) {
+    if (!mesh || source.width !== mesh.columns || source.height !== mesh.rows) return false;
+    const cache = rasterCache(mesh);
+    cache.context.clearRect(0, 0, mesh.columns, mesh.rows);
+    cache.context.globalCompositeOperation = "source-over";
+    cache.context.drawImage(source, 0, 0);
+    cache.context.globalCompositeOperation = "destination-in";
+    cache.context.drawImage(cache.mask, 0, 0);
+    cache.context.globalCompositeOperation = "source-over";
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cache.interior, originX, originY, width, height);
+    ctx.restore();
+
+    const pixels = source.getContext("2d", { willReadFrequently: true })
+      .getImageData(0, 0, mesh.columns, mesh.rows).data;
+    const scaleX = width / mesh.width;
+    const scaleY = height / mesh.height;
+    let renderedElements = 0;
+    for (let cell = 0; cell < mesh.boundary.length; cell++) {
+      if (!mesh.boundary[cell]) continue;
+      const offset = cell * 4;
+      const alpha = pixels[offset + 3];
+      if (!alpha) continue;
+      ctx.fillStyle = `rgba(${pixels[offset]}, ${pixels[offset + 1]}, ${pixels[offset + 2]}, ${alpha / 255})`;
+      ctx.beginPath();
+      for (const triangle of mesh.elements[cell] || []) {
+        traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY);
+        renderedElements++;
+      }
+      ctx.fill();
+    }
+    mesh.renderedAsElements = true;
+    mesh.renderedBoundaryElementCount = renderedElements;
+    mesh.renderingModel = "full-control-volumes-plus-boundary-elements";
+    return true;
+  }
+
+  function paintConformingCells(ctx, mesh, styleAt, originX = 0, originY = 0,
+    width = mesh.width, height = mesh.height) {
+    const scaleX = width / mesh.width;
+    const scaleY = height / mesh.height;
+    let renderedElements = 0;
+    for (let cell = 0; cell < mesh.active.length; cell++) {
+      if (!mesh.active[cell]) continue;
+      const style = styleAt(cell);
+      if (!style) continue;
+      ctx.fillStyle = style;
+      if (mesh.full[cell]) {
+        const column = cell % mesh.columns;
+        const row = Math.floor(cell / mesh.columns);
+        ctx.fillRect(
+          originX + column * mesh.cellWidth * scaleX,
+          originY + row * mesh.cellHeight * scaleY,
+          mesh.cellWidth * scaleX,
+          mesh.cellHeight * scaleY
+        );
+        continue;
+      }
+      ctx.beginPath();
+      for (const triangle of mesh.elements[cell] || []) {
+        traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY);
+        renderedElements++;
+      }
+      ctx.fill();
+    }
+    mesh.renderedAsElements = true;
+    mesh.renderedBoundaryElementCount = renderedElements;
+    mesh.renderingModel = "full-control-volumes-plus-boundary-elements";
+    return true;
+  }
+
+  // Rectilinear apparatus extensions (headers, trunks, reservoirs) remain
+  // legitimate full grid cells. Draw only explicitly owned runs so they can
+  // join a conforming numeral mesh without a second clipping silhouette.
+  function paintGridRaster(ctx, source, region, columns, rows, width, height) {
+    const cellWidth = width / columns;
+    const cellHeight = height / rows;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (let row = 0; row < rows; row++) {
+      let start = -1;
+      for (let column = 0; column <= columns; column++) {
+        const active = column < columns && region[row * columns + column];
+        if (active && start < 0) start = column;
+        if (active || start < 0) continue;
+        ctx.drawImage(
+          source, start, row, column - start, 1,
+          start * cellWidth, row * cellHeight, (column - start) * cellWidth, cellHeight
+        );
+        start = -1;
+      }
+    }
+    ctx.restore();
   }
 
   function fitLattice(points, restX, restY, mask, step) {
@@ -365,6 +498,7 @@
   }
 
   root.NumeralGeometry = {
-    contours, proximity, trace, clip, contains, conformingGrid, conformingGridPair, fitLattice
+    contours, proximity, trace, clip, contains, conformingGrid, conformingGridPair, fitLattice,
+    paintConformingRaster, paintConformingCells, paintGridRaster
   };
 })(globalThis);

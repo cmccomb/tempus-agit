@@ -645,6 +645,10 @@
       domains.set(mask, instance);
     }
     const { foam, view } = instance;
+    if (env.geometry) {
+      env.geometry.domainMesh = foam.grid.mesh;
+      env.geometry.wall = null;
+    }
     let { lower, upper, fraction } = presentationSample(progress, stepsPerMinute, interpolate);
     const first = Math.max(0, lower - timeRadius);
     // An initial draw late in the minute catches up over a few live frames.
@@ -667,11 +671,12 @@
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    ctx.globalAlpha = 0.09;
+    root.NumeralGeometry.paintConformingCells(
+      ctx, foam.grid.mesh, () => colors.foamCell, foam.grid.originX, foam.grid.originY
+    );
     ctx.save();
     ctx.clip(view.domain, "evenodd");
-    ctx.globalAlpha = 0.09;
-    ctx.fillStyle = colors.foamCell;
-    ctx.fillRect(0, 0, env.w, env.h);
     ctx.globalAlpha = 0.78;
     ctx.lineWidth = Math.max(0.9, Math.min(1.2, foam.grid.cell * 0.24));
     ctx.strokeStyle = colors.foamFilm;

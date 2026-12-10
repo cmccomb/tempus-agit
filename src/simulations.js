@@ -92,14 +92,15 @@
       const canvas = document.createElement("canvas");
       canvas.width = state.columns;
       canvas.height = state.rows;
-      state.fieldLayers.set(name, { canvas, context: canvas.getContext("2d") });
+      state.fieldLayers.set(name, { canvas, context: canvas.getContext("2d", { willReadFrequently: true }) });
     }
     const layer = state.fieldLayers.get(name);
     layer.context.clearRect(0, 0, state.columns, state.rows);
     return layer;
   }
 
-  function paintFieldLayer(ctx, layer, width, height) {
+  function paintFieldLayer(ctx, layer, width, height, mesh = null) {
+    if (mesh && NumeralGeometry.paintConformingRaster(ctx, layer.canvas, mesh, width, height)) return;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(layer.canvas, 0, 0, width, height);
@@ -109,31 +110,26 @@
     return NumeralGeometry?.clip(ctx, mask, width, height, exterior) || false;
   }
 
+  function strokeNumeralBoundary(ctx, mask, width, height, style, lineWidth = wallLineWidth) {
+    ctx.save();
+    ctx.strokeStyle = style;
+    ctx.lineWidth = lineWidth;
+    NumeralGeometry.trace(ctx, mask.contours, width, height);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function buildMaskGrid(mask, w, h, columns = 96, rows = 54) {
-    if (mask.contours) {
-      const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows);
-      return { columns, rows, active: mesh.active, mesh };
-    }
-    const active = new Uint8Array(columns * rows);
-    for (let y = 0; y < rows; y += 1) {
-      for (let x = 0; x < columns; x += 1) {
-        const px = (x + 0.5) / columns * w;
-        const py = (y + 0.5) / rows * h;
-        active[y * columns + x] = mask.contains(px, py) ? 1 : 0;
-      }
-    }
-    return { columns, rows, active };
+    if (!mask.contours) throw new Error("Canonical numeral contours are required for simulation meshes");
+    const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows);
+    return { columns, rows, active: mesh.active, mesh };
   }
 
   function buildExteriorGrid(mask, w, h, columns, rows) {
-    if (mask.contours) {
-      const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows, true);
-      const solid = Uint8Array.from(mesh.active, value => Number(!value));
-      return { columns, rows, active: mesh.active, solid, mesh };
-    }
-    const { active: material } = buildMaskGrid(mask, w, h, columns, rows);
-    const active = Uint8Array.from(material, value => Number(!value));
-    return { columns, rows, active, solid: material, mesh: null };
+    if (!mask.contours) throw new Error("Canonical numeral contours are required for simulation meshes");
+    const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows, true);
+    const solid = Uint8Array.from(mesh.active, value => Number(!value));
+    return { columns, rows, active: mesh.active, solid, mesh };
   }
 
   function connectedGridComponents(active, columns, rows) {
@@ -504,10 +500,7 @@
         thermalLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
-    paintFieldLayer(ctx, thermalLayer, w, h);
-    ctx.restore();
+    paintFieldLayer(ctx, thermalLayer, w, h, state.mesh);
     const coordinates = (cell) => ({ x: cell % state.columns, y: Math.floor(cell / state.columns) });
     simulationTelemetry.thermal = {
       siteRule: "geodesic-double-sweep-tip-pairs",
@@ -614,19 +607,8 @@
         thermalFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
-    paintFieldLayer(ctx, thermalFieldLayer, w, h);
-    if (!env.sharedRim) drawGridBoundary(
-      ctx,
-      state.heater,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      () => rgba(COLORS.outline, 0.56)
-    );
-    ctx.restore();
+    paintFieldLayer(ctx, thermalFieldLayer, w, h, state.mesh);
+    if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.56));
     return `EXPLICIT HEAT EQUATION · NUMERAL-SHAPED DIRICHLET HEATERS\nα ${state.diffusivityM2S.toExponential(1)} m²/s · t ${(progress * 60).toFixed(1)} s · THEATER ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / state.temperature.length).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
 
@@ -746,10 +728,7 @@
         waveLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
-    paintFieldLayer(ctx, waveLayer, w, h);
-    ctx.restore();
+    paintFieldLayer(ctx, waveLayer, w, h, state.mesh);
     const siteTelemetry = state.intrinsicSites.sites.map((site) => {
       let componentEnergy = 0;
       let activeCellCount = 0;
@@ -1028,19 +1007,10 @@
         waveFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
-    paintFieldLayer(ctx, waveFieldLayer, w, h);
-    if (!env.geometry?.rim) drawGridBoundary(
-      ctx,
-      state.solid,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      () => rgba(COLORS.outline, outlineAlpha)
-    );
-    ctx.restore();
+    paintFieldLayer(ctx, waveFieldLayer, w, h, state.mesh);
+    if (!env.geometry?.rim) {
+      strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, outlineAlpha));
+    }
     return metrics;
   }
 
@@ -1409,10 +1379,7 @@
         reactionLayer.context.fillRect(gx, gy, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h);
-    paintFieldLayer(ctx, reactionLayer, w, h);
-    ctx.restore();
+    paintFieldLayer(ctx, reactionLayer, w, h, state.mesh);
     simulationTelemetry.reaction = {
       componentActiveCounts: state.componentStates.map((component) => component.activeCount),
       restartCounts: state.componentStates.map((component) => component.restartCount),
@@ -1615,19 +1582,8 @@
         reactionFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
-    paintFieldLayer(ctx, reactionFieldLayer, w, h);
-    if (!env.sharedRim) drawGridBoundary(
-      ctx,
-      state.solid,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      () => rgba(COLORS.outline, 0.54)
-    );
-    ctx.restore();
+    paintFieldLayer(ctx, reactionFieldLayer, w, h, state.mesh);
+    if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.54));
     const seedX = state.seedCell >= 0 ? state.seedCell % state.columns : -1;
     const seedY = state.seedCell >= 0 ? Math.floor(state.seedCell / state.columns) : -1;
     simulationTelemetry.reactionfield = {
@@ -1656,19 +1612,6 @@
   const LBM_EY = [0, 0, 1, 0, -1, 1, 1, -1, -1];
   const LBM_WEIGHT = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36];
   const LBM_OPPOSITE = [0, 3, 4, 1, 2, 7, 8, 5, 6];
-  function aerodynamicStreamlineClip(solid, columns, rows, cellWidth, cellHeight) {
-    const path = new Path2D();
-    for (let y = 0; y < rows; y += 1) {
-      let left = 0;
-      for (let x = 0; x <= columns; x += 1) {
-        if (x < columns && !solid[y * columns + x]) continue;
-        if (left < x) path.rect(left * cellWidth, y * cellHeight, (x - left) * cellWidth, cellHeight);
-        left = x + 1;
-      }
-    }
-    return path;
-  }
-
   function traceAerodynamicStreamline(seed, state, sampleVector, viewport, visits, visitId) {
     const { w, h, cellWidth, cellHeight } = viewport;
     const stepSize = Math.min(3, cellWidth * 0.5, cellHeight * 0.5);
@@ -1882,7 +1825,6 @@
         rows,
         solid,
         mesh,
-        streamlineClip: aerodynamicStreamlineClip(solid, columns, rows, w / columns, h / rows),
         streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
         nextPopulations: new Float32Array(populations.length),
@@ -1959,41 +1901,25 @@
     prepareScene(env, "aerodynamics");
 
     ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
-    for (let y = 1; y < state.rows - 1; y += 1) {
-      for (let x = 0; x < state.columns; x += 1) {
-        const cell = y * state.columns + x;
-        if (state.solid[cell]) continue;
-        const west = y * state.columns + (x + state.columns - 1) % state.columns;
-        const east = y * state.columns + (x + 1) % state.columns;
-        const north = (y - 1) * state.columns + x;
-        const south = (y + 1) * state.columns + x;
-        const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
-          - (state.velocityX[south] - state.velocityX[north]));
-        maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
-        const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
-        const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
-        const alpha = intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65;
-        ctx.fillStyle = signedFieldColor(vorticity, intensity, alpha);
-        ctx.fillRect(x * cellWidth, y * cellHeight, cellWidth + 0.4, cellHeight + 0.4);
-      }
+    NumeralGeometry.paintConformingCells(ctx, state.mesh, (cell) => {
+      const x = cell % state.columns;
+      const y = Math.floor(cell / state.columns);
+      if (y === 0 || y === state.rows - 1 || state.solid[cell]) return null;
+      const west = y * state.columns + (x + state.columns - 1) % state.columns;
+      const east = y * state.columns + (x + 1) % state.columns;
+      const north = (y - 1) * state.columns + x;
+      const south = (y + 1) * state.columns + x;
+      const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
+        - (state.velocityX[south] - state.velocityX[north]));
+      maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
+      const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
+      const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
+      const alpha = intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65;
+      return signedFieldColor(vorticity, intensity, alpha);
+    });
+    if (!env.sharedRim && !env.edgeContinuity) {
+      strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.38));
     }
-    if (!env.sharedRim && !env.edgeContinuity) drawGridBoundary(
-      ctx,
-      state.solid,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      (cell) => {
-        let wallSpeed = 0;
-        for (const neighbor of [cell - state.columns, cell + state.columns, cell - 1, cell + 1]) {
-          if (state.solid[neighbor]) continue;
-          wallSpeed = Math.max(wallSpeed, Math.hypot(state.velocityX[neighbor], state.velocityY[neighbor]));
-        }
-        return rgba(COLORS.outline, 0.13 + Core.clamp(wallSpeed / 0.07) * 0.3);
-      }
-    );
     const streamlineSeeds = Array.from({ length: 27 }, (_, index) => ({
       x: (index + 0.5) / 27 * w,
       y: 2
@@ -2001,7 +1927,8 @@
     const sampleVelocity = (x, y) => sampleLbmVelocity(state, x, y, w, h, (cell) => !state.solid[cell], true);
     const endings = { bottom: 0, top: 0, left: 0, right: 0, wall: 0, slow: 0, recirculation: 0, unavailable: 0, budget: 0 };
     state.streamlineVisits.fill(0);
-    ctx.clip(state.streamlineClip);
+    NumeralGeometry.trace(ctx, mask.contours, w, h, true);
+    ctx.clip("evenodd");
     drawIntegralCurves(ctx, streamlineSeeds, sampleVelocity, {
       trace: (start, index) => {
         const result = traceAerodynamicStreamline(start, state, sampleVelocity,
@@ -2403,7 +2330,7 @@
       const canvas = document.createElement("canvas");
       canvas.width = state.columns;
       canvas.height = state.rows;
-      const context = canvas.getContext("2d");
+      const context = canvas.getContext("2d", { willReadFrequently: true });
       state.field = { canvas, context, image: context.createImageData(state.columns, state.rows) };
     }
     const { canvas: fieldCanvas, context: fieldContext, image } = state.field;
@@ -2436,13 +2363,11 @@
       }
     }
     fieldContext.putImageData(image, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
     const { wall } = state.manifold;
-    ctx.save();
-    ctx.clip(wall.domainPath);
-    ctx.drawImage(fieldCanvas, 0, 0, w, h);
-    ctx.restore();
+    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.mesh, w, h);
+    NumeralGeometry.paintGridRaster(
+      ctx, fieldCanvas, state.manifoldCells, state.columns, state.rows, w, h
+    );
 
     const wallColor = cell => rgba(
       COLORS.outline,
@@ -5148,7 +5073,7 @@
     return electrostaticCache;
   }
 
-  function electrostaticFieldLayer(state, w, h) {
+  function electrostaticFieldLayer(state) {
     const stops = [COLORS.rampLow, COLORS.rampNeutral, COLORS.rampHigh];
     const palette = stops.join(":");
     if (state.fieldLayer?.palette === palette) return state.fieldLayer;
@@ -5158,7 +5083,7 @@
     const canvas = document.createElement("canvas");
     canvas.width = columns;
     canvas.height = rows;
-    const layer = canvas.getContext("2d");
+    const layer = canvas.getContext("2d", { willReadFrequently: true });
     const pixels = layer.createImageData(columns, rows);
 
     // Use the peak of the unit-voltage solve for every frame. The boundary
@@ -5176,24 +5101,7 @@
       pixels.data[offset + 3] = level * 255;
     }
     layer.putImageData(pixels, 0, 0);
-
-    // Smooth the field texture without leaking color into grounded cells.
-    const exterior = new Path2D();
-    const cellWidth = w / columns;
-    const cellHeight = h / rows;
-    exterior.rect(0, 0, w, h);
-    for (let y = 0; y < rows; y++) {
-      let start = -1;
-      for (let x = 0; x <= columns; x++) {
-        if (x < columns && solid[y * columns + x]) {
-          if (start === -1) start = x;
-        } else if (start !== -1) {
-          exterior.rect(start * cellWidth, y * cellHeight, (x - start) * cellWidth, cellHeight);
-          start = -1;
-        }
-      }
-    }
-    state.fieldLayer = { palette, canvas, exterior };
+    state.fieldLayer = { palette, canvas };
     return state.fieldLayer;
   }
 
@@ -5234,16 +5142,11 @@
     const appliedVoltage = 120 * drive;
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
-    if (drive > 0) {
-      const { canvas, exterior } = electrostaticFieldLayer(state, w, h);
-      ctx.save();
-      clipNumeralGrid(ctx, mask, w, h, true);
-      ctx.clip(exterior, "evenodd");
-      ctx.imageSmoothingEnabled = true;
-      ctx.globalAlpha = 0.38 * drive;
-      ctx.drawImage(canvas, 0, 0, w, h);
-      ctx.restore();
-    }
+    const { canvas } = electrostaticFieldLayer(state);
+    ctx.save();
+    ctx.globalAlpha = 0.38 * drive;
+    NumeralGeometry.paintConformingRaster(ctx, canvas, state.mesh, w, h);
+    ctx.restore();
     prepareScene(env, "electrostatics");
 
     const seeds = [];
@@ -5279,15 +5182,9 @@
         }
       );
     }
-    if (!env.sharedRim) drawGridBoundary(
-      ctx,
-      state.solid,
-      state.columns,
-      state.rows,
-      cellWidth,
-      cellHeight,
-      () => rgba(COLORS.outline, 0.29 + drive * 0.11)
-    );
+    if (!env.sharedRim) {
+      strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.29 + drive * 0.11));
+    }
     ctx.restore();
 
     const maximumFieldVPerM = state.maximumFieldGradient * appliedVoltage;
@@ -5431,13 +5328,19 @@
     const key = Object.hasOwn(keyedLegends, id) ? keyedLegends[id] : null;
     env.legend = key ? { ...key, keys: key.keys.map(([shape, color, label]) => [shape, COLORS[color], label]) } : null;
     const readout = DRAWERS[id](env);
-    const geometryModel = env.geometry?.domainMesh ? "single-boundary-conforming-control-volume-mesh"
+    const domainMesh = env.geometry?.domainMesh;
+    const geometryModel = domainMesh?.renderedAsElements ? "single-boundary-conforming-control-volume-mesh"
+      : domainMesh ? "unverified-grid-domain"
       : env.geometry?.mesh ? "single-solver-render-structural-mesh"
         : env.geometry?.continuum || env.geometry?.contourLoops || env.geometry?.wall
           ? "single-canonical-contour-domain" : "single-proxy-apparatus";
     simulationTelemetry[id] = {
       ...(simulationTelemetry[id] || {}),
       geometryModel,
+      conformingBoundaryCellCount: domainMesh
+        ? domainMesh.boundary.reduce((sum, value) => sum + value, 0) : 0,
+      conformingBoundaryElementCount: domainMesh?.renderedBoundaryElementCount || 0,
+      meshRendering: domainMesh?.renderingModel || null,
       duplicateDisplayMesh: false,
       cartesianGridOverlay: false
     };

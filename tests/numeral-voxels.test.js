@@ -110,6 +110,33 @@ test("one conforming control-volume mesh owns both field values and the exact nu
   assert.deepEqual(exterior.contours, outline);
 });
 
+test("every canonical digit keeps rounded curves and complementary boundary elements", () => {
+  for (const char of "0123456789") {
+    const outline = contours([{ char, left: 23.25, index: 0 }], 240, 270.5);
+    let gradualTurns = 0;
+    for (const loop of outline) for (let index = 0; index < loop.length; index++) {
+      const a = loop[(index + loop.length - 1) % loop.length];
+      const b = loop[index];
+      const c = loop[(index + 1) % loop.length];
+      const ux = b.x - a.x, uy = b.y - a.y;
+      const vx = c.x - b.x, vy = c.y - b.y;
+      const turn = Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy));
+      if (turn > 1e-3 && turn < 0.35) gradualTurns++;
+    }
+    assert(gradualTurns > 25, `${char} lost its rounded contour sampling`);
+
+    const interior = conformingGrid(outline, 300, 300, 60, 60);
+    const exterior = conformingGrid(outline, 300, 300, 60, 60, true);
+    const cutCells = interior.boundary.reduce((sum, value) => sum + value, 0);
+    assert(cutCells > 30, `${char} has no fitted boundary cells`);
+    for (let cell = 0; cell < interior.active.length; cell++) {
+      assert(Math.abs(interior.area[cell] + exterior.area[cell] - 1) < 2e-4, `${char}:${cell}`);
+      if (interior.boundary[cell]) assert(interior.elements[cell]?.length, `${char}:${cell} lacks material elements`);
+      if (exterior.boundary[cell]) assert(exterior.elements[cell]?.length, `${char}:${cell} lacks exterior elements`);
+    }
+  }
+});
+
 test("structural skin nodes fit the authored contour without inverting adjacent elements", () => {
   const outline = contours([{ char: "2", left: 20, index: 0 }], 280, 310);
   const step = 12;
