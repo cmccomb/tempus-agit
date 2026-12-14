@@ -341,40 +341,42 @@ try {
     throw new Error(`The internal wave domain must be quiet before its distal pulse: ${JSON.stringify(quietWave)}`);
   }
 
-  async function seismicPaint(mode, seconds) {
-    await visit(mode, seconds / 60, "08:08");
+  async function seismicPaint(mode, seconds, clock = "08:08") {
+    await visit(mode, seconds / 60, clock);
     return page.evaluate(() => new Promise(resolve => {
       const api = window.ChronoSimulations;
       const draw = api.draw;
       api.draw = (mode, env) => {
         const { ctx } = env;
-        const { fillRect, fill, moveTo, lineTo, createLinearGradient } = ctx;
-        const gradients = [], paths = [];
-        let path = [], mosaic = 0;
+        const { beginPath, clip, drawImage, fillRect, moveTo, lineTo } = ctx;
+        const paths = [];
+        let path = [], mosaic = 0, texture;
+        ctx.beginPath = () => { path = []; beginPath.call(ctx); };
+        ctx.clip = rule => { paths.push({ path, rule }); return clip.call(ctx, rule); };
+        ctx.drawImage = (...args) => { texture = args[0]; return drawImage.apply(ctx, args); };
         ctx.fillRect = (...args) => { mosaic++; return fillRect.apply(ctx, args); };
         ctx.moveTo = (x, y) => { path.push([[x, y]]); moveTo.call(ctx, x, y); };
         ctx.lineTo = (x, y) => { path.at(-1)?.push([x, y]); lineTo.call(ctx, x, y); };
-        ctx.fill = rule => { paths.push({ path, rule }); return fill.call(ctx, rule); };
-        ctx.createLinearGradient = (...args) => {
-          path = [];
-          const gradient = createLinearGradient.apply(ctx, args);
-          const add = gradient.addColorStop.bind(gradient);
-          const stops = [];
-          gradients.push(stops);
-          gradient.addColorStop = (at, color) => { stops.push([at, color]); add(at, color); };
-          return gradient;
-        };
         let readout;
         try {
           readout = draw(mode, env);
         } finally {
-          Object.assign(ctx, { fillRect, fill, moveTo, lineTo, createLinearGradient });
+          Object.assign(ctx, { beginPath, clip, drawImage, fillRect, moveTo, lineTo });
           api.draw = draw;
         }
         const shape = window.ChronoTransitions.capture(env);
-        const loops = shape.loops.map(loop => ({ ...loop, points: loop.points.map(p => [p.x + p.dx, p.y + p.dy]) }));
-        resolve({ paths, gradients, mosaic, loops, continuum: shape.continuum, cells: Boolean(shape.cells),
-          legend: env.legend, colors: api.COLORS, motion: api.getTelemetry(mode) });
+        const loops = shape.loops.map(loop => ({
+          slot: loop.slot, hole: loop.hole,
+          rest: loop.points.map(p => [p.x, p.y]),
+          points: loop.points.map(p => [p.x + p.dx, p.y + p.dy])
+        }));
+        const pixels = texture.getContext("2d").getImageData(0, 0, texture.width, texture.height).data;
+        const colorsUsed = new Set();
+        for (let i = 0; i < pixels.length; i += 16) {
+          if (pixels[i + 3]) colorsUsed.add(pixels.slice(i, i + 4).join());
+        }
+        resolve({ paths, colorsUsed: colorsUsed.size, mosaic, loops, continuum: shape.continuum,
+          cells: Boolean(shape.cells), legend: env.legend, colors: api.COLORS, motion: api.getTelemetry(mode) });
         return readout;
       };
     }));
@@ -386,68 +388,65 @@ try {
   const reverse = await seismicPaint("seismic", 30.5);
   const fullPeriod = await seismicPaint("seismic", 31);
   const stress = await seismicPaint("softseismic", 30);
+  const mixed = await seismicPaint("seismic", 30, "12:47");
   const paintRgb = color => color.match(/[\d.]+/g).map(Number);
   const rgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
   const close = (actual, expected, tolerance = 1e-10) => Math.abs(actual - expected) <= tolerance;
-  for (const { motion, legend, colors, gradients, paths, loops, continuum, cells, mosaic } of [calm, forward, quarter, reverse, fullPeriod, stress]) {
-    const { panels, referenceHeight } = motion;
-    const expected = panels.map(({ slot }) => ({
-      path: loops.filter(loop => loop.slot === slot).map(loop => loop.points), rule: "evenodd" }));
+  for (const { motion, legend, colors, paths, loops, continuum, cells, mosaic } of [calm, forward, quarter, reverse, fullPeriod, stress, mixed]) {
+    const { panels } = motion;
+    const expected = [{ path: loops.map(loop => loop.points), rule: "evenodd" }];
     const extents = panels.map(({ slot }) => loops.filter(loop => loop.slot === slot)
       .flatMap(loop => loop.points.map(([x]) => x)));
     if (panels.length !== 4 || loops.length !== 4 || loops.some(loop => loop.hole)
         || !continuum || cells || mosaic || JSON.stringify(paths) !== JSON.stringify(expected)
         || extents.slice(1).some((xs, i) => Math.min(...xs) <= Math.max(...extents[i]))) {
-      throw new Error("The shear view must paint its captured moving skin and counters with four clear digit slots");
+      throw new Error("The shake table must paint its captured moving skin with four clear digit slots");
     }
-    if (motion.driveFrequencyHz !== 1 || !close(motion.freeDecayFrequencyHz, 0.93 * Math.sqrt(1 - 0.08 ** 2))
-        || panels.some(p => p.foot !== 0 || !close(p.middle, p.tip / Math.SQRT2)
-          || !close(p.baseShear, -p.tip * Math.PI / 2 * referenceHeight / p.height)
-          || !close(p.middleShear, p.baseShear / Math.SQRT2) || !close(p.tipShear, 0))) {
-      throw new Error(`Incorrect shear mode shape or gradient: ${JSON.stringify(motion)}`);
+    // At the clamped foot, the material moves by the table displacement alone.
+    for (const { points, rest, slot } of loops) {
+      const base = Math.max(...rest.map(([, y]) => y));
+      if (rest.some(([x, y], i) => y === base
+        && (!close(points[i][0] - x, motion.baseShift) || !close(points[i][1], y)))) {
+        throw new Error(`Shake-table digit ${slot} slipped at its clamped foot`);
+      }
+    }
+    if (motion.driveFrequencyHz !== 1 || panels.some(p => !(p.frequency > 0) || !(p.participation > 0))) {
+      throw new Error(`Incorrect base drive or modal parameters: ${JSON.stringify(motion)}`);
     }
     if (motion.stressQuantity) continue;
     const ramp = [colors.rampLow, colors.rampNeutral, colors.rampHigh].map(rgb);
     if (legend.title !== "Lateral displacement (%H)" || legend.ticks[1] !== "0"
         || !legend.ticks[0].startsWith("≤ −") || !legend.ticks[2].startsWith("≥ +")
         || motion.signedColorQuantity !== "relativeDisplacement" || motion.signedColorNeutral !== 0
-        || !close(motion.signedColorRange, calm.motion.signedColorRange)
         || legend.stops.some(([at, color], i) => at !== i / 2
           || ramp[i].some((channel, c) => paintRgb(color)[c] !== channel))) {
       throw new Error(`The signed legend failed to retain a fixed neutral/negative/positive scale: ${JSON.stringify(legend)}`);
     }
-    for (const [i, stops] of gradients.entries()) {
-      for (const [at, color] of stops) {
-        const level = panels[i].tip * Math.sin(Math.PI / 2 * at) / motion.signedColorRange;
-        const magnitude = Math.min(1, Math.abs(level));
-        const endpoint = ramp[level < 0 ? 0 : 2];
-        const actual = paintRgb(color);
-        if (ramp[1].some((neutral, c) => !close(actual[c], Math.round(neutral + (endpoint[c] - neutral) * magnitude), 1))
-            || !close(actual[3], 0.22 + magnitude * 0.48, 0.001)) {
-          throw new Error(`Fill color disagrees with the signed displacement at z/H = ${at}`);
-        }
-      }
-    }
   }
 
   const a = forward.motion, b = quarter.motion, opposite = reverse.motion, c = fullPeriod.motion;
-  const qa = a.panels[1].tip, qb = b.panels[1].tip;
+  const samplePanel = a.panels[1], qa = samplePanel.displacement, qb = b.panels[1].displacement;
   const phaseLag = Math.atan2(a.baseDisplacement * qb - b.baseDisplacement * qa,
     a.baseDisplacement * qa + b.baseDisplacement * qb);
-  const predictedLag = Math.atan2(2 * 0.08 * 0.93, 0.93 ** 2 - 1);
+  const predictedLag = Math.atan2(2 * 0.08 * samplePanel.frequency, samplePanel.frequency ** 2 - 1);
+  const distinctModes = new Set(mixed.motion.panels.map(panel => panel.frequency.toFixed(2)));
+  const verticalMotion = mixed.loops.some(({ points, rest }) =>
+    points.some(([, y], i) => Math.abs(y - rest[i][1]) > 0.5));
   if (calm.motion.signedRelativeMin !== 0 || calm.motion.signedRelativeMax !== 0 || calm.motion.baseShift !== 0
+      || calm.colorsUsed !== 1 || forward.colorsUsed < 10 || reverse.colorsUsed < 10
       || !close(a.baseDisplacement, c.baseDisplacement) || !close(a.baseDisplacement, -opposite.baseDisplacement)
       || !close(Math.hypot(a.baseDisplacement, b.baseDisplacement), 0.11 / 240)
-      || a.signedRelativeMax <= 0.001 || opposite.signedRelativeMin >= -0.001
+      || !close(a.signedColorRange, calm.motion.signedColorRange) || !close(a.signedColorRange, opposite.signedColorRange)
       || !close(a.signedRelativeMax, -opposite.signedRelativeMin, 1e-7)
+      || !close(a.signedRelativeMin, -opposite.signedRelativeMax, 1e-7)
       || !close(a.signedRelativeMax, c.signedRelativeMax, 1e-7)
-      || !close(phaseLag, predictedLag, 0.08)
+      || !close(phaseLag, predictedLag, 0.08) || distinctModes.size !== 4 || !verticalMotion
       || stress.motion.stressQuantity !== "absoluteShearOverG" || stress.motion.stressMax <= 0
       || stress.legend.title !== "Shear stress |τ| / G"
       || JSON.stringify(stress.loops) !== JSON.stringify(forward.loops)) {
-    throw new Error(`Shake-table steady phase, sign, or readout failed: ${JSON.stringify({ a, opposite, phaseLag, predictedLag })}`);
+    throw new Error(`Shake-table steady phase, geometry, or color failed: ${JSON.stringify({ a, opposite, phaseLag, predictedLag, distinctModes: [...distinctModes], verticalMotion, colorsUsed: [calm.colorsUsed, forward.colorsUsed, reverse.colorsUsed] })}`);
   }
-  console.log(`Shake table: 1.000 Hz, phase lag ${phaseLag.toFixed(3)} rad (model ${predictedLag.toFixed(3)}), matching displacement and stress poses`);
+  console.log(`Shake table: 1.000 Hz, phase lag ${phaseLag.toFixed(3)} rad (model ${predictedLag.toFixed(3)}), independent digit modes and matching displacement and stress poses`);
 
   const substepSeconds = 30 + 1 / 240;
   const interpolated = (await seismicPaint("seismic", substepSeconds)).motion;
@@ -456,9 +455,10 @@ try {
   if (!close(interpolated.sampledSeconds, substepSeconds)
     || !close(interpolated.baseShift, stressInterpolated.baseShift)
     || close(interpolated.baseShift, a.baseShift)
-    || interpolated.panels.some(({ tip }, i) => !close(tip, (a.panels[i].tip + nextStep.panels[i].tip) / 2)
-      || !close(tip, stressInterpolated.panels[i].tip))
-    || interpolated.panels.every(({ tip }, i) => close(tip, a.panels[i].tip))) {
+    || interpolated.panels.some(({ displacement }, i) =>
+      !close(displacement, (a.panels[i].displacement + nextStep.panels[i].displacement) / 2)
+      || !close(displacement, stressInterpolated.panels[i].displacement))
+    || interpolated.panels.every(({ displacement }, i) => close(displacement, a.panels[i].displacement))) {
     throw new Error("Shake-table displacement and stress should share a changing pose between solver steps");
   }
 

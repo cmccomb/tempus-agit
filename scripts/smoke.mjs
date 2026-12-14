@@ -34,7 +34,7 @@ const solverSignatures = {
   solidification: "DIRECTIONAL SOLIDIFICATION",
   solidificationfield: "EXTERNAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",
-  seismic: "FIRST-MODE SHEAR CONTINUUM",
+  seismic: "NUMERAL PLANE-STRESS MODES",
   voidcompression: "NUMERAL VOIDS",
   voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
