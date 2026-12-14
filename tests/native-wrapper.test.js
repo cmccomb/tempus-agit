@@ -39,3 +39,10 @@ test("presenter mode parks a capture-visible window without activating it", () =
   assert.match(source, /appWindow\.allowsOffscreenPlacement = backgroundPresenterMode/);
   assert.match(source, /if !backgroundPresenterMode \{\s+NSApp\.activate/);
 });
+
+test("presenter mode keeps its capture host awake", () => {
+  assert.match(source, /ProcessInfo\.processInfo\.beginActivity\(/);
+  assert.match(source, /\.idleDisplaySleepDisabled/);
+  assert.match(source, /\.idleSystemSleepDisabled/);
+  assert.match(source, /ProcessInfo\.processInfo\.endActivity\(presenterPowerActivity\)/);
+});

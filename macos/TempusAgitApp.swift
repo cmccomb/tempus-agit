@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var window: TempusAgitWindow?
     private var webView: WKWebView?
     private var keyMonitor: Any?
+    private var presenterPowerActivity: NSObjectProtocol?
     private var nativeFullscreen = true
     private var windowedFrame: NSRect?
     private var presenterMode: Bool {
@@ -33,6 +34,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
 
         nativeFullscreen = !presenterMode
+        if presenterMode {
+            presenterPowerActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled],
+                reason: "Keep the Solstice presenter available for capture"
+            )
+        }
         NSApp.setActivationPolicy(presenterMode ? .regular : .accessory)
         NSApp.presentationOptions = presenterMode ? [] : [.autoHideDock, .autoHideMenuBar]
         installMainMenu()
@@ -153,6 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationWillTerminate(_ notification: Notification) {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let presenterPowerActivity {
+            ProcessInfo.processInfo.endActivity(presenterPowerActivity)
+        }
         NSCursor.unhide()
     }
 
