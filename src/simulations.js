@@ -1007,6 +1007,70 @@
     return metrics;
   }
 
+  function sampleExternalWave(state, x, y, width, height) {
+    const gx = Core.clamp(x / width * state.columns - 0.5, 0, state.columns - 1);
+    const gy = Core.clamp(y / height * state.rows - 0.5, 0, state.rows - 1);
+    const x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const x1 = Math.min(state.columns - 1, x0 + 1);
+    const y1 = Math.min(state.rows - 1, y0 + 1);
+    const tx = gx - x0, ty = gy - y0;
+    let value = 0, weight = 0;
+    for (const [column, row, sampleWeight] of [
+      [x0, y0, (1 - tx) * (1 - ty)], [x1, y0, tx * (1 - ty)],
+      [x0, y1, (1 - tx) * ty], [x1, y1, tx * ty]
+    ]) {
+      const index = row * state.columns + column;
+      if (state.solid[index] || sampleWeight <= 0) continue;
+      value += state.current[index] * sampleWeight;
+      weight += sampleWeight;
+    }
+    return weight > 1e-8 ? value / weight : 0;
+  }
+
+  function drawConformingExternalWaveField(env, state, source) {
+    const { ctx, w, h, mask } = env;
+    const metrics = externalWaveFieldMetrics(state);
+    const scale = Math.max(0.006, metrics.maximum * 0.7);
+    env.legend = signedLegend("Acoustic pressure (model)", scale,
+      [[0, rgba(COLORS.rampLow, 0.54)], [0.5, rgba(COLORS.rampNeutral, 0.04)], [1, rgba(COLORS.rampHigh, 0.54)]], source);
+    const spacing = Math.max(11, Math.min(34, Math.min(w, h) / 30));
+    const meshKey = `${w}:${h}:${spacing.toFixed(3)}`;
+    if (!state.displayMesh || state.displayMesh.key !== meshKey) {
+      state.displayMesh = {
+        key: meshKey,
+        ...NumeralGeometry.conformingMesh(mask.contours, w, h, spacing, true)
+      };
+    }
+    const mesh = state.displayMesh;
+    const samples = Float32Array.from(mesh.nodes,
+      node => sampleExternalWave(state, node.x, node.y, w, h));
+    ctx.save();
+    clipNumeralGrid(ctx, mask, w, h, true);
+    for (const triangle of mesh.triangles) {
+      const value = (samples[triangle[0]] + samples[triangle[1]] + samples[triangle[2]]) / 3;
+      const normalized = Core.clamp(Math.abs(value) / scale);
+      const [a, b, c] = triangle.map(index => mesh.nodes[index]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(c.x, c.y);
+      ctx.closePath();
+      ctx.fillStyle = signedFieldColor(value, normalized, 0.025 + normalized * 0.55);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    for (const [aIndex, bIndex] of mesh.edges) {
+      const a = mesh.nodes[aIndex], b = mesh.nodes[bIndex];
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+    ctx.strokeStyle = rgba(COLORS.paper, 0.075);
+    ctx.lineWidth = Math.max(0.42, Math.min(0.72, spacing / 40));
+    ctx.stroke();
+    ctx.restore();
+    return { ...metrics, mesh };
+  }
+
   function waveScatteringState(mask, w, h, seed, progress) {
     const key = `${seed}:${w}:${h}`;
     if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
@@ -1103,13 +1167,13 @@
 
   function drawDrivenWave(env) {
     const { ctx, w, h, progress, mask, seed } = env;
-    prepareScene(env, "drivenwave");
+    prepareScene(env, "drivenwave", { gridAlpha: 0 });
     const state = drivenWaveState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      grid: state, active: state.solid, edgeWidth: wallLineWidth,
+      wall: mask, contourLoops: mask.contours, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
-    const metrics = drawExternalWaveField(env, state, "Vibrating numeral boundaries", 0.38);
+    const metrics = drawConformingExternalWaveField(env, state, "Vibrating numeral boundaries");
     const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.drivenwave = {
       sourceKind: "vibrating-numeral-boundary",
@@ -1130,9 +1194,14 @@
       openingEnergy: metrics.openingEnergy,
       solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
       boundaryEdgeCount: state.boundaryEdgeCount,
-      filledFontOverlay: false
+      filledFontOverlay: false,
+      renderingModel: "boundary-conforming-triangular-mesh",
+      cartesianGridVisible: false,
+      meshNodeCount: metrics.mesh.nodes.length,
+      meshTriangleCount: metrics.mesh.triangles.length,
+      meshContourNodeCount: metrics.mesh.contourNodeCount
     };
-    return `FDTD ACOUSTIC WAVE FIELD · VIBRATING NUMERAL BOUNDARIES · NO INCIDENT FRONT\nGRID ${state.columns}×${state.rows} · PERIOD ${(state.periodSteps * secondsPerStep).toFixed(1)} s · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE FIELD · VIBRATING NUMERAL BOUNDARIES · NO INCIDENT FRONT\nCONFORMING MESH ${metrics.mesh.triangles.length} TRIANGLES · PERIOD ${(state.periodSteps * secondsPerStep).toFixed(1)} s · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let reactionCache = null;

@@ -214,6 +214,11 @@ try {
     || drivenWave.openingEnergy <= 0
     || drivenWave.boundaryEdgeCount <= 0
     || drivenWave.filledFontOverlay !== false
+    || drivenWave.renderingModel !== "boundary-conforming-triangular-mesh"
+    || drivenWave.cartesianGridVisible !== false
+    || drivenWave.meshNodeCount <= 1000
+    || drivenWave.meshTriangleCount <= 1800
+    || drivenWave.meshContourNodeCount <= 100
     || !Number.isFinite(drivenWaveLate.maximumPressure)
     || !Number.isFinite(drivenWaveLate.energy)
     || drivenWaveLate.maximumPressure <= 0

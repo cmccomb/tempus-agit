@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
 require("../src/numeral-geometry.js");
 const { atlas } = require("../src/numeral-voxels.js");
-const { contours, proximity, gridContours, fitLattice } = globalThis.NumeralGeometry;
+const { contours, proximity, gridContours, fitLattice, conformingMesh } = globalThis.NumeralGeometry;
 
 function continuousContains(x, y, loops) {
   let inside = false;
@@ -127,6 +127,30 @@ test("structural skin nodes fit the authored contour without inverting adjacent 
   assert(result.fitted > 20);
   assert(result.minimumAreaRatio >= 0.34);
   assert(result.gapAfter < result.gapBefore * 0.55);
+});
+
+test("exterior triangular display meshes conform to the authored numeral boundary", () => {
+  const outline = contours([{ char: "8", left: 105, index: 0 }], 280, 315);
+  const mesh = conformingMesh(outline, 500, 360, 14, true);
+  assert(mesh.nodes.length > 1200);
+  assert(mesh.triangles.length > 2000);
+  assert(mesh.contourNodeCount > 80);
+  assert(mesh.boundaryEdges.length > 100);
+  for (const node of mesh.nodes.filter(point => point.boundary === "contour")) {
+    assert(proximity(node.x, node.y, outline).distance < 1e-7);
+  }
+  for (const triangle of mesh.triangles) {
+    const [a, b, c] = triangle.map(index => mesh.nodes[index]);
+    const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    assert(area > 1e-8, "mesh triangle must retain positive area");
+    const centroid = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
+    assert(!continuousContains(centroid.x, centroid.y, outline), "exterior mesh entered the numeral");
+  }
+  const obliqueEdges = mesh.edges.filter(([aIndex, bIndex]) => {
+    const a = mesh.nodes[aIndex], b = mesh.nodes[bIndex];
+    return Math.abs(a.x - b.x) > 1 && Math.abs(a.y - b.y) > 1;
+  });
+  assert(obliqueEdges.length > mesh.edges.length * 0.45, "mesh must read as triangular rather than Cartesian");
 });
 
 test("one has a visible right foot without changing its tabular advance", () => {

@@ -180,5 +180,136 @@
       gapBefore: originalGap / fitted, gapAfter: fittedGap / fitted };
   }
 
-  root.NumeralGeometry = { contours, proximity, trace, clip, gridContours, fitLattice };
+  function contains(x, y, loops) {
+    let inside = false;
+    for (const points of loops || []) {
+      for (let i = 0; i < points.length; i++) {
+        const a = points[i], b = points[(i + 1) % points.length];
+        if ((a.y > y) !== (b.y > y)
+          && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  // Clip a staggered triangular tessellation directly to the authored
+  // piecewise-linear numeral boundary. This is a display mesh: the field may
+  // still be solved on its own numerical discretization, but no Cartesian
+  // solver cells leak into the rendered geometry.
+  function conformingMesh(loops, width, height, spacing, exterior = false) {
+    if (!loops || !(width > 0) || !(height > 0) || !(spacing > 0)) return null;
+    const rowHeight = spacing * Math.sqrt(3) / 2;
+    const columnCount = Math.ceil(width / spacing) + 5;
+    const rowCount = Math.ceil(height / rowHeight) + 5;
+    const base = [];
+    let baseId = 0;
+    for (let row = -2; row < rowCount - 2; row++) {
+      const points = [];
+      const offset = (row & 1) ? spacing / 2 : 0;
+      for (let column = -2; column < columnCount - 2; column++) {
+        points.push({ id: baseId++, x: column * spacing + offset, y: row * rowHeight });
+      }
+      base.push(points);
+    }
+
+    const inDomain = point => {
+      const inFrame = point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height;
+      if (!inFrame) return false;
+      const inNumeral = contains(point.x, point.y, loops);
+      return exterior ? !inNumeral : inNumeral;
+    };
+    const nodes = [];
+    const triangles = [];
+    const nodeByKey = new Map();
+    const addNode = (key, point, boundary = null) => {
+      if (nodeByKey.has(key)) return nodeByKey.get(key);
+      const index = nodes.length;
+      nodes.push({ x: point.x, y: point.y, boundary });
+      nodeByKey.set(key, index);
+      return index;
+    };
+    const intersection = (a, b) => {
+      const key = `e:${Math.min(a.id, b.id)}:${Math.max(a.id, b.id)}`;
+      if (nodeByKey.has(key)) return nodeByKey.get(key);
+      let inside = a, outside = b;
+      if (!inDomain(inside)) [inside, outside] = [outside, inside];
+      for (let iteration = 0; iteration < 42; iteration++) {
+        const midpoint = { x: (inside.x + outside.x) / 2, y: (inside.y + outside.y) / 2 };
+        if (inDomain(midpoint)) inside = midpoint;
+        else outside = midpoint;
+      }
+      const point = { x: (inside.x + outside.x) / 2, y: (inside.y + outside.y) / 2 };
+      const contour = proximity(point.x, point.y, loops, spacing * 0.1);
+      const onFrame = Math.min(point.x, width - point.x, point.y, height - point.y) < 1e-6;
+      return addNode(key, point, onFrame ? "frame" : contour ? "contour" : "boundary");
+    };
+    let syntheticId = baseId;
+    const emit = (source, depth = 0) => {
+      const states = source.map(inDomain);
+      const center = {
+        id: syntheticId++,
+        x: source.reduce((sum, point) => sum + point.x, 0) / source.length,
+        y: source.reduce((sum, point) => sum + point.y, 0) / source.length
+      };
+      // A curved band can pass through a triangle without changing the state
+      // at its three corners. Split that local element around its centroid so
+      // the contour still terminates real mesh edges instead of being hidden
+      // later by a paint-only mask.
+      if (depth < 3 && states.every(state => state === states[0]) && inDomain(center) !== states[0]) {
+        for (let i = 0; i < source.length; i++) emit([source[i], source[(i + 1) % source.length], center], depth + 1);
+        return;
+      }
+      const clipped = [];
+      for (let i = 0; i < source.length; i++) {
+        const a = source[i], b = source[(i + 1) % source.length];
+        const aInside = inDomain(a), bInside = inDomain(b);
+        if (aInside && bInside) clipped.push({ point: b, index: null });
+        else if (aInside && !bInside) clipped.push({ point: null, index: intersection(a, b) });
+        else if (!aInside && bInside) {
+          clipped.push({ point: null, index: intersection(a, b) });
+          clipped.push({ point: b, index: null });
+        }
+      }
+      if (clipped.length < 3) return;
+      const polygon = clipped.map(({ point, index }) => index ?? addNode(`v:${point.id}`, point));
+      for (let i = 1; i < polygon.length - 1; i++) {
+        const triangle = [polygon[0], polygon[i], polygon[i + 1]];
+        const [a, b, c] = triangle.map(index => nodes[index]);
+        const doubleArea = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        const center = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
+        // Intersections can land on different facets of a tight curved turn.
+        // Do not bridge those facets with a chord through the excluded side.
+        if (Math.abs(doubleArea) > 1e-8 && inDomain(center)) {
+          triangles.push(doubleArea > 0 ? triangle : [triangle[0], triangle[2], triangle[1]]);
+        }
+      }
+    };
+    for (let row = 0; row < base.length - 1; row++) {
+      const upper = base[row], lower = base[row + 1];
+      for (let column = 0; column < upper.length - 1; column++) {
+        if ((row - 2) & 1) {
+          emit([upper[column], upper[column + 1], lower[column + 1]]);
+          emit([upper[column], lower[column + 1], lower[column]]);
+        } else {
+          emit([upper[column], upper[column + 1], lower[column]]);
+          emit([upper[column + 1], lower[column + 1], lower[column]]);
+        }
+      }
+    }
+    const edgeCounts = new Map();
+    for (const triangle of triangles) for (let i = 0; i < 3; i++) {
+      const a = triangle[i], b = triangle[(i + 1) % 3];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      edgeCounts.set(key, (edgeCounts.get(key) || 0) + 1);
+    }
+    const edges = [...edgeCounts.keys()].map(key => key.split(":").map(Number));
+    const boundaryEdges = [...edgeCounts.entries()].filter(([, count]) => count === 1)
+      .map(([key]) => key.split(":").map(Number));
+    return {
+      nodes, triangles, edges, boundaryEdges, spacing, rowHeight,
+      contourNodeCount: nodes.filter(node => node.boundary === "contour").length
+    };
+  }
+
+  root.NumeralGeometry = { contours, proximity, trace, clip, gridContours, fitLattice, conformingMesh };
 })(globalThis);
