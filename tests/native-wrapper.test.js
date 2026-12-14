@@ -29,3 +29,11 @@ test("native window exits on Escape or Command-Q", () => {
   assert.match(source, /event\.keyCode\s*==\s*53/);
   assert.match(source, /event\.modifierFlags\.contains\(\.command\).*charactersIgnoringModifiers\s*==\s*"q"/);
 });
+
+test("presenter mode parks a capture-visible window without activating it", () => {
+  assert.match(source, /object\(forInfoDictionaryKey: "TempusPresenterMode"\)/);
+  assert.match(source, /object\(forInfoDictionaryKey: "TempusPresenterBackground"\)/);
+  assert.match(source, /screen\.frame\.maxX - 1/);
+  assert.match(source, /appWindow\.allowsOffscreenPlacement = backgroundPresenterMode/);
+  assert.match(source, /if !backgroundPresenterMode \{\s+NSApp\.activate/);
+});
