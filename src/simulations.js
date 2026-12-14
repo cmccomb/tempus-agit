@@ -770,6 +770,23 @@
 
   let waveScatteringCache = null;
 
+  const INCIDENT_WAVE_DIRECTIONS = Object.freeze([
+    Object.freeze({ sourceEdge: "top", incidentDirection: "downward", propagationAxis: "vertical", axis: "y", sign: 1,
+      propagationVector: Object.freeze({ x: 0, y: 1 }) }),
+    Object.freeze({ sourceEdge: "right", incidentDirection: "leftward", propagationAxis: "horizontal", axis: "x", sign: -1,
+      propagationVector: Object.freeze({ x: -1, y: 0 }) }),
+    Object.freeze({ sourceEdge: "bottom", incidentDirection: "upward", propagationAxis: "vertical", axis: "y", sign: -1,
+      propagationVector: Object.freeze({ x: 0, y: -1 }) }),
+    Object.freeze({ sourceEdge: "left", incidentDirection: "rightward", propagationAxis: "horizontal", axis: "x", sign: 1,
+      propagationVector: Object.freeze({ x: 1, y: 0 }) })
+  ]);
+
+  function incidentWaveDirection(seed) {
+    const directionSelectionSeed = Core.hashString(`${seed}:external-wave-direction`);
+    const directionIndex = Math.floor(Core.random01(directionSelectionSeed) * INCIDENT_WAVE_DIRECTIONS.length);
+    return { ...INCIDENT_WAVE_DIRECTIONS[directionIndex], directionIndex, directionSelectionSeed };
+  }
+
   function createExternalWaveState(mask, w, h, key) {
     const columns = 224;
     const rows = Math.max(112, Math.round(columns * h / w));
@@ -884,17 +901,10 @@
     const farProbeCells = [];
     const openingProbeCells = [];
     const openingProbeMask = new Uint8Array(solid.length);
-    const topProbeCells = [];
-    const lowerProbeCells = [];
-    const topProbeRow = Math.min(rows - 2, 12);
-    const lowerProbeRow = Math.max(1, rows - 14);
     for (let cell = 0; cell < solid.length; cell += 1) {
       if (solid[cell]) continue;
-      const y = Math.floor(cell / columns);
       if (outside[cell] && distanceFromBoundary[cell] <= 2) nearProbeCells.push(cell);
       if (outside[cell] && distanceFromBoundary[cell] >= 18 && distanceFromBoundary[cell] <= 22) farProbeCells.push(cell);
-      if (outside[cell] && y === topProbeRow) topProbeCells.push(cell);
-      if (outside[cell] && y === lowerProbeRow) lowerProbeCells.push(cell);
     }
     for (const component of solidComponents) {
       const insetX = Math.max(2, Math.floor((component.maximumX - component.minimumX) * 0.18));
@@ -930,10 +940,6 @@
       farProbeCells,
       openingProbeCells,
       openingProbeMask,
-      topProbeCells,
-      lowerProbeCells,
-      topProbeRow,
-      lowerProbeRow,
       current: new Float32Array(solid.length),
       previous: new Float32Array(solid.length),
       next: new Float32Array(solid.length),
@@ -947,6 +953,54 @@
     let maximum = 0;
     for (const cell of cells) maximum = Math.max(maximum, Math.abs(field[cell]));
     return maximum;
+  }
+
+  function configureIncidentWave(state, seed) {
+    const direction = incidentWaveDirection(seed);
+    const propagationSpan = direction.axis === "y" ? state.rows : state.columns;
+    const transverseSpan = direction.axis === "y" ? state.columns : state.rows;
+    const sourceDepthCells = 3;
+    const entryProbeDistanceCells = 12;
+    const exitProbeDistanceCells = propagationSpan - 14;
+    const sourceMask = new Uint8Array(state.solid.length);
+    const sourceCells = [];
+    const entryProbeCells = [];
+    const exitProbeCells = [];
+    const inwardDistance = (x, y) => {
+      const coordinate = direction.axis === "y" ? y : x;
+      return direction.sign > 0 ? coordinate : propagationSpan - 1 - coordinate;
+    };
+    const coordinateAt = distance => direction.sign > 0 ? distance : propagationSpan - 1 - distance;
+
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      for (let x = 1; x < state.columns - 1; x += 1) {
+        const cell = y * state.columns + x;
+        if (state.solid[cell]) continue;
+        const distance = inwardDistance(x, y);
+        if (distance <= sourceDepthCells) {
+          sourceMask[cell] = 1;
+          sourceCells.push(cell);
+        }
+        if (!state.outside[cell]) continue;
+        if (distance === entryProbeDistanceCells) entryProbeCells.push(cell);
+        if (distance === exitProbeDistanceCells) exitProbeCells.push(cell);
+      }
+    }
+
+    return {
+      ...direction,
+      propagationSpan,
+      transverseSpan,
+      sourceDepthCells,
+      sourceMask,
+      sourceCells,
+      entryProbeCells,
+      exitProbeCells,
+      entryProbeDistanceCells,
+      exitProbeDistanceCells,
+      entryProbeCoordinate: coordinateAt(entryProbeDistanceCells),
+      exitProbeCoordinate: coordinateAt(exitProbeDistanceCells)
+    };
   }
 
   function stepExternalWave(state, sourceAtCell) {
@@ -1020,27 +1074,29 @@
     if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
       waveScatteringCache = {
         ...createExternalWaveState(mask, w, h, key),
-        topProbeFirstStep: null,
-        lowerProbeFirstStep: null
+        entryProbeFirstStep: null,
+        exitProbeFirstStep: null
       };
+      Object.assign(waveScatteringCache, configureIncidentWave(waveScatteringCache, seed));
     }
     const targetStep = Math.floor(Core.clamp(progress) * waveScatteringCache.totalSteps);
     while (waveScatteringCache.step < targetStep) {
       stepExternalWave(waveScatteringCache, (state, index, x, y, nextStep) => {
-        if (y > 3) return 0;
+        if (!state.sourceMask[index]) return 0;
         const first = (nextStep - 24) / 9;
         const second = (nextStep - 450) / 22;
         const source = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
           + 0.8 * (1 - 2 * second * second) * Math.exp(-second * second));
-        return source * (0.94 + 0.06 * Math.sin(x / state.columns * TAU * 3));
+        const transverse = state.axis === "y" ? x : y;
+        return source * (0.94 + 0.06 * Math.sin(transverse / state.transverseSpan * TAU * 3));
       });
-      if (waveScatteringCache.topProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.topProbeCells) > 0.0005) {
-        waveScatteringCache.topProbeFirstStep = waveScatteringCache.step;
+      if (waveScatteringCache.entryProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.entryProbeCells) > 0.0005) {
+        waveScatteringCache.entryProbeFirstStep = waveScatteringCache.step;
       }
-      if (waveScatteringCache.lowerProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.lowerProbeCells) > 0.0005) {
-        waveScatteringCache.lowerProbeFirstStep = waveScatteringCache.step;
+      if (waveScatteringCache.exitProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.exitProbeCells) > 0.0005) {
+        waveScatteringCache.exitProbeFirstStep = waveScatteringCache.step;
       }
     }
     waveScatteringCache.progress = progress;
@@ -1055,24 +1111,51 @@
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
-    const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
+    const directionLabel = `${state.incidentDirection[0].toUpperCase()}${state.incidentDirection.slice(1)}`;
+    const metrics = drawExternalWaveField(
+      env,
+      state,
+      `${directionLabel} pulses from ${state.sourceEdge} edge · rigid numeral scatterers`,
+      0.49
+    );
     const secondsPerStep = 60 / state.totalSteps;
+    const sourceBoundaryCellCounts = Object.fromEntries(
+      INCIDENT_WAVE_DIRECTIONS.map(({ sourceEdge }) => [sourceEdge, sourceEdge === state.sourceEdge ? state.sourceCells.length : 0])
+    );
     simulationTelemetry.wavescattering = {
-      sourceKind: "top-edge-incident-ricker",
-      sourceLocalization: "top-boundary-only",
-      topBoundarySourceCellCount: (state.columns - 2) * 3,
+      sourceKind: "edge-incident-ricker",
+      sourceLocalization: `${state.sourceEdge}-boundary-only`,
+      directionPolicy: "seeded-cardinal-edge-per-minute",
+      directionIndex: state.directionIndex,
+      directionSelectionSeed: state.directionSelectionSeed,
+      incidentDirection: state.incidentDirection,
+      sourceEdge: state.sourceEdge,
+      propagationAxis: state.propagationAxis,
+      propagationVector: state.propagationVector,
+      propagationSpanCells: state.propagationSpan,
+      transverseSpanCells: state.transverseSpan,
+      sourceDepthCells: state.sourceDepthCells,
+      sourceCellCount: state.sourceCells.length,
+      sourceBoundaryCellCounts,
+      topBoundarySourceCellCount: sourceBoundaryCellCounts.top,
       drivenDigitBoundaryCellCount: 0,
-      topProbeRow: state.topProbeRow,
-      lowerProbeRow: state.lowerProbeRow,
-      topProbeFirstArrivalSeconds: state.topProbeFirstStep == null ? null : state.topProbeFirstStep * secondsPerStep,
-      lowerProbeFirstArrivalSeconds: state.lowerProbeFirstStep == null ? null : state.lowerProbeFirstStep * secondsPerStep,
+      entryProbeAxis: state.axis === "y" ? "row" : "column",
+      entryProbeCoordinate: state.entryProbeCoordinate,
+      exitProbeCoordinate: state.exitProbeCoordinate,
+      entryProbeDistanceCells: state.entryProbeDistanceCells,
+      exitProbeDistanceCells: state.exitProbeDistanceCells,
+      entryProbeCellCount: state.entryProbeCells.length,
+      exitProbeCellCount: state.exitProbeCells.length,
+      entryProbeFirstArrivalSeconds: state.entryProbeFirstStep == null ? null : state.entryProbeFirstStep * secondsPerStep,
+      exitProbeFirstArrivalSeconds: state.exitProbeFirstStep == null ? null : state.exitProbeFirstStep * secondsPerStep,
+      sourcePulseSteps: [24, 450],
       solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
       boundaryEdgeCount: state.boundaryEdgeCount,
       filledFontOverlay: false,
       maximumPressure: metrics.maximum,
       energy: metrics.energy
     };
-    return `FDTD ACOUSTIC WAVE SCATTERING · TOP-DOWN INCIDENT RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE SCATTERING · SEEDED ${state.incidentDirection.toUpperCase()} RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let drivenWaveCache = null;

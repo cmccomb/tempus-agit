@@ -239,23 +239,59 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const waveScatteringRest = await visit("wavescattering", 0, "12:08");
-  const waveScattering = await visit("wavescattering", 0.5, "12:08");
-  if (waveScatteringRest?.maximumPressure !== 0
-    || waveScatteringRest.energy !== 0
-    || waveScattering?.sourceKind !== "top-edge-incident-ricker"
-    || waveScattering.sourceLocalization !== "top-boundary-only"
-    || waveScattering.topBoundarySourceCellCount <= 0
-    || waveScattering.drivenDigitBoundaryCellCount !== 0
-    || waveScattering.topProbeFirstArrivalSeconds == null
-    || waveScattering.lowerProbeFirstArrivalSeconds == null
-    || waveScattering.topProbeFirstArrivalSeconds >= waveScattering.lowerProbeFirstArrivalSeconds
-    || waveScattering.solidCellCount <= 0
-    || waveScattering.boundaryEdgeCount <= 0
-    || waveScattering.filledFontOverlay !== false) {
-    throw new Error(`Incident scattering must travel from the top probe to the lower probe around passive outlined numerals: ${JSON.stringify({ waveScatteringRest, waveScattering })}`);
+  const waveDirectionFixtures = [
+    { clock: "00:00", sourceEdge: "left", incidentDirection: "rightward", vector: { x: 1, y: 0 } },
+    { clock: "00:01", sourceEdge: "top", incidentDirection: "downward", vector: { x: 0, y: 1 } },
+    { clock: "00:04", sourceEdge: "right", incidentDirection: "leftward", vector: { x: -1, y: 0 } },
+    { clock: "00:08", sourceEdge: "bottom", incidentDirection: "upward", vector: { x: 0, y: -1 } }
+  ];
+  const waveScatteringSamples = [];
+  for (const fixture of waveDirectionFixtures) {
+    const rest = await visit("wavescattering", 0, fixture.clock);
+    const active = await visit("wavescattering", 0.78, fixture.clock);
+    const replay = await visit("wavescattering", 0.78, fixture.clock);
+    const activeEdges = Object.entries(active.sourceBoundaryCellCounts)
+      .filter(([, count]) => count > 0).map(([edge]) => edge);
+    const axis = active.entryProbeAxis === "row" ? "y" : "x";
+    if (rest?.maximumPressure !== 0
+      || rest.energy !== 0
+      || rest.sourceEdge !== fixture.sourceEdge
+      || rest.incidentDirection !== fixture.incidentDirection
+      || rest.directionSelectionSeed !== active.directionSelectionSeed
+      || active.sourceKind !== "edge-incident-ricker"
+      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
+      || active.sourceLocalization !== `${fixture.sourceEdge}-boundary-only`
+      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
+      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
+      || active.sourceDepthCells !== 3
+      || active.sourceCellCount <= 0
+      || active.sourceCellCount !== (active.transverseSpanCells - 2) * active.sourceDepthCells
+      || activeEdges.length !== 1 || activeEdges[0] !== fixture.sourceEdge
+      || active.topBoundarySourceCellCount !== active.sourceBoundaryCellCounts.top
+      || active.drivenDigitBoundaryCellCount !== 0
+      || active.entryProbeCellCount <= 0 || active.exitProbeCellCount <= 0
+      || active.entryProbeDistanceCells >= active.exitProbeDistanceCells
+      || (active.exitProbeCoordinate - active.entryProbeCoordinate) * active.propagationVector[axis] <= 0
+      || active.entryProbeFirstArrivalSeconds == null
+      || active.exitProbeFirstArrivalSeconds == null
+      || active.entryProbeFirstArrivalSeconds >= active.exitProbeFirstArrivalSeconds
+      || active.solidCellCount <= 0
+      || active.boundaryEdgeCount <= 0
+      || active.filledFontOverlay !== false
+      || replay.directionSelectionSeed !== active.directionSelectionSeed
+      || replay.sourceEdge !== active.sourceEdge
+      || replay.entryProbeFirstArrivalSeconds !== active.entryProbeFirstArrivalSeconds
+      || replay.exitProbeFirstArrivalSeconds !== active.exitProbeFirstArrivalSeconds
+      || replay.maximumPressure !== active.maximumPressure
+      || replay.energy !== active.energy) {
+      throw new Error(`Seeded incident wave failed for ${fixture.sourceEdge}-edge entry: ${JSON.stringify({ rest, active, replay })}`);
+    }
+    waveScatteringSamples.push({ clock: fixture.clock, rest, active });
   }
-  console.log("wavescattering", JSON.stringify({ rest: waveScatteringRest, active: waveScattering }));
+  if (new Set(waveScatteringSamples.map(({ active }) => active.sourceEdge)).size !== 4) {
+    throw new Error(`Minute seeds must exercise all cardinal incident-wave directions: ${JSON.stringify(waveScatteringSamples)}`);
+  }
+  console.log("wavescattering", JSON.stringify(waveScatteringSamples));
 
   const drivenWaveRest = await visit("drivenwave", 0, "12:08");
   const drivenWave = await visit("drivenwave", 0.45, "12:08");

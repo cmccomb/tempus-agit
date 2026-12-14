@@ -16,7 +16,7 @@
     thermal: { name: "THERMAL DIFFUSION", quantity: "TEMPERATURE", geometry: GEOMETRY.INTERNAL_DOMAIN },
     thermalfield: { name: "EXTERNAL THERMAL FIELD", quantity: "TEMPERATURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     wave: { name: "INTERNAL WAVES · DISTAL LAUNCH", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    wavescattering: { name: "EXTERNAL WAVES · TOP-DOWN SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
+    wavescattering: { name: "EXTERNAL WAVES · SEEDED-DIRECTION SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     drivenwave: { name: "NUMERAL-DRIVEN WAVES", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     turing: { name: "TURING PATTERN FORMATION", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
