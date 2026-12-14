@@ -372,17 +372,20 @@
   // interior and translucent edge elements creates antialiasing seams between
   // control volumes; the compound path has only the physical domain boundary.
   function paintConformingRaster(ctx, source, mesh, width = mesh.width, height = mesh.height,
-    originX = 0, originY = 0) {
+    originX = 0, originY = 0, smoothInterior = true) {
     if (!mesh || source.width !== mesh.columns || source.height !== mesh.rows) return false;
     ctx.save();
     ctx.translate(originX, originY);
     ctx.scale(width / mesh.width, height / mesh.height);
     ctx.clip(meshPath(mesh));
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = smoothInterior;
+    // Interpolate full-screen fields without high-quality resampling at
+    // display resolution. The conforming clip still sets the numeral edge.
+    if (smoothInterior) ctx.imageSmoothingQuality = mesh.exterior ? "low" : "high";
     ctx.drawImage(source, 0, 0, mesh.width, mesh.height);
     ctx.restore();
     mesh.renderedAsElements = true;
-    mesh.renderingModel = "full-control-volumes-plus-boundary-elements";
+    mesh.renderingModel = "single-pass-conforming-volume-union";
     return true;
   }
 
@@ -420,27 +423,32 @@
     return true;
   }
 
-  // Rectilinear apparatus extensions (headers, trunks, reservoirs) remain
-  // legitimate full grid cells. Draw only explicitly owned runs so they can
-  // join a conforming numeral mesh without a second clipping silhouette.
+  const gridRasterPaths = new WeakMap();
+
+  // The manifold owns whole cells. Clip their union and sample the field
+  // across row and column boundaries in a single pass.
   function paintGridRaster(ctx, source, region, columns, rows, width, height) {
-    const cellWidth = width / columns;
-    const cellHeight = height / rows;
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    for (let row = 0; row < rows; row++) {
-      let start = -1;
-      for (let column = 0; column <= columns; column++) {
-        const active = column < columns && region[row * columns + column];
-        if (active && start < 0) start = column;
-        if (active || start < 0) continue;
-        ctx.drawImage(
-          source, start, row, column - start, 1,
-          start * cellWidth, row * cellHeight, (column - start) * cellWidth, cellHeight
-        );
-        start = -1;
+    let path = gridRasterPaths.get(region);
+    if (!path) {
+      path = new Path2D();
+      for (let row = 0; row < rows; row++) {
+        let start = -1;
+        for (let column = 0; column <= columns; column++) {
+          const active = column < columns && region[row * columns + column];
+          if (active && start < 0) start = column;
+          if (active || start < 0) continue;
+          path.rect(start, row, column - start, 1);
+          start = -1;
+        }
       }
+      gridRasterPaths.set(region, path);
     }
+    ctx.save();
+    ctx.scale(width / columns, height / rows);
+    ctx.clip(path);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.drawImage(source, 0, 0, columns, rows);
     ctx.restore();
   }
 

@@ -35,7 +35,12 @@
     const longest = Math.max(...bodies.map(body => body.d));
     const swing = Math.min(0.135, gap / (Math.SQRT2 * (longest + 0.6)));
     const initialVelocity = bodies.map((body, i) => i === 0 ? body.natural * swing : 0);
-    return { bodies, links, railY, springY, initialVelocity, theta: bodies.map(() => 0), v: [...initialVelocity], torque: bodies.map(() => 0), step: 0 };
+    return {
+      bodies, links, railY, springY, initialVelocity,
+      theta: bodies.map(() => 0), v: [...initialVelocity],
+      previousTheta: bodies.map(() => 0), previousV: [...initialVelocity],
+      torque: bodies.map(() => 0), step: 0
+    };
   }
 
   function joint(body, angle) {
@@ -62,14 +67,25 @@
   }
 
   function advance(chain, time, dissipate = true) {
-    const target = Math.round(time / dt);
-    const { bodies, links, theta, v, torque } = chain;
+    // Integrate through the step just beyond the requested presentation time.
+    // poseAt() then interpolates between the two physical states instead of
+    // displaying the nearest 1/120 s state as a tiny stop-motion jump.
+    const target = Math.ceil(time / dt - 1e-9);
+    const { bodies, links, theta, v, previousTheta, previousV, torque } = chain;
     if (target < chain.step) {
       chain.step = 0;
       theta.fill(0);
-      for (let i = 0; i < bodies.length; i++) v[i] = chain.initialVelocity[i];
+      previousTheta.fill(0);
+      for (let i = 0; i < bodies.length; i++) {
+        v[i] = chain.initialVelocity[i];
+        previousV[i] = chain.initialVelocity[i];
+      }
     }
     while (chain.step < target) {
+      for (let i = 0; i < bodies.length; i++) {
+        previousTheta[i] = theta[i];
+        previousV[i] = v[i];
+      }
       const points = bodies.map((p, i) => joint(p, theta[i]));
       torque.fill(0);
       for (const { a, b, k, rest } of links) {
@@ -89,6 +105,31 @@
       chain.step++;
     }
     return chain;
+  }
+
+  function poseAt(chain, time, dissipate = true) {
+    advance(chain, time, dissipate);
+    if (chain.step === 0) return { angles: [...chain.theta], angularVelocity: [...chain.v] };
+
+    const lowerTime = (chain.step - 1) * dt;
+    const alpha = Math.max(0, Math.min(1, (time - lowerTime) / dt));
+    const a2 = alpha * alpha;
+    const a3 = a2 * alpha;
+    const h00 = 2 * a3 - 3 * a2 + 1;
+    const h10 = a3 - 2 * a2 + alpha;
+    const h01 = -2 * a3 + 3 * a2;
+    const h11 = a3 - a2;
+    const d00 = (6 * a2 - 6 * alpha) / dt;
+    const d10 = 3 * a2 - 4 * alpha + 1;
+    const d01 = (-6 * a2 + 6 * alpha) / dt;
+    const d11 = 3 * a2 - 2 * alpha;
+    const angles = chain.theta.map((angle, i) =>
+      h00 * chain.previousTheta[i] + h10 * dt * chain.previousV[i]
+      + h01 * angle + h11 * dt * chain.v[i]);
+    const angularVelocity = chain.theta.map((angle, i) =>
+      d00 * chain.previousTheta[i] + d10 * chain.previousV[i]
+      + d01 * angle + d11 * chain.v[i]);
+    return { angles, angularVelocity };
   }
 
   function firstContact(contains, origin, target) {
@@ -147,8 +188,9 @@
     const { chain, mounts } = caches.get(mask);
     const t = 60 * progress;
     const opacity = root.CoupledMotion.apparatusOpacity(progress);
-    advance(chain, t);
-    const points = chain.bodies.map((p, i) => joint(p, chain.theta[i]));
+    const pose = poseAt(chain, t);
+    const angles = pose.angles;
+    const points = chain.bodies.map((p, i) => joint(p, angles[i]));
     ctx.save();
     const railY = chain.railY * unit;
     const margin = unit * 0.16;
@@ -172,14 +214,14 @@
       ctx.restore();
     }
     const centers = chain.bodies.map((body, i) =>
-      rotatedPoint(body, body.g.x, body.g.y, unit, chain.theta[i]));
+      rotatedPoint(body, body.g.x, body.g.y, unit, angles[i]));
     chain.bodies.forEach((body, i) => {
       ctx.globalAlpha = opacity;
       const x = body.px * unit,
         y = body.py * unit;
       ctx.save();
       ctx.translate(x, y);
-      ctx.rotate(-chain.theta[i]);
+      ctx.rotate(-angles[i]);
       ctx.translate(-x, -y);
       const { origin, anchor } = mounts[i];
       ctx.strokeStyle = colors.cyan;
@@ -227,7 +269,6 @@
       ctx.stroke();
     }
     ctx.restore();
-    const angles = [...chain.theta];
     if (sceneGeometry) {
       const { bodies } = chain;
       sceneGeometry.plateDisplacement = (i, x, y) => {
@@ -237,7 +278,7 @@
     }
     return {
       values: {
-        angles, angularVelocity: [...chain.v], links: chain.links.map(({ a, b }) => [a + 1, b + 1]),
+        angles, angularVelocity: pose.angularVelocity, links: chain.links.map(({ a, b }) => [a + 1, b + 1]),
         pivotY: chain.bodies.map(body => body.py * unit), springRestY: chain.springY * unit,
         joints: points.map(({ x, y }) => ({ x: x * unit, y: y * unit })), centers,
         uncoupledPeriodSeconds: chain.bodies.map(body => 2 * Math.PI / body.natural),
@@ -248,6 +289,6 @@
         .join(" / ")}`
     };
   }
-  root.NumeralPendulums = { newChain, advance, joint, energy, suspensionAnchor, draw };
+  root.NumeralPendulums = { newChain, advance, poseAt, joint, energy, suspensionAnchor, draw };
   if (typeof module === "object" && module.exports) module.exports = root.NumeralPendulums;
 })(globalThis);

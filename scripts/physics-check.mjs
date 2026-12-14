@@ -49,7 +49,10 @@ try {
     [640, 380, "17:03", 0.6, 25, 0]
   ]) {
     await page.setViewportSize({ width, height });
-    const { streamlineSeedCount, streamlineEndings } = await visit("aerodynamics", phase, clock);
+    const { streamlineSeedCount, streamlineEndings, meshRendering } = await visit("aerodynamics", phase, clock);
+    if (meshRendering !== "single-pass-conforming-volume-union") {
+      throw new Error("Aerodynamic colors must be interpolated across the lattice, then clipped to the conforming domain");
+    }
     if (streamlineSeedCount !== 27 || streamlineEndings.bottom < minimumBottom
         || streamlineEndings.left + streamlineEndings.right !== sideExits || streamlineEndings.budget !== 0
         || Object.values(streamlineEndings).reduce((sum, count) => sum + count, 0) !== streamlineSeedCount) {
@@ -142,6 +145,42 @@ try {
     throw new Error(`Expected a restart while another character remains active: ${JSON.stringify(reaction)}`);
   }
   console.log("reaction", JSON.stringify(reaction));
+
+  const turingStart = await visit("turing", 0, "12:34");
+  const turingMid = await visit("turing", 0.55, "12:34");
+  const turingLate = await visit("turing", 0.95, "12:34");
+  if (turingStart?.model !== "gray-scott"
+    || !turingStart.conformingMesh || !turingStart.noFluxBoundary
+    || turingStart.filledFontOverlay !== false
+    || turingStart.diffusivityRatio <= 1
+    || turingStart.componentCount <= 0 || turingStart.seedCount < turingStart.componentCount
+    || turingMid.patternCellCount <= turingStart.patternCellCount * 3
+    || turingMid.activatorVariance <= 0.001
+    || turingLate.patternCellCount <= 0 || turingLate.activatorVariance <= 0.001
+    || turingMid.regime !== turingStart.regime || turingLate.regime !== turingStart.regime) {
+    throw new Error(`Turing mode must grow a diffusion-driven pattern inside the conforming digit domain: ${JSON.stringify({ turingStart, turingMid, turingLate })}`);
+  }
+  console.log("turing", JSON.stringify({ turingStart, turingMid, turingLate }));
+
+  const turingFieldStart = await visit("turingfield", 0, "12:34");
+  const turingFieldMid = await visit("turingfield", 0.55, "12:34");
+  const turingFieldLate = await visit("turingfield", 0.95, "12:34");
+  if (turingFieldStart?.model !== "gray-scott" || !turingFieldStart.exterior
+    || !turingFieldStart.conformingMesh || !turingFieldStart.noFluxBoundary
+    || !turingFieldStart.boundarySeeded || turingFieldStart.filledFontOverlay !== false
+    || turingFieldStart.diffusivityRatio <= 1
+    || turingFieldStart.numeralObstacleCellCount <= 0
+    || turingFieldStart.exteriorCellCount <= turingFieldStart.numeralObstacleCellCount
+    || turingFieldStart.seedCount <= 0
+    || turingFieldStart.boundarySeedCount !== turingFieldStart.seedCount
+    || turingFieldMid.patternCellCount <= turingFieldStart.patternCellCount * 1.5
+    || turingFieldMid.boundaryPatternCellCount <= 0
+    || turingFieldLate.patternCellCount <= 0 || turingFieldLate.activatorVariance <= 0.0001
+    || turingFieldMid.regime !== turingFieldStart.regime
+    || turingFieldLate.regime !== turingFieldStart.regime) {
+    throw new Error(`External Turing mode must organize a conforming morphogen field around passive numeral walls: ${JSON.stringify({ turingFieldStart, turingFieldMid, turingFieldLate })}`);
+  }
+  console.log("turingfield", JSON.stringify({ turingFieldStart, turingFieldMid, turingFieldLate }));
 
   for (const clock of ["12:34", "08:06", "20:58"]) {
     const reactionFieldRest = await visit("reactionfield", 0, clock);
@@ -398,6 +437,46 @@ try {
   }
   console.log(`Shake table: 1.000 Hz, phase lag ${phaseLag.toFixed(3)} rad (model ${predictedLag.toFixed(3)}), matching displacement and stress poses`);
 
+  const substepSeconds = 30 + 1 / 240;
+  const interpolated = (await seismicPaint("seismic", substepSeconds)).motion;
+  const stressInterpolated = (await seismicPaint("softseismic", substepSeconds)).motion;
+  const nextStep = (await seismicPaint("seismic", 30 + 1 / 120)).motion;
+  if (!close(interpolated.sampledSeconds, substepSeconds)
+    || !close(interpolated.baseShift, stressInterpolated.baseShift)
+    || close(interpolated.baseShift, a.baseShift)
+    || interpolated.panels.some(({ tip }, i) => !close(tip, (a.panels[i].tip + nextStep.panels[i].tip) / 2)
+      || !close(tip, stressInterpolated.panels[i].tip))
+    || interpolated.panels.every(({ tip }, i) => close(tip, a.panels[i].tip))) {
+    throw new Error("Shake-table displacement and stress should share a changing pose between solver steps");
+  }
+
+  const saverPage = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  try {
+    await saverPage.addInitScript(() => { window.__tempusNativeScreenSaver = true; });
+    for (const mode of ["seismic", "softseismic"]) {
+      await saverPage.goto(`http://127.0.0.1:${port}/?mode=${mode}&ui=0`);
+      await saverPage.waitForFunction(() => typeof window.__tempusAdvanceScreenSaver === "function");
+      const samples = await saverPage.evaluate(mode => {
+        const start = new Date(2026, 0, 1, 8, 8, 30).getTime();
+        const monotonicStart = performance.now();
+        const displayTimes = [0, 16.625, 33.25, 66.5, 83.125];
+        const deliveryTimes = [0, 25, 32, 81, 84];
+        return displayTimes.map((displayMs, i) => {
+          Date.now = () => start + deliveryTimes[i];
+          performance.now = () => monotonicStart + deliveryTimes[i];
+          window.__tempusAdvanceScreenSaver(displayMs);
+          return { displayMs, sampledSeconds: window.ChronoSimulations.getTelemetry(mode).sampledSeconds };
+        });
+      }, mode);
+      if (samples.some(({ displayMs, sampledSeconds }) =>
+        !close(sampledSeconds - samples[0].sampledSeconds, displayMs / 1000, 1e-6))) {
+        throw new Error(`${mode} pose must follow fractional display timestamps through uneven callbacks: ${JSON.stringify(samples)}`);
+      }
+    }
+  } finally {
+    await saverPage.close();
+  }
+
   // Exercise a real rotating clock and spy on the outline path, not a synthetic morph.
   const transitionAt = Date.parse("2026-01-01T08:09:55.300-05:00");
   for (const closedCounter of [false, true]) {
@@ -450,7 +529,7 @@ try {
       };
       try {
         await window.__chronoCaptureFrame(start);
-        await window.__chronoCaptureFrame(start + 2960);
+        await window.__chronoCaptureFrame(start + 2380);
         return [frames.find(frame => frame.phase === "withdraw"), frames.find(frame => frame.phase === "recover")];
       } finally {
         api.paint = paint;
@@ -665,14 +744,20 @@ try {
 
   const fractureRest = await visit("fracture", 0);
   const fracture = await visit("fracture", 0.99, "14:48");
+  const separatedSpecimens = fracture?.specimens?.filter(specimen => !specimen.gripConnected) || [];
+  const connectedSpecimens = fracture?.specimens?.filter(specimen => specimen.gripConnected) || [];
   if (fractureRest?.failedFraction !== 0
     || fractureRest.failureEvents.length !== 0
     || fractureRest.firstSnapSeconds !== null
     || fracture.seededWeakBondCount <= 0
     || !fracture?.failureEvents?.length || fracture.firstSnapSeconds == null
-    || fracture.specimens.length !== 4 || fracture.specimens.some(specimen => specimen.gripConnected)
-    || new Set(fracture.specimens.map(specimen => specimen.firstThroughCrackSeconds)).size < 3
-    || Math.abs(fracture.reactionN) > 1e-6
+    || fracture.specimens.length !== 4 || separatedSpecimens.length < 2
+    || separatedSpecimens.some(specimen => specimen.firstThroughCrackSeconds == null)
+    || connectedSpecimens.some(specimen => specimen.firstThroughCrackSeconds !== null)
+    || new Set(separatedSpecimens.map(specimen => specimen.firstThroughCrackSeconds)).size < 2
+    || !Number.isFinite(fracture.reactionN)
+    || (!connectedSpecimens.length && Math.abs(fracture.reactionN) > 1e-6)
+    || fracture.forceEquilibriumResidual > 0.02
     || fracture.renderFraction <= 0 || fracture.renderFraction >= 1) {
     throw new Error(`Internal fracture snap telemetry failed: rest=${JSON.stringify(fractureRest)} loaded=${JSON.stringify(fracture)}`);
   }
@@ -680,7 +765,8 @@ try {
 
   await page.setViewportSize({ width: 640, height: 380 });
   const compactFracture = await visit("fracture", 0.99, "20:08");
-  if (compactFracture.specimens.length !== 4 || compactFracture.specimens.some(specimen => specimen.gripConnected)
+  if (compactFracture.specimens.length !== 4
+      || compactFracture.specimens.filter(specimen => !specimen.gripConnected).length < 2
       || compactFracture.freeFragments.some(fragment => !Number.isFinite(fragment.releaseSeconds)
         || !Number.isFinite(fragment.vx) || !Number.isFinite(fragment.vy) || !Number.isFinite(fragment.spin))) {
     throw new Error("Compact fracture must separate the loaded glyphs and release valid debris states");

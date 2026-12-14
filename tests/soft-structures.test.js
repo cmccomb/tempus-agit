@@ -99,3 +99,21 @@ test("shake-table presentation moves between solver ticks and replays across fra
   assert(Math.abs(prior.modes[0].displacement - after.modes[0].displacement) < 1e-8);
   assert.deepEqual(sampleShear(scene(), { ...env(20.003), interpolate: false }).modes, start.modes);
 });
+
+test("fracture interfaces are replayable per seed and materially vary between seeds", () => {
+  const first = create(plateWithHole(), 3, true, 51);
+  const replay = create(plateWithHole(), 3, true, 51);
+  const alternate = create(plateWithHole(), 3, true, 93);
+  assert.deepEqual(first.fractureVariant, replay.fractureVariant);
+  assert.deepEqual(
+    first.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor]),
+    replay.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor])
+  );
+  assert.notDeepEqual(first.fractureVariant, alternate.fractureVariant);
+  assert.notDeepEqual(
+    first.links.map(({ onset, failure }) => [onset, failure]),
+    alternate.links.map(({ onset, failure }) => [onset, failure])
+  );
+  assert.ok(Math.abs(first.fractureVariant.slope) > 0.01);
+  assert.ok(first.fractureVariant.amplitude > 1);
+});

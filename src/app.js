@@ -65,6 +65,9 @@
   let transitionState = null;
   let steadyEdge = null;
   let plannedSelection = null;
+  let nativeFrameOffsetMs = null;
+  let wallClockOffsetMs = null;
+  let digitExperimentClock = null;
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -92,6 +95,7 @@
   syncControls();
   resize();
   installEvents();
+  window.ChronoNumeralSnake.prewarm();
   function animate(frameTime) {
     frame(frameTime);
     requestAnimationFrame(animate);
@@ -104,6 +108,19 @@
   }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
+    if (window.__tempusNativeScreenSaver) {
+      window.__tempusAdvanceScreenSaver = (displayTimeMs) => {
+        const displayTick = Number(displayTimeMs);
+        let frameTime = performance.now();
+        if (Number.isFinite(displayTick)) {
+          if (nativeFrameOffsetMs === null) nativeFrameOffsetMs = frameTime - displayTick;
+          frameTime = displayTick + nativeFrameOffsetMs;
+        }
+        frame(frameTime);
+        return renderedFrames;
+      };
+      return;
+    }
     requestAnimationFrame(animate);
     window.setInterval(() => {
       const now = performance.now();
@@ -206,6 +223,25 @@
 
   function buildModeOptions() {
     modeOptions.innerHTML = "";
+    const groups = [
+      ["internal-domain", "Inside the numerals"],
+      ["external-field", "Around the numerals"],
+      ["proxy-object", "Structures & mechanisms"]
+    ];
+    const containers = new Map();
+    for (const [geometry, title] of groups) {
+      const section = document.createElement("section");
+      section.className = "mode-option-group";
+      section.dataset.geometry = geometry;
+      const heading = document.createElement("h2");
+      heading.className = "mode-group-title";
+      heading.textContent = title;
+      const options = document.createElement("div");
+      options.className = "mode-group-options";
+      section.append(heading, options);
+      modeOptions.append(section);
+      containers.set(geometry, options);
+    }
     for (const mode of Core.MODES) {
       const label = document.createElement("label");
       label.className = "mode-option";
@@ -216,7 +252,8 @@
       const text = document.createElement("span");
       text.textContent = Simulations.META[mode].name.replace("–", "-");
       label.append(input, text);
-      modeOptions.append(label);
+      const geometry = Simulations.META[mode].geometry;
+      (containers.get(geometry) || modeOptions).append(label);
     }
   }
 
@@ -240,8 +277,8 @@
     for (const [role, value] of Object.entries({
       ink: colors.ink, outline: colors.outline,
       "ramp-low": colors.rampLow, "ramp-neutral": colors.rampNeutral, "ramp-high": colors.rampHigh,
-      paper: colors.paper, "paper-rgb": rgb(colors.paper),
-      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`,
+      paper: colors.paper, "paper-rgb": rgb(colors.paper), "ink-rgb": rgb(colors.ink),
+      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`, "panel-rgb": rgb(ui.panel),
       control: ui.control, accent: colors[ui.accent], "stage-glow": `rgba(${rgb(ui.glow)}, 0.25)`
     })) root.style.setProperty(`--${role}`, value);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colors.ink);
@@ -377,6 +414,7 @@
 
   function invalidateScene() {
     endTransition();
+    digitExperimentClock = null;
     plannedSelection = null;
     lastScene = null;
     steadyEdge = null;
@@ -385,7 +423,13 @@
   function virtualNow(frameTime) {
     if (Number.isFinite(manualNowMs)) return manualNowMs;
     if (Number.isFinite(suppliedStart)) return suppliedStart + (frameTime - runtimeStart) * timeRate;
-    return Date.now();
+    // Use the display timestamp for motion. Arrival times can vary as the
+    // frame callback crosses into WebKit. Re-sync after a wall-clock change.
+    const offset = Date.now() - performance.now();
+    if (wallClockOffsetMs === null || Math.abs(offset - wallClockOffsetMs) > 250) {
+      wallClockOffsetMs = offset;
+    }
+    return wallClockOffsetMs + frameTime;
   }
 
   function bucketAt(time) {
@@ -472,13 +516,44 @@
     const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
     if (steadyEdge?.mode !== mode) steadyEdge = null;
-    // Capture the incoming domain at its actual initial condition. During
-    // pickup the solver advances on the same source clock as steady playback.
+    // A digit change owns the clock until every visual fade is complete. The
+    // incoming solver is allowed to render its motionless initial condition
+    // beneath the reveal, but its experiment time begins only afterward.
+    const delayedDigitTime = digitExperimentClock?.minute === minute
+      ? minute + Math.max(0, nowMs - digitExperimentClock.startMs)
+      : nowMs;
+    // Capture mode-change domains at their actual initial condition. During
+    // pickup the solver otherwise advances on the same source clock as steady playback.
     const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
-      ? transitionState.boundaryMs : nowMs;
+      ? transitionState.boundaryMs : delayedDigitTime;
     const experiment = Core.experimentState(sceneTime, progressOverride);
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
+
+    // The incoming initial condition was rendered once when the target digit
+    // was captured. Reuse that frame throughout withdrawal, motion, and
+    // reveal: it keeps the cross-fade light and guarantees that no solver can
+    // advance behind the transition.
+    const cachedDigitTransition = Boolean(transitionState?.digits && transitionState.target
+      && transitionState.initialSceneReady && elapsed < transitionState.durationMs);
+    if (cachedDigitTransition) {
+      renderTransition(lastScene, elapsed);
+      const entrance = Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed);
+      transitionCanvas.style.opacity = String(1 - entrance);
+      const withdrawing = 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed);
+      const apparatusOpacity = withdrawing + entrance;
+      stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
+      const quiet = apparatusOpacity === 0;
+      document.body.classList.toggle("transition-outlines-only", quiet);
+      if (elapsed >= transitionState.revealMs) {
+        legend(mode, lastScene.legend);
+        updateTelemetry(mode, experiment, lastScene.readout);
+      } else if (quiet) legend(null, null);
+      document.body.dataset.renderProfile = "digit-transition";
+      publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
+      return;
+    }
+    delete document.body.dataset.renderProfile;
 
     const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -516,6 +591,7 @@
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
+    scene.readout = readout;
     Transitions.paintSteadyEdge(scene, steadyEdge, Simulations.COLORS);
     if (transitionState) {
       renderTransition(scene, elapsed);
@@ -541,6 +617,7 @@
       legend(null, null);
     }
     lastScene = scene;
+    if (transitionState?.digits) transitionState.initialSceneReady = true;
     publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
   }
 
@@ -588,6 +665,12 @@
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
       sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
+    if (digits) {
+      digitExperimentClock = {
+        minute: boundaryMs,
+        startMs: startMs + Transitions.digitDurationMs
+      };
+    }
     if (!digits) {
       document.body.classList.add("is-transitioning");
       document.body.dataset.transitionFrom = outgoing.mode;
@@ -606,10 +689,7 @@
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
     const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height, Simulations.COLORS);
-    if (transitionState.digits) {
-      document.body.dataset.digitTransition = transitionState.representation;
-      document.body.dataset.digitTransitionStyle = transitionState.serpentine ? "serpentine" : "";
-    }
+    if (transitionState.digits) document.body.dataset.digitTransition = transitionState.representation;
     else {
       document.body.dataset.transitionRepresentation = transitionState.representation;
       document.body.dataset.transitionPhase = phase;
@@ -654,7 +734,7 @@
     delete document.body.dataset.transitionStage;
     delete document.body.dataset.transitionIdentity;
     delete document.body.dataset.digitTransition;
-    delete document.body.dataset.digitTransitionStyle;
+    delete document.body.dataset.renderProfile;
   }
 
   function updateTelemetry(mode, experiment, readout) {
@@ -805,7 +885,7 @@
     maskCache = {
       canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
       voxels: digitAtlas.layout(slots, fontSize, baseline),
-      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
+      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline
     };
     currentMaskKey = key;
     return maskCache;

@@ -5,4 +5,5 @@ artifacts/
 .capture-all-work/
 .transition-capture-work/
 .review-work/
+rust/**/target/
 .DS_Store

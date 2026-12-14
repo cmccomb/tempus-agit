@@ -36,6 +36,7 @@
           marker.style.setProperty("--mark", color);
           marker.setAttribute("aria-hidden", "true");
           if (shape === "force") item.title = "Arrow points in the force direction. Length increases with magnitude within this mode.";
+          if (shape === "displacement") item.title = "Dashed arrow points in the prescribed direction. Length increases with imposed motion within this mode.";
           item.append(marker, node("span", "", label));
           list.append(item);
         }

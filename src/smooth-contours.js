@@ -147,35 +147,13 @@
     return paths;
   }
 
-  function serpentineProgress(field, index, progress) {
-    if (!field.serpentinePhases) {
-      field.serpentinePhases = Float32Array.from(field.first, (_, i) => {
-        const x = i % field.columns;
-        const y = Math.floor(i / field.columns);
-        const u = x / Math.max(1, field.columns - 1);
-        const v = y / Math.max(1, field.rows - 1);
-        const winding = v + 0.16 * Math.sin(2 * Math.PI * (u + 1.35 * v));
-        return 0.16 + 0.68 * Math.max(0, Math.min(1, winding));
-      });
-    }
-    // Carry the identity change down the glyph behind a curved, traveling
-    // front. Keeping the phase away from both endpoints preserves the exact
-    // source and target silhouettes at progress zero and one.
-    const phase = field.serpentinePhases[index];
-    const t = Math.max(0, Math.min(1, (progress - phase + 0.13) / 0.26));
-    return t * t * (3 - 2 * t);
-  }
-
-  function trace(ctx, field, morph, recover, serpentine = false) {
+  function trace(ctx, field, morph, recover) {
     const { first, home, last } = field;
     if (first === home) recover = 1;
     if (first === home && last === home) morph = 0;
-    if (field.morph !== morph || field.recover !== recover || field.serpentine !== serpentine) {
+    if (field.morph !== morph || field.recover !== recover) {
       const values = morph === 1 ? last : morph === 0 && recover === 1 ? home :
-        first.map((from, i) => {
-          const localMorph = serpentine ? serpentineProgress(field, i, morph) : morph;
-          return (1 - localMorph) * ((1 - recover) * from + recover * home[i]) + localMorph * last[i];
-        });
+        first.map((from, i) => (1 - morph) * ((1 - recover) * from + recover * home[i]) + morph * last[i]);
       field.paths = loops(field, values);
       // Distance blending can temporarily contract an asymmetric glyph, then
       // slide it sideways after its new identity is already recognizable. Keep
@@ -193,7 +171,6 @@
       }
       field.morph = morph;
       field.recover = recover;
-      field.serpentine = serpentine;
     }
     ctx.beginPath();
     for (const path of field.paths) {

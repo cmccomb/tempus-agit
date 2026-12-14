@@ -6,7 +6,9 @@
 - Unified internal-flow manifold coverage and extended streamline tracing to scale with the viewport.
 - Interpolated Soft Shake Table poses between deterministic solver steps for smoother display motion.
 - Traced Glass Numeral Optics against continuous contour normals and blended receiver illumination.
-- Kept asymmetric numeral morphs registered through 3 → 4 and retained exact outlines for unchanged digits.
+- Animated changing digits along a continuous stroke while preserving the original outline weight, tone, and unchanged digits.
+- Synchronized native screen-saver frames with the display and kept playback running in the bridged host.
+- Accelerated Gray–Scott simulations with Rust/WASM, smoothed live foam progression, and corrected applied-force and reaction arrows.
 
 ## 0.9.1
 

@@ -12,12 +12,21 @@ test("registers the numeral experiments and the existing physical modes once", (
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
+  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave", "turing", "turingfield",
     "springchain", "optics", "pendulums", "magneticfield", "foam", "foamfield",
     "solidification", "solidificationfield", "softvoidcompression", "softstructural",
     "softvoidfracture", "softfracture", "softseismic"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
+});
+
+test("the reaction family separates excitable waves from diffusion-driven pattern formation", () => {
+  assert.equal(Catalog.META.reaction.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.turing.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.turingfield.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.reactionfield.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.turing.quantity, "MORPHOGEN CONCENTRATION");
+  assert.equal(Catalog.META.turingfield.quantity, "MORPHOGEN CONCENTRATION");
 });
 
 test("field-mode labels name the solved quantities that the renderer exposes", () => {

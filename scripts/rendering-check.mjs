@@ -30,22 +30,35 @@ try {
         window.transitionState = state;
         return plan(state, ...args);
       };
+      const poseAt = ChronoNumeralSnake.poseAt;
+      ChronoNumeralSnake.poseAt = (digit, progress) => {
+        const pose = poseAt(digit, progress);
+        window.movingDigit = { slot: digit.sourceSlot.index, head: pose.head };
+        return pose;
+      };
     });
-    for (const at of [400, 600, 700, 790, 819]) {
+    let previousHead;
+    for (const at of [900, 2000, 3200, 4900]) {
       await page.evaluate(time => __chronoCaptureFrame(time), rollover + at);
-      const registration = await page.evaluate(() => {
-        const field = transitionState.byDigit.get(3).field;
-        const points = field.paths.flat();
-        return { left: Math.min(...points.map(p => p.x)), right: Math.max(...points.map(p => p.x)),
-          from: field.homeBounds, to: field.arrivalBounds, morph: field.morph };
-      });
-      for (const edge of ["left", "right"]) {
-        const expected = registration.from[edge] * (1 - registration.morph)
-          + registration.to[edge] * registration.morph;
-        assert(Math.abs(registration[edge] - expected) < 0.01, `${mode}: late 3 → 4 ${edge} drift`);
+      const motion = await page.evaluate(() => ({
+        representation: document.body.dataset.digitTransition,
+        fixedSlots: [...transitionState.fixedSlots].sort(),
+        changedDigits: transitionState.snake.filter(digit => digit.prototype)
+          .map(digit => [digit.sourceSlot.index, digit.fromChar, digit.toChar, digit.targetSlot.left - digit.sourceSlot.left]),
+        movingDigit
+      }));
+      assert.equal(motion.representation, "snake", `${mode}: 3 → 4 must use the snake transition`);
+      assert.deepEqual(motion.fixedSlots, [0, 1, 2], `${mode}: unchanged slots must keep their outlines`);
+      assert.deepEqual(motion.changedDigits, [[3, "3", "4", 0]], `${mode}: 3 → 4 shifted its digit slot`);
+      assert.equal(motion.movingDigit.slot, 3);
+      const { head } = motion.movingDigit;
+      assert(Number.isFinite(head.x) && Number.isFinite(head.y));
+      if (previousHead) {
+        assert(Math.hypot(previousHead.x - head.x, previousHead.y - head.y) > 1, `${mode}: snake stopped moving`);
       }
+      previousHead = head;
     }
-    console.log(`registered 3 → 4: ${mode}`);
+    console.log(`registered snake transition 3 → 4: ${mode}`);
   }
 
   // Check actual composited pixels, including shared triangle/cell edges and

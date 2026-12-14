@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "macos", "TempusAgitApp.swift"), "utf8");
+const saverSource = fs.readFileSync(path.join(__dirname, "..", "macos", "TempusAgitScreenSaver.swift"), "utf8");
 const info = fs.readFileSync(path.join(__dirname, "..", "macos", "Info.plist"), "utf8");
 const build = fs.readFileSync(path.join(__dirname, "..", "scripts", "build-macos.sh"), "utf8");
 
@@ -45,4 +46,13 @@ test("presenter mode keeps its capture host awake", () => {
   assert.match(source, /\.idleDisplaySleepDisabled/);
   assert.match(source, /\.idleSystemSleepDisabled/);
   assert.match(source, /ProcessInfo\.processInfo\.endActivity\(presenterPowerActivity\)/);
+});
+
+test("screen saver rendering remains scheduled in the bridged host", () => {
+  assert.match(saverSource, /inactiveSchedulingPolicy\s*=\s*\.none/);
+  assert.match(saverSource, /setValue\(false, forKey: "drawsBackground"\)/);
+  assert.match(saverSource, /animationTimeInterval\s*=\s*1\.0\s*\/\s*60\.0/);
+  assert.match(saverSource, /screen\.maximumFramesPerSecond/);
+  assert.match(saverSource, /digitTransition \? maximumRate : steadyRate/);
+  assert.match(saverSource, /__tempusAdvanceScreenSaver\?\.\(\\\(timestamp\)\)/);
 });
