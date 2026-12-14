@@ -162,3 +162,38 @@ test("one has a balanced right foot without changing its tabular advance", () =>
   assert(left >= 180);
   assert(Math.abs((519 - left) - (right - 519)) <= 40);
 });
+
+test("boundary elements cover every cell once, including concave digit tips", () => {
+  for (const char of "0123456789") for (const [columns, rows] of [[60, 60], [37, 43]]) {
+    const outline = contours([{ char, left: 23.25 }], 240, 270.5);
+    const domains = [false, true].map(exterior => conformingGrid(outline, 300, 300, columns, rows, exterior));
+    const cellArea = domains[0].cellWidth * domains[0].cellHeight;
+    for (let cell = 0; cell < columns * rows; cell++) {
+      // Measure actual geometry, not the normalized area metadata that can hide gaps.
+      const covered = domains.reduce((sum, mesh) => sum + (mesh.full[cell] ? cellArea
+        : (mesh.elements[cell] || []).reduce((area, [a, b, c]) => area
+          + Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2, 0)), 0);
+      assert(Math.abs(covered / cellArea - 1) < 2e-5, `${char}:${columns}:${rows}:${cell}: ${covered / cellArea}`);
+    }
+  }
+});
+
+test("manifold union owns intersecting cells once and preserves the numeral mesh", () => {
+  const outline = contours([{ char: "8", left: 23.25 }], 240, 270.5);
+  const mesh = conformingGrid(outline, 300, 300, 60, 60);
+  const original = { active: mesh.active.slice(), full: mesh.full.slice(), area: mesh.area.slice() };
+  const region = Uint8Array.from(mesh.active, (_, cell) => Number(cell % 60 >= 19 && cell % 60 <= 25));
+  const union = globalThis.NumeralGeometry.withGridRegion(mesh, region);
+  assert.deepEqual(mesh.active, original.active);
+  assert.deepEqual(mesh.full, original.full);
+  assert.deepEqual(mesh.area, original.area);
+  for (let cell = 0; cell < region.length; cell++) {
+    assert.equal(union.active[cell], Number(Boolean(region[cell] || mesh.active[cell])));
+    if (region[cell]) {
+      assert.equal(union.area[cell], 1);
+      assert.equal(union.full[cell], 1);
+      assert.equal(union.boundary[cell], 0);
+      assert.equal(union.elements[cell], undefined);
+    } else assert.equal(union.elements[cell], mesh.elements[cell]);
+  }
+});

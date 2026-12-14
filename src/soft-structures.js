@@ -894,7 +894,10 @@
     // Both display quantities use the original seismic phase for this clock minute.
     const minute = Core.bucketFor(env.nowMs, "minute");
     const seed = Core.hashString(`seismic:${minute}:${env.mask.text}`);
-    const step = Math.floor(Core.clamp(env.progress) * 60 / shearStep + 1e-8);
+    const seconds = Core.clamp(env.progress) * 60;
+    const position = seconds / shearStep;
+    const step = Math.floor(position + 1e-8);
+    const fraction = env.interpolate === false ? 0 : Math.max(0, position - step);
     if (state.seed !== seed || step < state.step) {
       state.seed = seed;
       state.phase = Core.random01(Core.hashString(`${seed}:0:ground-motion-phase`)) * 2 * Math.PI;
@@ -919,13 +922,28 @@
         mode.displacement += mode.velocity * shearStep;
       }
     }
+    // Keep the fixed-step solver deterministic, but present between adjacent
+    // solutions at the display timestamp. One look-ahead step avoids repeated
+    // poses on fast displays and uneven jumps when frame intervals vary.
+    const nextTime = (step + 1) * shearStep;
+    const nextBase = drive(nextTime);
+    const baseAcceleration = (drive(nextTime + shearStep) - 2 * nextBase + drive(nextTime - shearStep))
+      / (shearStep * shearStep);
+    const modes = state.modes.map(mode => {
+      const acceleration = -shearParticipation * baseAcceleration
+        - 2 * shearDamping * mode.omega * mode.velocity - mode.omega ** 2 * mode.displacement;
+      const nextDisplacement = mode.displacement + (mode.velocity + acceleration * shearStep) * shearStep;
+      return { ...mode, displacement: mode.displacement + fraction * (nextDisplacement - mode.displacement) };
+    });
+    return { modes, base: state.base + fraction * (nextBase - state.base),
+      seconds: (step + fraction) * shearStep };
   }
 
   function drawShear(env, colors, displacementColor) {
     const { ctx, fg, geometry } = env;
     const state = shearScene(env);
-    sampleShear(state, env);
-    const baseDisplacement = state.base;
+    const response = sampleShear(state, env);
+    const baseDisplacement = response.base;
     const motionPixels = state.referenceHeight * shearMotionScale;
     const baseShift = baseDisplacement * motionPixels;
     const poses = new Map();
@@ -936,7 +954,7 @@
     ctx.strokeStyle = colors.outline;
     ctx.lineWidth = 0.9;
     ctx.lineJoin = "round";
-    for (const { region, displacement } of state.modes) {
+    for (const { region, displacement } of response.modes) {
       const { index, top, bottom, height, boundaries } = region;
       // u/H = q sin(π z / 2), with z measured from the base. τ/G = ∂u/∂y;
       // rigid table translation adds no strain, and visual gain adds no stress.
@@ -992,7 +1010,7 @@
     const drive = `BASE DRIVE ${shearDriveHz.toFixed(3)} Hz`;
     return {
       values: { baseShift, baseDisplacement, driveFrequencyHz: shearDriveHz, freeDecayFrequencyHz,
-        sampledSeconds: state.step * shearStep, referenceHeight: state.referenceHeight, motionScale: shearMotionScale,
+        sampledSeconds: response.seconds, referenceHeight: state.referenceHeight, motionScale: shearMotionScale,
         panels, signedColorQuantity: displacementColor ? "relativeDisplacement" : undefined,
         signedColorRange: state.displacementLimit, signedColorNeutral: 0,
         signedRelativeMin: minimum, signedRelativeMax: maximum,
@@ -1005,5 +1023,5 @@
     };
   }
 
-  return { create, sample, positions, measure, drawStatic, drawShear };
+  return { create, sample, positions, measure, drawStatic, drawShear, sampleShear };
 });

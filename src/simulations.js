@@ -2010,6 +2010,7 @@
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!internalFlowCache || internalFlowCache.key !== key || progress < internalFlowCache.progress) {
       const grid = buildMaskGrid(mask, w, h, columns, rows);
+      grid.active = grid.active.slice();
       const numeralCells = grid.active.slice();
       const rawComponents = connectedGridComponents(grid.active, columns, rows)
         .sort((left, right) => Math.min(...left.map((cell) => cell % columns))
@@ -2201,8 +2202,8 @@
       }
       const wall = manifoldWalls(manifoldCells, columns, rows, w / columns, h / rows);
       wall.numeralPath = contourPath(mask.contours);
-      wall.domainPath = contourPath(mask.contours, true);
-      wall.domainPath.addPath(wall.fluidPath);
+      const flowMesh = NumeralGeometry.withGridRegion(grid.mesh, manifoldCells);
+      wall.domainPath = NumeralGeometry.meshPath(flowMesh);
       wall.outsideManifoldPath = new Path2D();
       wall.outsideManifoldPath.rect(-1, -1, w + 2, h + 2);
       wall.outsideManifoldPath.addPath(wall.fluidPath);
@@ -2244,6 +2245,7 @@
         punctuation: new Uint8Array(grid.active.length),
         numeralCells,
         manifoldCells,
+        flowMesh,
         pipeId,
         pipes,
         manifold: {
@@ -2309,7 +2311,7 @@
     prepareScene(env, "internalflow");
     const state = internalFlowState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      domainMesh: state.mesh, edgeWidth: wallLineWidth
+      domainMesh: state.flowMesh, edgeWidth: wallLineWidth
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -2364,10 +2366,7 @@
     }
     fieldContext.putImageData(image, 0, 0);
     const { wall } = state.manifold;
-    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.mesh, w, h);
-    NumeralGeometry.paintGridRaster(
-      ctx, fieldCanvas, state.manifoldCells, state.columns, state.rows, w, h
-    );
+    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.flowMesh, w, h);
 
     const wallColor = cell => rgba(
       COLORS.outline,
@@ -2474,7 +2473,7 @@
         width: w,
         height: h,
         stepSize: 2.1,
-        maximumSteps: 520,
+        maximumSteps: Math.ceil(3 * (w + h) / 2.1),
         minimumMagnitude: 0.00035,
         lineWidth: 1.15,
         strokeStyle: (index) => {

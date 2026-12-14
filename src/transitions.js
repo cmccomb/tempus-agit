@@ -914,7 +914,9 @@
       const a = sourceColors.get(slot) || state.targetColors.get(slot);
       const b = state.targetColors.get(slot) || a;
       const tone = blendColor(a, b, morph);
-      if (morph === 0 && state.source.continuum && !state.source.plate) {
+      if (state.fixedSlots?.has(slot) && recover === 1) {
+        contours(ctx, curves.source, 0);
+      } else if (morph === 0 && state.source.continuum && !state.source.plate) {
         // A material skin can recover along its captured displacement without
         // resampling on the contour-morph grid, including its inner loops.
         contours(ctx, curves.source, 1 - recover);

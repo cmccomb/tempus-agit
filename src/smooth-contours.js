@@ -85,7 +85,13 @@
     const identical = arrival.length === rest.length && arrival.every((loop, i) =>
       loop.length === rest[i].length && loop.every((p, j) => p.x === rest[i][j].x && p.y === rest[i][j].y));
     const last = identical ? home : signedDistance(ctx, grid, arrival);
-    return { ...grid, first, home, last };
+    const horizontalBounds = outlines => {
+      const points = outlines.flat();
+      return { left: Math.min(...points.map(p => p.x)), right: Math.max(...points.map(p => p.x)) };
+    };
+    return { ...grid, first, home, last,
+      departureBounds: horizontalBounds(departure), homeBounds: horizontalBounds(rest),
+      arrivalBounds: horizontalBounds(arrival) };
   }
 
   // A triangle has at most one contour segment. Adjacent triangles use the
@@ -149,6 +155,20 @@
       const values = morph === 1 ? last : morph === 0 && recover === 1 ? home :
         first.map((from, i) => (1 - morph) * ((1 - recover) * from + recover * home[i]) + morph * last[i]);
       field.paths = loops(field, values);
+      // Distance blending can temporarily contract an asymmetric glyph, then
+      // slide it sideways after its new identity is already recognizable. Keep
+      // its horizontal registration moving continuously between the endpoints.
+      const points = field.paths.flat();
+      if (points.length && field.departureBounds) {
+        const actualLeft = Math.min(...points.map(p => p.x));
+        const actualRight = Math.max(...points.map(p => p.x));
+        const bound = key => (1 - morph) * ((1 - recover) * field.departureBounds[key]
+          + recover * field.homeBounds[key]) + morph * field.arrivalBounds[key];
+        const left = bound("left"), right = bound("right");
+        if (actualRight > actualLeft) for (const point of points) {
+          point.x = left + (point.x - actualLeft) * (right - left) / (actualRight - actualLeft);
+        }
+      }
       field.morph = morph;
       field.recover = recover;
     }
