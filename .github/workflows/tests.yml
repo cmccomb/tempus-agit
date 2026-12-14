@@ -22,11 +22,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build:wasm
+      - run: git diff --exit-code -- src/gray-scott-wasm.js
       - run: npm test
       - run: npm run test:browser
         env:
           CHROME_PATH: /usr/bin/google-chrome
       - run: npm run test:settings
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - run: npm run test:performance
         env:
           CHROME_PATH: /usr/bin/google-chrome
       - run: npm run test:physics

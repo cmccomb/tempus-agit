@@ -73,3 +73,21 @@ test("cohesive failures irreversibly open separated material faces when the grip
   assert.deepEqual(sample(state, 0.12).u, start.u);
   assert.deepEqual(sample(state, 1).u, final.u);
 });
+
+test("fracture interfaces are replayable per seed and materially vary between seeds", () => {
+  const first = create(plateWithHole(), 3, true, 51);
+  const replay = create(plateWithHole(), 3, true, 51);
+  const alternate = create(plateWithHole(), 3, true, 93);
+  assert.deepEqual(first.fractureVariant, replay.fractureVariant);
+  assert.deepEqual(
+    first.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor]),
+    replay.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor])
+  );
+  assert.notDeepEqual(first.fractureVariant, alternate.fractureVariant);
+  assert.notDeepEqual(
+    first.links.map(({ onset, failure }) => [onset, failure]),
+    alternate.links.map(({ onset, failure }) => [onset, failure])
+  );
+  assert.ok(Math.abs(first.fractureVariant.slope) > 0.01);
+  assert.ok(first.fractureVariant.amplitude > 1);
+});

@@ -21,6 +21,8 @@ const solverSignatures = {
   wavescattering: "ACOUSTIC WAVE SCATTERING",
   drivenwave: "VIBRATING NUMERAL BOUNDARIES",
   reaction: "FITZHUGH–NAGUMO",
+  turing: "GRAY–SCOTT TURING PATTERN",
+  turingfield: "EXTERIOR GRAY–SCOTT TURING FIELD",
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
@@ -160,7 +162,8 @@ try {
           ),
           conformingMesh: !env.geometry.domainMesh || Boolean(
             env.geometry.domainMesh.renderedAsElements
-              && env.geometry.domainMesh.renderingModel === "full-control-volumes-plus-boundary-elements"
+              && ["full-control-volumes-plus-boundary-elements", "single-pass-conforming-volume-union"]
+                .includes(env.geometry.domainMesh.renderingModel)
               && env.geometry.domainMesh.boundary.some(Boolean)
               && env.geometry.domainMesh.elements.some(Boolean)
           ),
@@ -270,7 +273,13 @@ try {
   await page.evaluate(() => {
     const draw = ChronoSimulations.draw;
     const paint = ChronoTransitions.paint;
+    const poseAt = ChronoNumeralSnake.poseAt;
     let scene, transition;
+    ChronoNumeralSnake.poseAt = (plan, progress) => {
+      const pose = poseAt(plan, progress);
+      if (pose.head) window.snakeHeads.push({ slot: plan.sourceSlot.index, ...pose.head });
+      return pose;
+    };
     ChronoSimulations.draw = (mode, nextScene) => {
       if (nextScene.ctx.canvas.id === "simulation") scene = nextScene;
       return draw(mode, nextScene);
@@ -287,6 +296,7 @@ try {
       }
       try {
         transition = state;
+        window.snakeHeads = [];
         return paint(ctx, state, ...args);
       } finally {
         for (const [name, method] of originals) ctx[name] = method;
@@ -335,7 +345,8 @@ try {
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
   const outgoingContrast = await page.evaluate(() => window.measureRimStrength(false));
   if (!(outgoingContrast > 1)) throw new Error(`Missing outgoing numeral boundary: ${outgoingContrast}`);
-  for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
+  let previousHeads;
+  for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3200, "morph"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({
       ...document.body.dataset,
@@ -346,6 +357,15 @@ try {
       outlinesOnly: document.body.classList.contains("transition-outlines-only")
     }));
     if (expected === "morph") {
+      const heads = await page.evaluate(() => window.snakeHeads);
+      if (state.transitionIdentity !== "snake" || !heads.length || heads.some(head => head.slot === 0)
+        || (previousHeads && heads.every((head, index) => {
+          const previous = previousHeads[index];
+          return previous && Math.hypot(head.x - previous.x, head.y - previous.y) < 2;
+        }))) {
+        throw new Error(`Changed digit strokes did not travel while the first numeral stayed fixed: ${JSON.stringify(heads)}`);
+      }
+      previousHeads = heads;
       const contrast = await page.evaluate(() => window.measureRimStrength(true));
       const relative = contrast / outgoingContrast;
       if (!(relative >= 0.8 && relative <= 1.2)) {
@@ -415,9 +435,22 @@ try {
   await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
   await selectForSession(["wave"], 3);
+  await page.evaluate(() => {
+    const draw = ChronoSimulations.draw;
+    window.digitExperimentSamples = [];
+    ChronoSimulations.draw = (mode, scene) => {
+      if (scene.ctx.canvas.id === "simulation") {
+        window.digitExperimentSamples.push({
+          mode, nowMs: scene.nowMs, progress: scene.progress, displayText: scene.displayText
+        });
+      }
+      return draw(mode, scene);
+    };
+  });
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
   const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
-  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
+  const digitWithdrawal = await page.evaluate(() => ChronoTransitions.withdrawalEnd({ digits: true }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitWithdrawal + 50);
   const sameMode = await page.evaluate(() => ({
     ...document.body.dataset,
     outlinesOnly: document.body.classList.contains("transition-outlines-only"),
@@ -425,9 +458,34 @@ try {
   }));
   if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
     || sameMode.selectedMode !== "wave" || sameMode.rotationMinutes !== "3"
-    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "contours"
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "snake"
     || !sameMode.outlinesOnly || !sameMode.legendHidden) {
-    throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
+    throw new Error(`Expected a snake digit transition during the three-minute dwell: ${JSON.stringify(sameMode)}`);
+  }
+  const digitDuration = await page.evaluate(() => ChronoTransitions.digitDurationMs);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration - 100);
+  const beforeFadeCompletes = await page.evaluate(() => ({
+    sample: window.digitExperimentSamples.at(-1),
+    digitTransition: document.body.dataset.digitTransition,
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration);
+  const fadeComplete = await page.evaluate(() => ({
+    sample: window.digitExperimentSamples.at(-1),
+    digitTransition: document.body.dataset.digitTransition,
+    outlinesOnly: document.body.classList.contains("transition-outlines-only"),
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration + 600);
+  const running = await page.evaluate(() => window.digitExperimentSamples.at(-1));
+  if (beforeFadeCompletes.sample?.nowMs !== boundary || beforeFadeCompletes.sample.progress !== 0
+    || beforeFadeCompletes.digitTransition !== "snake" || beforeFadeCompletes.legendHidden
+    || fadeComplete.sample?.nowMs !== boundary || fadeComplete.sample.progress !== 0
+    || fadeComplete.digitTransition || fadeComplete.outlinesOnly || fadeComplete.legendHidden
+    || running?.nowMs !== boundary + 600 || Math.abs(running.progress - 0.01) > 1e-8) {
+    throw new Error(`Digit transition advanced its simulation before every fade completed: ${JSON.stringify({
+      digitDuration, beforeFadeCompletes, fadeComplete, running
+    })}`);
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();

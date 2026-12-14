@@ -308,19 +308,31 @@
   function rasterCache(mesh) {
     let cache = rasterCaches.get(mesh);
     if (cache) return cache;
-    const mask = document.createElement("canvas");
-    mask.width = mesh.columns;
-    mask.height = mesh.rows;
-    const maskContext = mask.getContext("2d");
-    const pixels = maskContext.createImageData(mesh.columns, mesh.rows);
-    for (let cell = 0; cell < mesh.full.length; cell++) {
-      if (mesh.full[cell]) pixels.data[cell * 4 + 3] = 255;
+    const domainPath = new Path2D();
+    for (let row = 0; row < mesh.rows; row++) {
+      let start = -1;
+      for (let column = 0; column <= mesh.columns; column++) {
+        const full = column < mesh.columns && mesh.full[row * mesh.columns + column];
+        if (full && start < 0) start = column;
+        if (full || start < 0) continue;
+        domainPath.rect(
+          start * mesh.cellWidth,
+          row * mesh.cellHeight,
+          (column - start) * mesh.cellWidth,
+          mesh.cellHeight
+        );
+        start = -1;
+      }
     }
-    maskContext.putImageData(pixels, 0, 0);
-    const interior = document.createElement("canvas");
-    interior.width = mesh.columns;
-    interior.height = mesh.rows;
-    cache = { mask, interior, context: interior.getContext("2d", { willReadFrequently: true }) };
+    let renderedElements = 0;
+    for (let cell = 0; cell < mesh.boundary.length; cell++) {
+      if (!mesh.boundary[cell]) continue;
+      for (const triangle of mesh.elements[cell] || []) {
+        traceTriangle(domainPath, triangle, 1, 1, 0, 0);
+        renderedElements++;
+      }
+    }
+    cache = { domainPath, renderedElements };
     rasterCaches.set(mesh, cache);
     return cache;
   }
@@ -332,46 +344,29 @@
     ctx.closePath();
   }
 
-  // Paint the Cartesian interior as complete control volumes, then paint every
-  // cut boundary volume from its actual triangles. Nothing is hidden by a
-  // glyph-shaped canvas clip: the visible edge is the mesh edge itself.
+  // Build one union from complete control volumes and the exact triangles of
+  // every cut volume, then paint the field once through that conforming path.
+  // A single sampling pass prevents the cut-cell band from appearing as flat
+  // square tiles while keeping the visible edge identical to the solver mesh.
   function paintConformingRaster(ctx, source, mesh, width = mesh.width, height = mesh.height,
-    originX = 0, originY = 0) {
+    originX = 0, originY = 0, smoothInterior = true) {
     if (!mesh || source.width !== mesh.columns || source.height !== mesh.rows) return false;
     const cache = rasterCache(mesh);
-    cache.context.clearRect(0, 0, mesh.columns, mesh.rows);
-    cache.context.globalCompositeOperation = "source-over";
-    cache.context.drawImage(source, 0, 0);
-    cache.context.globalCompositeOperation = "destination-in";
-    cache.context.drawImage(cache.mask, 0, 0);
-    cache.context.globalCompositeOperation = "source-over";
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(cache.interior, originX, originY, width, height);
-    ctx.restore();
-
-    const pixels = source.getContext("2d", { willReadFrequently: true })
-      .getImageData(0, 0, mesh.columns, mesh.rows).data;
     const scaleX = width / mesh.width;
     const scaleY = height / mesh.height;
-    let renderedElements = 0;
-    for (let cell = 0; cell < mesh.boundary.length; cell++) {
-      if (!mesh.boundary[cell]) continue;
-      const offset = cell * 4;
-      const alpha = pixels[offset + 3];
-      if (!alpha) continue;
-      ctx.fillStyle = `rgba(${pixels[offset]}, ${pixels[offset + 1]}, ${pixels[offset + 2]}, ${alpha / 255})`;
-      ctx.beginPath();
-      for (const triangle of mesh.elements[cell] || []) {
-        traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY);
-        renderedElements++;
-      }
-      ctx.fill();
-    }
+    ctx.save();
+    ctx.translate(originX, originY);
+    ctx.scale(scaleX, scaleY);
+    ctx.clip(cache.domainPath);
+    ctx.imageSmoothingEnabled = smoothInterior;
+    // Interpolate full-screen fields without high-quality resampling at
+    // display resolution. The conforming clip still sets the numeral edge.
+    if (smoothInterior) ctx.imageSmoothingQuality = mesh.exterior ? "low" : "high";
+    ctx.drawImage(source, 0, 0, mesh.width, mesh.height);
+    ctx.restore();
     mesh.renderedAsElements = true;
-    mesh.renderedBoundaryElementCount = renderedElements;
-    mesh.renderingModel = "full-control-volumes-plus-boundary-elements";
+    mesh.renderedBoundaryElementCount = cache.renderedElements;
+    mesh.renderingModel = "single-pass-conforming-volume-union";
     return true;
   }
 
@@ -409,27 +404,32 @@
     return true;
   }
 
-  // Rectilinear apparatus extensions (headers, trunks, reservoirs) remain
-  // legitimate full grid cells. Draw only explicitly owned runs so they can
-  // join a conforming numeral mesh without a second clipping silhouette.
+  const gridRasterPaths = new WeakMap();
+
+  // The manifold owns whole cells. Clip their union and sample the field
+  // across row and column boundaries in a single pass.
   function paintGridRaster(ctx, source, region, columns, rows, width, height) {
-    const cellWidth = width / columns;
-    const cellHeight = height / rows;
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    for (let row = 0; row < rows; row++) {
-      let start = -1;
-      for (let column = 0; column <= columns; column++) {
-        const active = column < columns && region[row * columns + column];
-        if (active && start < 0) start = column;
-        if (active || start < 0) continue;
-        ctx.drawImage(
-          source, start, row, column - start, 1,
-          start * cellWidth, row * cellHeight, (column - start) * cellWidth, cellHeight
-        );
-        start = -1;
+    let path = gridRasterPaths.get(region);
+    if (!path) {
+      path = new Path2D();
+      for (let row = 0; row < rows; row++) {
+        let start = -1;
+        for (let column = 0; column <= columns; column++) {
+          const active = column < columns && region[row * columns + column];
+          if (active && start < 0) start = column;
+          if (active || start < 0) continue;
+          path.rect(start, row, column - start, 1);
+          start = -1;
+        }
       }
+      gridRasterPaths.set(region, path);
     }
+    ctx.save();
+    ctx.scale(width / columns, height / rows);
+    ctx.clip(path);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.drawImage(source, 0, 0, columns, rows);
     ctx.restore();
   }
 
