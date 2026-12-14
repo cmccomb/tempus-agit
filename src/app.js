@@ -606,7 +606,10 @@
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     transitionCtx.clearRect(0, 0, width, height);
     const phase = Transitions.paint(transitionCtx, transitionState, elapsed, width, height, Simulations.COLORS);
-    if (transitionState.digits) document.body.dataset.digitTransition = transitionState.representation;
+    if (transitionState.digits) {
+      document.body.dataset.digitTransition = transitionState.representation;
+      document.body.dataset.digitTransitionStyle = transitionState.serpentine ? "serpentine" : "";
+    }
     else {
       document.body.dataset.transitionRepresentation = transitionState.representation;
       document.body.dataset.transitionPhase = phase;
@@ -651,6 +654,7 @@
     delete document.body.dataset.transitionStage;
     delete document.body.dataset.transitionIdentity;
     delete document.body.dataset.digitTransition;
+    delete document.body.dataset.digitTransitionStyle;
   }
 
   function updateTelemetry(mode, experiment, readout) {

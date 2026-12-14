@@ -18,6 +18,27 @@
   const rimBacking = 3.4;
   const rimCache = new WeakMap();
 
+  function serpentinePhase(x, y, bounds) {
+    const width = Math.max(1, bounds.right - bounds.left);
+    const height = Math.max(1, bounds.bottom - bounds.top);
+    const u = Core.clamp((x - bounds.left) / width);
+    const v = Core.clamp((y - bounds.top) / height);
+    const winding = v + 0.16 * Math.sin(2 * Math.PI * (u + 1.35 * v));
+    return 0.16 + 0.68 * Core.clamp(winding);
+  }
+
+  const serpentineProgress = (phase, progress) => Core.smoothstep(phase - 0.13, phase + 0.13, progress);
+
+  function digitBounds(items, pointAt) {
+    const points = items.map(pointAt);
+    return {
+      left: Math.min(...points.map(point => point.x)),
+      right: Math.max(...points.map(point => point.x)),
+      top: Math.min(...points.map(point => point.y)),
+      bottom: Math.max(...points.map(point => point.y))
+    };
+  }
+
   function sampledGrid(mask, w, h, cellWidth, cellHeight, originX = 0, originY = 0) {
     const columns = Math.ceil((w - originX) / cellWidth);
     const rows = Math.ceil((h - originY) / cellHeight);
@@ -327,6 +348,12 @@
         });
       }
     }
+    const bounds = digits.map(digit => digit.length ? digitBounds(digit, cell => ({
+        x: cell.x + cellWidth / 2, y: cell.y + cellHeight / 2
+      })) : null);
+    for (let slot = 0; slot < digits.length; slot++) for (const cell of digits[slot]) {
+      cell.serpentinePhase = serpentinePhase(cell.x + cellWidth / 2, cell.y + cellHeight / 2, bounds[slot]);
+    }
     return {
       cellWidth, cellHeight, from, to, firstChangedRow, lastChangedRow, digits,
       active: new Uint8Array(from.length)
@@ -344,8 +371,13 @@
     // of a pixel only where its neighbor is absent, including counter walls.
     const rowAt = progress => firstChangedRow - 0.5 + progress * (lastChangedRow - firstChangedRow + 1);
     const eroded = rowAt(erosion), built = rowAt(build);
-    for (const digit of digits) for (const { at, row } of digit) {
-      active[at] = from[at] ? to[at] || row > eroded : to[at] && row <= built;
+    for (let slot = 0; slot < digits.length; slot++) for (const { at, row, serpentinePhase: phase } of digits[slot]) {
+      if (state.serpentine && from[at] !== to[at]) {
+        const progress = serpentineProgress(phase, morph);
+        active[at] = progress < 0.5 ? from[at] : to[at];
+      } else {
+        active[at] = from[at] ? to[at] || row > eroded : to[at] && row <= built;
+      }
     }
     ctx.lineJoin = "round";
     for (let slot = 0; slot < digits.length; slot++) {
@@ -549,7 +581,20 @@
       }
       const rows = [...triangles.values()].map(({ from, to }) => (from || to).row);
       const rowHeight = Math.max(source.lattice.grid.cellHeight, target.lattice.grid.cellHeight);
-      state.meshMorph = { top: Math.min(...rows), bottom: Math.max(...rows), rowHeight, triangles };
+      const bySlot = new Map();
+      for (const pair of triangles.values()) {
+        const triangle = pair.from || pair.to;
+        if (!bySlot.has(triangle.slot)) bySlot.set(triangle.slot, []);
+        bySlot.get(triangle.slot).push(triangle);
+      }
+      const bounds = new Map([...bySlot].map(([slot, slotTriangles]) => [slot,
+        digitBounds(slotTriangles.flatMap(triangle => triangle.vertices), point => point)]));
+      for (const pair of triangles.values()) {
+        const triangle = pair.from || pair.to;
+        const x = triangle.vertices.reduce((sum, point) => sum + point.x, 0) / triangle.vertices.length;
+        pair.serpentinePhase = serpentinePhase(x, triangle.row, bounds.get(triangle.slot));
+      }
+      state.meshMorph = { top: Math.min(...rows), bottom: Math.max(...rows), rowHeight, triangles, bounds };
       return "lattice";
     }
     state.cellMorph = cellMorph(source, target);
@@ -582,6 +627,10 @@
         curves.field = Smooth.prepare(curves.source, curves.target, registration);
       } else {
         curves.pairs = correspond({ loops: curves.source }, { loops: curves.target }, preserveCorners);
+        curves.bounds = digitBounds(curves.pairs.flatMap(pair => pair.from.concat(pair.to)), point => point);
+        for (const pair of curves.pairs) pair.serpentinePhases = pair.from.map((point, index) =>
+          serpentinePhase((point.x + pair.to[index].x) / 2,
+            (point.y + pair.to[index].y) / 2, curves.bounds));
       }
       state.byDigit.set(slot, curves);
     }
@@ -601,6 +650,7 @@
     const targetFamily = representationOf(state.target);
     if (state.digits) {
       state.fixedSlots = unchangedSlots(state.source, state.target);
+      state.serpentine = true;
       return preparePair(state);
     }
     // The bridge is a third geometry capture, on the incoming clock with
@@ -645,8 +695,12 @@
     // A unit survives when it is common to both shapes or still on the
     // material side of its old or new front. Trace the union's boundary.
     const active = [];
-    for (const { from, to } of triangles.values()) {
-      const piece = from && to ? (recover < 1 ? from : to)
+    for (const { from, to, serpentinePhase: phase } of triangles.values()) {
+      const sample = from || to;
+      const progress = state.serpentine && !state.fixedSlots?.has(sample.slot)
+        ? serpentineProgress(phase, morph) : null;
+      const piece = progress !== null ? (progress < 0.5 ? from : to)
+        : from && to ? (recover < 1 ? from : to)
         : from && from.row > eroded ? from : to && to.row <= built ? to : null;
       if (piece && (recover === 1 || !piece.failed)) active.push(piece);
     }
@@ -921,16 +975,18 @@
         // resampling on the contour-morph grid, including its inner loops.
         contours(ctx, curves.source, 1 - recover);
       } else if (curves.field && ((morph > 0 && morph < 1) || recover < 1)) {
-        Smooth.trace(ctx, curves.field, morph, recover);
+        Smooth.trace(ctx, curves.field, morph, recover, state.serpentine);
       } else if (morph === 0) contours(ctx, curves.source, 1 - recover);
       else if (morph === 1) contours(ctx, curves.target, 1);
       else {
         ctx.beginPath();
-        for (const { from, to } of curves.pairs) {
+        for (const { from, to, serpentinePhases } of curves.pairs) {
           for (let i = 0; i < from.length; i++) {
             const a = from[i], b = to[i];
-            const x = mix(a.x + (a.dx || 0) * (1 - recover), b.x + (b.dx || 0), morph);
-            const y = mix(a.y + (a.dy || 0) * (1 - recover), b.y + (b.dy || 0), morph);
+            const localMorph = state.serpentine
+              ? serpentineProgress(serpentinePhases[i], morph) : morph;
+            const x = mix(a.x + (a.dx || 0) * (1 - recover), b.x + (b.dx || 0), localMorph);
+            const y = mix(a.y + (a.dy || 0) * (1 - recover), b.y + (b.dy || 0), localMorph);
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
