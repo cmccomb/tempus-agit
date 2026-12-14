@@ -255,15 +255,14 @@
     return { points, hits, reflections };
   }
 
-  function draw({ ctx, mask, progress, w, geometry, sharedRim }, colors) {
+  function draw({ ctx, mask, progress, w, h, geometry, sharedRim }, colors) {
     if (geometry && sharedRim) geometry.rim = colors.outline;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
     const field = caches.get(mask),
       { pitch, bounds } = geo;
-    const sourceY = bounds.top - pitch * 0.66,
-      receiverY = bounds.bottom + pitch * 0.78;
-    const screen = { left: 0, right: w, top: sourceY - 0.05, bottom: receiverY };
+    const sourceY = bounds.top - pitch * 0.66;
+    const screen = { left: 0, right: w, top: 0, bottom: h };
     const angle = 0.5 * Math.sin(2 * Math.PI * (progress - 0.12));
     const dx = Math.sin(angle),
       dy = Math.cos(angle);
@@ -275,21 +274,12 @@
       reflections = 0;
     ctx.save();
     for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28, !sharedRim);
-    const bins = new Float32Array(Math.ceil(w / 4) + 1);
     for (let i = 0; i < 45 && light > 0; i++) {
       const x = center + span * (i / 44 - 0.5) - Math.tan(angle) * (bounds.cy - sourceY);
       const ray = trace(field, x, sourceY, dx, dy, screen);
       crossings += ray.hits;
       reflections += ray.reflections;
-      const pts = ray.points,
-        end = pts[pts.length - 1];
-      if (Math.abs(end[1] - receiverY) < 0.1) {
-        // Deposit continuously across receiver pixels instead of jumping a
-        // complete hit between four-pixel histogram bars.
-        const position = end[0] / 4, bin = Math.floor(position), fraction = position - bin;
-        if (bin >= 0 && bin < bins.length) bins[bin] += 1 - fraction;
-        if (bin + 1 >= 0 && bin + 1 < bins.length) bins[bin + 1] += fraction;
-      }
+      const pts = ray.points;
       ctx.globalAlpha = light * (0.38 + 0.62 * Math.sin((Math.PI * i) / 44)) * (i % 5 === 2 ? 0.88 : 0.23);
       ctx.strokeStyle = i % 5 === 2 ? colors.rampNeutral : colors.rampLow;
       ctx.lineWidth = i % 5 === 2 ? Math.max(1.1, pitch * 0.01) : 0.85;
@@ -298,15 +288,6 @@
       for (let n = 1; n < pts.length; n++) ctx.lineTo(...pts[n]);
       ctx.stroke();
     }
-    ctx.globalAlpha = light * 0.62;
-    ctx.fillStyle = colors.rampNeutral;
-    ctx.fillRect(0, receiverY, w, 1);
-    ctx.fillStyle = colors.rampHigh;
-    for (let i = 0; i < bins.length; i++)
-      if (bins[i]) {
-        ctx.globalAlpha = light * Math.min(1, bins[i] * 0.39);
-        ctx.fillRect(i * 4, receiverY + 1, 4, Math.min(11, 1 + 2.4 * bins[i]));
-      }
     ctx.restore();
     return {
       values: { crossings, reflections, angle, index },

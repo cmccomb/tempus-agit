@@ -5306,7 +5306,8 @@
     },
     optics: {
       title: "Glass optics",
-      keys: [["line", "rampLow", "Sample rays"], ["line", "rampNeutral", "Receiver"], ["square", "rampHigh", "Receiver hits"]]
+      keys: [["line", "rampLow", "Sample rays"]],
+      note: "Rays continue to the viewport boundary"
     },
     pendulums: {
       title: "Pendulum linkage",
