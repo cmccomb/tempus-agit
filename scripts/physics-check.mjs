@@ -18,6 +18,18 @@ async function waitForServer(url) {
   throw new Error("Physics-check server did not start");
 }
 
+function controlPlaybackFrames() {
+  const pending = [];
+  // The renderer watchdog must not advance a page driven by these fixtures.
+  window.setInterval = () => 0;
+  window.requestAnimationFrame = callback => pending.push(callback);
+  window.hasPendingPlaybackFrame = () => pending.length > 0;
+  window.takePlaybackFrame = () => {
+    const now = performance.now();
+    pending.splice(0).forEach(callback => callback(now));
+  };
+}
+
 try {
   await waitForServer(`http://127.0.0.1:${port}/`);
   const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -780,20 +792,13 @@ try {
     timezoneId: "America/New_York"
   });
   try {
-    await liveFracturePage.addInitScript(() => {
-      const pending = [];
-      window.requestAnimationFrame = callback => pending.push(callback);
-      window.takePlaybackFrame = () => {
-        const now = performance.now();
-        pending.splice(0).forEach(callback => callback(now));
-        return window.ChronoSimulations.getTelemetry("voidfracture");
-      };
-    });
+    await liveFracturePage.addInitScript(controlPlaybackFrames);
     const lateStart = encodeURIComponent("2026-01-01T12:08:36");
     await liveFracturePage.goto(`http://127.0.0.1:${port}/?mode=voidfracture&rate=0.000001&ui=0&start=${lateStart}`);
-    const entry = await liveFracturePage.evaluate(async () => {
-      await document.fonts.ready;
-      return window.takePlaybackFrame();
+    await liveFracturePage.waitForFunction(() => window.hasPendingPlaybackFrame(), null, { polling: 25 });
+    const entry = await liveFracturePage.evaluate(() => {
+      window.takePlaybackFrame();
+      return window.ChronoSimulations.getTelemetry("voidfracture");
     });
     if (!entry?.catchingUp || entry.solvedThroughSeconds !== 0 || entry.failedBondCount !== 0
         || !entry.gripConnected || entry.topReactionN !== 0) {
@@ -802,7 +807,8 @@ try {
     const recovered = await liveFracturePage.evaluate(() => {
       let previous = 0;
       for (let frame = 0; frame < 72; frame++) {
-        const next = window.takePlaybackFrame();
+        window.takePlaybackFrame();
+        const next = window.ChronoSimulations.getTelemetry("voidfracture");
         if (next.solvedThroughSeconds <= previous) throw new Error("Live fracture did not advance the equilibrium");
         if (!next.catchingUp) return next;
         previous = next.solvedThroughSeconds;
@@ -833,19 +839,12 @@ try {
     const viewport = { width: 640, height: 380 };
     const livePage = await browser.newPage({ viewport, deviceScaleFactor: 1, timezoneId: "America/New_York" });
     try {
-      await livePage.addInitScript(() => {
-        const pending = [];
-        window.requestAnimationFrame = callback => pending.push(callback);
-        window.takePlaybackFrame = () => {
-          const now = performance.now();
-          pending.splice(0).forEach(callback => callback(now));
-        };
-      });
+      await livePage.addInitScript(controlPlaybackFrames);
       const phase = 4;
       const liveStart = encodeURIComponent("2026-01-01T08:08:04");
       await livePage.goto(`http://127.0.0.1:${port}/?mode=${mode}&rate=0.000001&ui=0&start=${liveStart}`);
-      const { entry, recovered } = await livePage.evaluate(async name => {
-        await document.fonts.ready;
+      await livePage.waitForFunction(() => window.hasPendingPlaybackFrame(), null, { polling: 25 });
+      const { entry, recovered } = await livePage.evaluate(name => {
         window.takePlaybackFrame();
         const entry = window.ChronoSimulations.getTelemetry(name);
         let previous = entry.solvedThroughSeconds;
