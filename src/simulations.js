@@ -99,8 +99,10 @@
     return layer;
   }
 
-  function paintFieldLayer(ctx, layer, width, height, mesh = null) {
-    if (mesh && NumeralGeometry.paintConformingRaster(ctx, layer.canvas, mesh, width, height)) return;
+  function paintFieldLayer(ctx, layer, width, height, mesh = null, smoothInterior = true) {
+    if (mesh && NumeralGeometry.paintConformingRaster(
+      ctx, layer.canvas, mesh, width, height, 0, 0, smoothInterior
+    )) return;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(layer.canvas, 0, 0, width, height);
@@ -1389,6 +1391,327 @@
     return `FITZHUGH–NAGUMO EXCITABLE MEDIUM · INDEPENDENT CHARACTER RESTARTS · GEODESIC FAR-POINT SEEDS\na 0.70 · b 0.80 · ε 0.08 · RESTARTS ${restartCount} · t ${(progress * 60).toFixed(1)} s · ⟨EXCITATION⟩ ${(excitationSum / Math.max(1, activeCells)).toFixed(3)} · ⟨RECOVERY⟩ ${(recoverySum / Math.max(1, activeCells)).toFixed(3)}`;
   }
 
+  let turingCache = null;
+  let turingFieldCache = null;
+
+  const turingRegimes = Object.freeze([
+    Object.freeze({ name: "LABYRINTH", feed: 0.0220, kill: 0.0510, seedSpacing: 210 }),
+    Object.freeze({ name: "CORAL", feed: 0.0300, kill: 0.0570, seedSpacing: 235 })
+  ]);
+  const exteriorTuringRegimes = turingRegimes;
+
+  function turingLaplacian(field, active, columns, rows, x, y, center) {
+    // The isotropic nine-point stencil avoids a visible Cartesian bias while
+    // retaining a no-flux condition at the exact conforming numeral boundary.
+    const cardinal = domainNeighbor(field, active, columns, rows, x - 1, y, center)
+      + domainNeighbor(field, active, columns, rows, x + 1, y, center)
+      + domainNeighbor(field, active, columns, rows, x, y - 1, center)
+      + domainNeighbor(field, active, columns, rows, x, y + 1, center);
+    const diagonal = domainNeighbor(field, active, columns, rows, x - 1, y - 1, center)
+      + domainNeighbor(field, active, columns, rows, x + 1, y - 1, center)
+      + domainNeighbor(field, active, columns, rows, x - 1, y + 1, center)
+      + domainNeighbor(field, active, columns, rows, x + 1, y + 1, center);
+    return cardinal * 0.2 + diagonal * 0.05 - center;
+  }
+
+  function turingState(mask, w, h, seed, progress, exterior = false) {
+    const columns = exterior ? (mask.voxels ? 176 : 160) : (mask.voxels ? 288 : 256);
+    const rows = Math.max(exterior ? 80 : 88, Math.round(columns * h / w));
+    const regimes = exterior ? exteriorTuringRegimes : turingRegimes;
+    const regimeIndex = Math.floor(seeded(
+      seed, 0, exterior ? "external-turing-regime" : "turing-regime"
+    ) * regimes.length) % regimes.length;
+    const regime = regimes[regimeIndex];
+    const key = `${exterior ? "exterior" : "interior"}:${seed}:${w}:${h}:${columns}:${rows}:${regimeIndex}`;
+    let state = exterior ? turingFieldCache : turingCache;
+    if (!state || state.key !== key || progress < state.progress) {
+      state?.kernelState?.dispose?.();
+      const grid = exterior
+        ? buildExteriorGrid(mask, w, h, columns, rows)
+        : buildMaskGrid(mask, w, h, columns, rows);
+      const u = new Float32Array(grid.active.length);
+      const v = new Float32Array(grid.active.length);
+      const components = connectedGridComponents(grid.active, columns, rows)
+        .filter((component) => component.length >= 4);
+      const seedCells = [];
+      const boundarySeedCandidates = new Set();
+      for (let index = 0; index < grid.active.length; index += 1) {
+        if (!grid.active[index]) continue;
+        const noise = seeded(seed, index, exterior ? "external-turing-background" : "turing-background") - 0.5;
+        u[index] = Core.clamp(1 - Math.abs(noise) * 0.018, 0, 1);
+        v[index] = Core.clamp(0.006 + noise * 0.006, 0, 1);
+      }
+      components.forEach((component, componentIndex) => {
+        const boundaryPool = exterior ? component.filter((cell) => {
+          if (grid.mesh.boundary[cell]) return true;
+          const x = cell % columns;
+          const y = Math.floor(cell / columns);
+          return [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([nx, ny]) => (
+            nx >= 0 && nx < columns && ny >= 0 && ny < rows && !grid.active[ny * columns + nx]
+          ));
+        }) : component;
+        const sourcePool = boundaryPool.length ? boundaryPool : component;
+        for (const cell of boundaryPool) boundarySeedCandidates.add(cell);
+        const spacing = regime.seedSpacing * (exterior ? 3.4 : 1);
+        const desiredSeeds = Math.max(1, Math.round(component.length / spacing));
+        const chosen = [];
+        for (let sourceIndex = 0; sourceIndex < desiredSeeds; sourceIndex += 1) {
+          const sourceSalt = exterior ? "external-turing-source" : "turing-source";
+          const phase = seeded(seed, componentIndex * 97 + sourceIndex, sourceSalt);
+          let candidate = sourcePool[Math.floor(phase * sourcePool.length)] || sourcePool[0];
+          let bestDistance = -1;
+          for (let attempt = 0; attempt < Math.min(64, sourcePool.length); attempt += 1) {
+            const test = sourcePool[Math.floor(seeded(
+              seed,
+              componentIndex * 1301 + sourceIndex * 53 + attempt,
+              exterior ? "external-turing-source-candidate" : "turing-source-candidate"
+            ) * sourcePool.length)] || candidate;
+            const tx = test % columns;
+            const ty = Math.floor(test / columns);
+            const distance = chosen.length
+              ? Math.min(...chosen.map(cell => Math.hypot(tx - cell % columns, ty - Math.floor(cell / columns))))
+              : Infinity;
+            if (distance > bestDistance) {
+              candidate = test;
+              bestDistance = distance;
+            }
+          }
+          chosen.push(candidate);
+          seedCells.push(candidate);
+        }
+      });
+      const radius = exterior ? 3.0 : 3.4;
+      for (const center of seedCells) {
+        const cx = center % columns;
+        const cy = Math.floor(center / columns);
+        for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y += 1) {
+          for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x += 1) {
+            if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
+            const cell = y * columns + x;
+            if (!grid.active[cell] || Math.hypot(x - cx, y - cy) > radius) continue;
+            const perturbation = 0.92 + seeded(
+              seed, cell, exterior ? "external-turing-source-profile" : "turing-source-profile"
+            ) * 0.16;
+            u[cell] = Core.clamp(0.48 / perturbation, 0, 1);
+            v[cell] = Core.clamp(0.27 * perturbation, 0, 1);
+          }
+        }
+      }
+      const kernelState = globalThis.ChronoGrayScottKernel?.create?.(grid.active, u, v) || null;
+      state = {
+        key,
+        ...grid,
+        u,
+        v,
+        components,
+        seedCells,
+        boundarySeedCount: exterior
+          ? seedCells.reduce((sum, cell) => sum + Number(boundarySeedCandidates.has(cell)), 0)
+          : 0,
+        regime,
+        exterior,
+        kernelState,
+        solverBackend: kernelState?.backend || "javascript",
+        kernelError: globalThis.ChronoGrayScottKernel?.initializationError || null,
+        diffusionU: 0.16,
+        diffusionV: 0.08,
+        totalSteps: exterior ? 1800 : 3200,
+        step: 0,
+        progress: 0
+      };
+      if (exterior) turingFieldCache = state;
+      else turingCache = state;
+    }
+
+    const targetStep = Math.floor(Core.clamp(progress) * state.totalSteps);
+    const remainingSteps = targetStep - state.step;
+    if (remainingSteps > 0 && state.kernelState) {
+      try {
+        const fields = state.kernelState.advance(remainingSteps, {
+          columns: state.columns,
+          rows: state.rows,
+          diffusionU: state.diffusionU,
+          diffusionV: state.diffusionV,
+          feed: state.regime.feed,
+          kill: state.regime.kill
+        });
+        state.u = fields.u;
+        state.v = fields.v;
+        state.step = targetStep;
+      } catch (error) {
+        state.kernelError = error instanceof Error ? error.message : String(error);
+        state.kernelState.dispose();
+        state.kernelState = null;
+        state.solverBackend = "javascript";
+      }
+    }
+    while (state.step < targetStep) {
+      const nextU = new Float32Array(state.u.length);
+      const nextV = new Float32Array(state.v.length);
+      for (let y = 0; y < state.rows; y += 1) {
+        for (let x = 0; x < state.columns; x += 1) {
+          const index = y * state.columns + x;
+          if (!state.active[index]) continue;
+          const u = state.u[index];
+          const v = state.v[index];
+          const laplacianU = turingLaplacian(
+            state.u, state.active, state.columns, state.rows, x, y, u
+          );
+          const laplacianV = turingLaplacian(
+            state.v, state.active, state.columns, state.rows, x, y, v
+          );
+          const reaction = u * v * v;
+          nextU[index] = Core.clamp(
+            u + state.diffusionU * laplacianU - reaction + state.regime.feed * (1 - u),
+            0,
+            1.25
+          );
+          nextV[index] = Core.clamp(
+            v + state.diffusionV * laplacianV + reaction
+              - (state.regime.feed + state.regime.kill) * v,
+            0,
+            1.25
+          );
+        }
+      }
+      state.u = nextU;
+      state.v = nextV;
+      state.step += 1;
+    }
+    state.progress = progress;
+    return state;
+  }
+
+  function drawTuring(env) {
+    const { ctx, w, h, progress, mask, seed } = env;
+    prepareScene(env, "turing");
+    const state = turingState(mask, w, h, seed, progress);
+    if (env.geometry) Object.assign(env.geometry, {
+      domainMesh: state.mesh,
+      rim: env.sharedRim ? COLORS.outline : null
+    });
+    const layer = fieldLayer(state, "turing");
+    let activatorSum = 0;
+    let activatorSquareSum = 0;
+    let activeCellCount = 0;
+    let patternCellCount = 0;
+    for (let y = 0; y < state.rows; y += 1) {
+      for (let x = 0; x < state.columns; x += 1) {
+        const index = y * state.columns + x;
+        if (!state.active[index]) continue;
+        const activator = Core.clamp(state.v[index] / 0.38);
+        const depletion = Core.clamp((1 - state.u[index]) / 0.72);
+        const structure = Core.clamp(Math.max(activator, depletion * 0.82));
+        activatorSum += state.v[index];
+        activatorSquareSum += state.v[index] * state.v[index];
+        activeCellCount += 1;
+        if (state.v[index] > 0.075) patternCellCount += 1;
+        layer.context.fillStyle = structure > 0.42
+          ? mixColor(COLORS.rampNeutral, COLORS.rampHigh, Core.smoothstep(0.42, 0.94, structure), 0.72 + structure * 0.26)
+          : mixColor(COLORS.rampLow, COLORS.rampNeutral, Core.smoothstep(0.04, 0.46, structure), 0.48 + structure * 0.34);
+        layer.context.fillRect(x, y, 1, 1);
+      }
+    }
+    paintFieldLayer(ctx, layer, w, h, state.mesh);
+    const activatorMean = activatorSum / Math.max(1, activeCellCount);
+    const activatorVariance = Math.max(0,
+      activatorSquareSum / Math.max(1, activeCellCount) - activatorMean * activatorMean);
+    simulationTelemetry.turing = {
+      model: "gray-scott",
+      solverBackend: state.solverBackend,
+      kernelError: state.kernelError,
+      regime: state.regime.name.toLowerCase(),
+      feedRate: state.regime.feed,
+      killRate: state.regime.kill,
+      activatorDiffusivity: state.diffusionV,
+      substrateDiffusivity: state.diffusionU,
+      diffusivityRatio: state.diffusionU / state.diffusionV,
+      componentCount: state.components.length,
+      seedCount: state.seedCells.length,
+      activeCellCount,
+      patternCellCount,
+      activatorMean,
+      activatorVariance,
+      conformingMesh: true,
+      noFluxBoundary: true,
+      filledFontOverlay: false
+    };
+    return `GRAY–SCOTT TURING PATTERN · ${state.regime.name} REGIME · TWO DIFFUSING MORPHOGENS · NO-FLUX CURVED BOUNDARY\nDᵤ ${state.diffusionU.toFixed(2)} · Dᵥ ${state.diffusionV.toFixed(2)} · F ${state.regime.feed.toFixed(4)} · k ${state.regime.kill.toFixed(4)} · t ${(progress * 60).toFixed(1)} s · PATTERNED ${(patternCellCount / Math.max(1, activeCellCount) * 100).toFixed(1)} %`;
+  }
+
+  function drawTuringField(env) {
+    const { ctx, w, h, progress, mask, seed } = env;
+    prepareScene(env, "turingfield");
+    const state = turingState(mask, w, h, seed, progress, true);
+    if (env.geometry) Object.assign(env.geometry, {
+      domainMesh: state.mesh,
+      edgeWidth: wallLineWidth,
+      rim: env.sharedRim ? COLORS.outline : null
+    });
+    const layer = fieldLayer(state, "turingfield");
+    let activatorSum = 0;
+    let activatorSquareSum = 0;
+    let activeCellCount = 0;
+    let patternCellCount = 0;
+    let boundaryPatternCellCount = 0;
+    for (let y = 0; y < state.rows; y += 1) {
+      for (let x = 0; x < state.columns; x += 1) {
+        const index = y * state.columns + x;
+        if (!state.active[index]) continue;
+        const activator = Core.clamp(state.v[index] / 0.38);
+        const depletion = Core.clamp((1 - state.u[index]) / 0.72);
+        const structure = Core.clamp(Math.max(activator, depletion * 0.82));
+        activatorSum += state.v[index];
+        activatorSquareSum += state.v[index] * state.v[index];
+        activeCellCount += 1;
+        if (state.v[index] > 0.075) {
+          patternCellCount += 1;
+          if (state.mesh.boundary[index]) boundaryPatternCellCount += 1;
+        }
+        if (structure < 0.025) continue;
+        layer.context.fillStyle = structure > 0.42
+          ? mixColor(COLORS.rampNeutral, COLORS.rampHigh,
+            Core.smoothstep(0.42, 0.94, structure), 0.14 + structure * 0.72)
+          : mixColor(COLORS.rampLow, COLORS.rampNeutral,
+            Core.smoothstep(0.025, 0.46, structure), 0.035 + structure * 0.36);
+        layer.context.fillRect(x, y, 1, 1);
+      }
+    }
+    paintFieldLayer(ctx, layer, w, h, state.mesh, true);
+    if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.78), 0.9);
+    const activatorMean = activatorSum / Math.max(1, activeCellCount);
+    const activatorVariance = Math.max(0,
+      activatorSquareSum / Math.max(1, activeCellCount) - activatorMean * activatorMean);
+    const numeralObstacleCellCount = state.solid.reduce((sum, value) => sum + value, 0);
+    simulationTelemetry.turingfield = {
+      model: "gray-scott",
+      solverBackend: state.solverBackend,
+      kernelError: state.kernelError,
+      regime: state.regime.name.toLowerCase(),
+      exterior: true,
+      feedRate: state.regime.feed,
+      killRate: state.regime.kill,
+      activatorDiffusivity: state.diffusionV,
+      substrateDiffusivity: state.diffusionU,
+      diffusivityRatio: state.diffusionU / state.diffusionV,
+      componentCount: state.components.length,
+      seedCount: state.seedCells.length,
+      boundarySeedCount: state.boundarySeedCount,
+      activeCellCount,
+      exteriorCellCount: activeCellCount,
+      numeralObstacleCellCount,
+      patternCellCount,
+      boundaryPatternCellCount,
+      activatorMean,
+      activatorVariance,
+      conformingMesh: true,
+      noFluxBoundary: true,
+      boundarySeeded: true,
+      filledFontOverlay: false
+    };
+    return `EXTERIOR GRAY–SCOTT TURING FIELD · ${state.regime.name} REGIME · PASSIVE NO-FLUX NUMERAL OBSTACLES\nBOUNDARY SEEDS ${state.boundarySeedCount} · Dᵤ ${state.diffusionU.toFixed(2)} · Dᵥ ${state.diffusionV.toFixed(2)} · F ${state.regime.feed.toFixed(4)} · k ${state.regime.kill.toFixed(4)} · t ${(progress * 60).toFixed(1)} s · PATTERNED ${(patternCellCount / Math.max(1, activeCellCount) * 100).toFixed(1)} %`;
+  }
+
   let reactionFieldCache = null;
 
   function reactionFieldState(mask, w, h, seed, progress) {
@@ -1612,6 +1935,19 @@
   const LBM_EY = [0, 0, 1, 0, -1, 1, 1, -1, -1];
   const LBM_WEIGHT = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36];
   const LBM_OPPOSITE = [0, 3, 4, 1, 2, 7, 8, 5, 6];
+  const rgbChannels = hex => [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16));
+
+  function lbmRaster(state) {
+    if (!state.field) {
+      const canvas = document.createElement("canvas");
+      canvas.width = state.columns;
+      canvas.height = state.rows;
+      const context = canvas.getContext("2d");
+      state.field = { canvas, context, image: context.createImageData(state.columns, state.rows) };
+    }
+    return state.field;
+  }
+
   function traceAerodynamicStreamline(seed, state, sampleVector, viewport, visits, visitId) {
     const { w, h, cellWidth, cellHeight } = viewport;
     const stepSize = Math.min(3, cellWidth * 0.5, cellHeight * 0.5);
@@ -1900,23 +2236,35 @@
       "Speed also brightens the field");
     prepareScene(env, "aerodynamics");
 
+    const neutral = rgbChannels(COLORS.rampNeutral);
+    const positive = rgbChannels(COLORS.rampHigh);
+    const negative = rgbChannels(COLORS.rampLow);
+    const { canvas: fieldCanvas, context: fieldContext, image } = lbmRaster(state);
     ctx.save();
-    NumeralGeometry.paintConformingCells(ctx, state.mesh, (cell) => {
-      const x = cell % state.columns;
-      const y = Math.floor(cell / state.columns);
-      if (y === 0 || y === state.rows - 1 || state.solid[cell]) return null;
-      const west = y * state.columns + (x + state.columns - 1) % state.columns;
-      const east = y * state.columns + (x + 1) % state.columns;
-      const north = (y - 1) * state.columns + x;
-      const south = (y + 1) * state.columns + x;
-      const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
-        - (state.velocityX[south] - state.velocityX[north]));
-      maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
-      const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
-      const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
-      const alpha = intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65;
-      return signedFieldColor(vorticity, intensity, alpha);
-    });
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      const row = y * state.columns;
+      for (let x = 0; x < state.columns; x += 1) {
+        const cell = row + x;
+        if (state.solid[cell]) continue;
+        const west = row + (x + state.columns - 1) % state.columns;
+        const east = row + (x + 1) % state.columns;
+        const north = cell - state.columns;
+        const south = cell + state.columns;
+        const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
+          - (state.velocityX[south] - state.velocityX[north]));
+        maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
+        const speed = Math.hypot(state.velocityX[cell], state.velocityY[cell]);
+        const intensity = Core.clamp(Math.abs(vorticity) / swirlLimit);
+        const endpoint = vorticity >= 0 ? positive : negative;
+        const offset = cell * 4;
+        for (let channel = 0; channel < 3; channel += 1) {
+          image.data[offset + channel] = lerp(neutral[channel], endpoint[channel], intensity);
+        }
+        image.data[offset + 3] = (intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65) * 255;
+      }
+    }
+    fieldContext.putImageData(image, 0, 0);
+    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.mesh, w, h);
     if (!env.sharedRim && !env.edgeContinuity) {
       strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.38));
     }
@@ -2010,6 +2358,7 @@
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!internalFlowCache || internalFlowCache.key !== key || progress < internalFlowCache.progress) {
       const grid = buildMaskGrid(mask, w, h, columns, rows);
+      grid.active = grid.active.slice();
       const numeralCells = grid.active.slice();
       const rawComponents = connectedGridComponents(grid.active, columns, rows)
         .sort((left, right) => Math.min(...left.map((cell) => cell % columns))
@@ -2201,8 +2550,8 @@
       }
       const wall = manifoldWalls(manifoldCells, columns, rows, w / columns, h / rows);
       wall.numeralPath = contourPath(mask.contours);
-      wall.domainPath = contourPath(mask.contours, true);
-      wall.domainPath.addPath(wall.fluidPath);
+      const flowMesh = NumeralGeometry.withGridRegion(grid.mesh, manifoldCells);
+      wall.domainPath = NumeralGeometry.meshPath(flowMesh);
       wall.outsideManifoldPath = new Path2D();
       wall.outsideManifoldPath.rect(-1, -1, w + 2, h + 2);
       wall.outsideManifoldPath.addPath(wall.fluidPath);
@@ -2244,6 +2593,7 @@
         punctuation: new Uint8Array(grid.active.length),
         numeralCells,
         manifoldCells,
+        flowMesh,
         pipeId,
         pipes,
         manifold: {
@@ -2309,7 +2659,7 @@
     prepareScene(env, "internalflow");
     const state = internalFlowState(mask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
-      domainMesh: state.mesh, edgeWidth: wallLineWidth
+      domainMesh: state.flowMesh, edgeWidth: wallLineWidth
     });
     const cellWidth = w / state.columns;
     const cellHeight = h / state.rows;
@@ -2318,22 +2668,14 @@
     const reynolds = state.inletVelocity * hydraulicDiameter / kinematicViscosity;
     let maximumVorticity = 0;
     const swirlLimit = 0.026;
-    const channels = hex => [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16));
-    const slow = channels(COLORS.rampNeutral);
-    const clockwise = channels(COLORS.rampHigh);
-    const counterclockwise = channels(COLORS.rampLow);
-    const speedHighlight = channels(COLORS.paper);
+    const slow = rgbChannels(COLORS.rampNeutral);
+    const clockwise = rgbChannels(COLORS.rampHigh);
+    const counterclockwise = rgbChannels(COLORS.rampLow);
+    const speedHighlight = rgbChannels(COLORS.paper);
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
       [[0, COLORS.rampLow], [0.5, COLORS.rampNeutral], [1, COLORS.rampHigh]],
       "Speed also brightens the field");
-    if (!state.field) {
-      const canvas = document.createElement("canvas");
-      canvas.width = state.columns;
-      canvas.height = state.rows;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      state.field = { canvas, context, image: context.createImageData(state.columns, state.rows) };
-    }
-    const { canvas: fieldCanvas, context: fieldContext, image } = state.field;
+    const { canvas: fieldCanvas, context: fieldContext, image } = lbmRaster(state);
     ctx.save();
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.columns; x += 1) {
@@ -2364,10 +2706,7 @@
     }
     fieldContext.putImageData(image, 0, 0);
     const { wall } = state.manifold;
-    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.mesh, w, h);
-    NumeralGeometry.paintGridRaster(
-      ctx, fieldCanvas, state.manifoldCells, state.columns, state.rows, w, h
-    );
+    NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.flowMesh, w, h);
 
     const wallColor = cell => rgba(
       COLORS.outline,
@@ -2474,7 +2813,7 @@
         width: w,
         height: h,
         stepSize: 2.1,
-        maximumSteps: 520,
+        maximumSteps: Math.ceil(3 * (w + h) / 2.1),
         minimumMagnitude: 0.00035,
         lineWidth: 1.15,
         strokeStyle: (index) => {
@@ -2668,10 +3007,15 @@
   let fractureSolverCache = null;
 
   function createMechanicalSolver(mask, bounds, seed, w, h, kind) {
-    const viewportStep = Math.max(12, Math.round(Math.min(w, h) / 56));
+    const curvedStructuralSkin = kind === "structural" && !mask.negativeSpace;
+    const viewportStep = curvedStructuralSkin
+      ? Math.max(9, Math.round(Math.min(w, h) / 76))
+      : Math.max(12, Math.round(Math.min(w, h) / 56));
     // Keep at least three samples across the font's 0.16 em cutter stroke.
     const fontSize = (mask.voidMask ?? mask).fontSize;
-    const fontStep = fontSize ? Math.max(3, Math.round(fontSize / 23)) : viewportStep;
+    const fontStep = fontSize
+      ? Math.max(curvedStructuralSkin ? 2 : 3, Math.round(fontSize / (curvedStructuralSkin ? 30 : 23)))
+      : viewportStep;
     const step = Math.min(viewportStep, fontStep);
     const mesh = lattice(mask, step);
     const pointIndex = new Map();
@@ -2709,6 +3053,15 @@
       restY[index] = point.y;
     }
     const contourFit = globalThis.NumeralGeometry?.fitLattice(mesh.points, restX, restY, mask, step);
+    const structuralBoundaryIndices = [];
+    if (!mask.negativeSpace) {
+      const byGrid = new Map(mesh.points.map((point, index) => [`${point.gx}:${point.gy}`, index]));
+      for (let index = 0; index < mesh.points.length; index += 1) {
+        const { gx, gy } = mesh.points[index];
+        if ([[gx - 1, gy], [gx + 1, gy], [gx, gy - 1], [gx, gy + 1]]
+          .some(([x, y]) => !byGrid.has(`${x}:${y}`))) structuralBoundaryIndices.push(index);
+      }
+    }
     x.set(restX);
     y.set(restY);
     targetX.set(restX);
@@ -2760,9 +3113,40 @@
       ...mesh.bonds.map((pair) => ({ pair, strut: false })),
       ...strutPairs.map((pair) => ({ pair, strut: true }))
     ];
-    const voidNotchY = kind === "fracture" && mask.negativeSpace
-      ? bounds.cy + (seeded(seed, 0, "void-notch-height") - 0.5) * bounds.height * 0.42
-      : null;
+    const fracturePathFor = (component, negativeSpace = false) => {
+      const index = negativeSpace ? 0 : component.index;
+      const reference = negativeSpace ? bounds : component;
+      const base = reference.top + reference.height
+        * (0.34 + 0.32 * seeded(seed, index, negativeSpace ? "void-path-height" : "cohesive-plane"));
+      return {
+        component: index,
+        base,
+        slope: (seeded(seed, index, negativeSpace ? "void-path-slope" : "cohesive-slope") - 0.5)
+          * reference.height * (negativeSpace ? 0.18 : 0.22),
+        amplitude: reference.height * (negativeSpace ? 0.025 : 0.035)
+          * (0.45 + seeded(seed, index, negativeSpace ? "void-path-amplitude" : "cohesive-amplitude")),
+        frequency: 0.72 + 1.25 * seeded(seed, index, negativeSpace ? "void-path-frequency" : "cohesive-frequency"),
+        phase: TAU * seeded(seed, index, negativeSpace ? "void-path-phase" : "cohesive-phase"),
+        initiationX: reference.left + reference.width
+          * (0.07 + 0.86 * seeded(seed, index, negativeSpace ? "void-notch-x" : "notch-x")),
+        secondary: seeded(seed, index, negativeSpace ? "void-secondary-notch" : "secondary-notch") > 0.57,
+        secondaryX: reference.left + reference.width
+          * (0.07 + 0.86 * seeded(seed, index, negativeSpace ? "void-secondary-x" : "secondary-notch-x")),
+        toughness: 0.72 + 0.58 * seeded(seed, index, negativeSpace ? "void-toughness" : "specimen-toughness"),
+        left: reference.left,
+        width: reference.width
+      };
+    };
+    const fracturePaths = new Map();
+    if (kind === "fracture") {
+      if (mask.negativeSpace) fracturePaths.set(0, fracturePathFor(primaryComponent, true));
+      else for (const component of loadedComponents) fracturePaths.set(component.index, fracturePathFor(component));
+    }
+    const pathY = (path, px) => {
+      const xn = Core.clamp((px - path.left) / Math.max(step, path.width));
+      return path.base + path.slope * (xn - 0.5)
+        + path.amplitude * Math.sin(TAU * path.frequency * xn + path.phase);
+    };
     const bonds = bondPairs.map(({ pair: [a, b], strut }, index) => {
       const ia = pointIndex.get(a);
       const ib = pointIndex.get(b);
@@ -2778,12 +3162,19 @@
       let onset = 1;
       let failure = 2;
       if (kind === "fracture" && loaded.has(component.index)) {
-        const heterogeneity = 0.86 + seeded(seed, index, "cohesive-threshold") * 0.28;
+        const path = fracturePaths.get(mask.negativeSpace ? 0 : component.index);
+        const localNoise = seeded(seed, index, "cohesive-threshold");
+        const xn = Core.clamp((midpointX - path.left) / Math.max(step, path.width));
+        const correlatedNoise = 0.5 + 0.5 * Math.sin(
+          TAU * (1.4 + 0.8 * path.frequency) * xn + path.phase * 0.73
+        );
+        const heterogeneity = 0.68 + localNoise * 0.42 + correlatedNoise * 0.26;
+        const localPathY = pathY(path, midpointX);
         if (strut) {
-          const crossesNotch = voidNotchY != null && (a.y - voidNotchY) * (b.y - voidNotchY) <= 0;
+          const crossesNotch = (a.y - pathY(path, a.x)) * (b.y - pathY(path, b.x)) <= 0;
           crackPath = crossesNotch;
-          onset = (crossesNotch ? 0.010 : 0.028) * heterogeneity;
-          failure = onset + (crossesNotch ? 0.006 : 0.018) * heterogeneity;
+          onset = (crossesNotch ? 0.0095 : 0.030) * heterogeneity * path.toughness;
+          failure = onset + (crossesNotch ? 0.006 : 0.019) * heterogeneity * path.toughness;
         } else if (mask.negativeSpace && mask.voidMask) {
           let nearVoid = false;
           for (let sample = 0; sample < 12; sample += 1) {
@@ -2797,39 +3188,43 @@
             }
           }
           const crossesPlane = Math.abs(a.y - b.y) > step * 0.3
-            && (a.y - voidNotchY) * (b.y - voidNotchY) <= 0;
+            && (a.y - pathY(path, a.x)) * (b.y - pathY(path, b.x)) <= 0;
           crackPath = crossesPlane;
-          const crackBand = Math.exp(-Math.abs(midpointY - voidNotchY) / Math.max(1, step * 0.72));
+          const crackBand = Math.exp(-Math.abs(midpointY - localPathY) / Math.max(1, step * 0.82));
           const pathFactor = Math.max(crackBand, crossesPlane ? 1 : 0);
           // A single, seeded cohesive band starts at numeral-void stress
           // concentrations and advances through the remaining ligaments. The
           // rest of every void boundary retains a substantially higher
           // strength, avoiding the nonphysical all-edge perforation pattern.
-          onset = lerp(0.052, 0.010, pathFactor) * heterogeneity * (nearVoid ? 0.84 : 1);
-          failure = onset + lerp(0.024, 0.006, pathFactor) * heterogeneity;
+          onset = lerp(0.054, 0.0095, pathFactor) * heterogeneity * path.toughness * (nearVoid ? 0.86 : 1);
+          failure = onset + lerp(0.025, 0.006, pathFactor) * heterogeneity * path.toughness;
+          const notchRadius = Math.max(step * 1.6, path.width * 0.09);
+          const primaryNotch = Math.abs(midpointX - path.initiationX) <= notchRadius;
+          const secondaryNotch = path.secondary
+            && Math.abs(midpointX - path.secondaryX) <= notchRadius * 0.72;
           if (nearVoid && pathFactor > 0.54
-            && seeded(seed, index, "void-notch") > 0.76) {
+            && (primaryNotch || secondaryNotch)
+            && seeded(seed, index, "void-notch") > (secondaryNotch ? 0.57 : 0.42)) {
             // The notch is a local strength imperfection, not an existing crack.
             // It remains fully bonded at zero load and can only open after the
             // cohesive law reaches its actual failure threshold.
             weakSeed = true;
-            onset *= 0.52;
+            onset *= primaryNotch ? 0.46 : 0.62;
             failure = onset + 0.006 * heterogeneity;
           }
         } else {
-          const plane = component.top + component.height
-            * (0.48 + (seeded(seed, component.index, "cohesive-plane") - 0.5) * 0.08);
-          const crossesPlane = (a.y - plane) * (b.y - plane) < 0;
-          const notchLeft = seeded(seed, component.index, "notch-side") < 0.5;
-          const edgeDistance = notchLeft ? midpointX - component.left : component.right - midpointX;
-          const nearSide = edgeDistance <= Math.max(step * 1.2, component.width * 0.13);
+          const crossesPlane = (a.y - pathY(path, a.x)) * (b.y - pathY(path, b.x)) < 0;
+          const notchRadius = Math.max(step * 1.25, component.width * 0.11);
+          const primaryNotch = Math.abs(midpointX - path.initiationX) <= notchRadius;
+          const secondaryNotch = path.secondary
+            && Math.abs(midpointX - path.secondaryX) <= notchRadius * 0.72;
           // A finite-strength seam localizes the cohesive test. The weaker
           // edge still starts with all links intact and opens under load.
           crackPath = crossesPlane;
-          const toughness = 0.84 + 0.32 * seeded(seed, component.index, "specimen-toughness");
-          weakSeed = crossesPlane && nearSide;
-          onset = (weakSeed ? 0.0045 : crossesPlane ? 0.011 : 0.043) * heterogeneity * toughness;
-          failure = onset + (weakSeed ? 0.0045 : crossesPlane ? 0.007 : 0.024) * heterogeneity * toughness;
+          weakSeed = crossesPlane && (primaryNotch || secondaryNotch);
+          const notchStrength = primaryNotch ? 0.0041 : 0.0061;
+          onset = (weakSeed ? notchStrength : crossesPlane ? 0.0105 : 0.044) * heterogeneity * path.toughness;
+          failure = onset + (weakSeed ? notchStrength : crossesPlane ? 0.0072 : 0.025) * heterogeneity * path.toughness;
         }
       }
       return {
@@ -2886,6 +3281,7 @@
       mesh,
       gridStep: step,
       contourFit,
+      structuralBoundaryIndices,
       loaded,
       loadedComponents,
       primaryComponent,
@@ -2905,6 +3301,22 @@
       voidBoundaryIndices,
       strutCount: strutPairs.length,
       seededWeakBondCount: bonds.reduce((count, bond) => count + Number(bond.weakSeed), 0),
+      fractureVariant: kind === "fracture" ? {
+        seed,
+        model: "seeded-meandering-cohesive-band-v2",
+        negativeSpace: mask.negativeSpace,
+        paths: [...fracturePaths.values()].map(path => ({
+          component: path.component,
+          base: path.base,
+          slope: path.slope,
+          amplitude: path.amplitude,
+          frequency: path.frequency,
+          initiationX: path.initiationX,
+          secondary: path.secondary,
+          secondaryX: path.secondaryX,
+          toughness: path.toughness
+        }))
+      } : null,
       previousEquilibriumX: Float64Array.from(x),
       previousEquilibriumY: Float64Array.from(y),
       renderFraction: 1,
@@ -3319,7 +3731,8 @@
     const negativeFracture = kind === "fracture" && mask.negativeSpace;
     const totalSteps = kind === "fracture" ? 72 : 64;
     const targetStep = Math.floor(Core.clamp(progress) * totalSteps);
-    const maximumEndStrain = fracture ? (negativeFracture ? 0.075 : 0.11) : 0.042;
+    const maximumEndStrain = fracture ? (negativeFracture ? 0.075 : 0.13) : 0.042;
+    state.maximumEndStrain = maximumEndStrain;
     advancePlaybackSteps(state, targetStep, live, reset, () => {
       state.previousEquilibriumX.set(state.x);
       state.previousEquilibriumY.set(state.y);
@@ -3470,6 +3883,8 @@
 
   function drawStructuralFixtures(ctx, state, renderX, renderY, maxLength) {
     const reactions = relativeTrussReactions(state);
+    const displacementLoads = [];
+    const reactionLoads = [];
     ctx.save();
     ctx.lineWidth = 0.9;
     for (const constraint of state.constraints) {
@@ -3499,15 +3914,71 @@
       for (let x = bearingLeft + 2; x < bearingRight; x += 8) {
         line(ctx, x, bearingY + 8, x - 5, bearingY + 13);
       }
-      for (const [nodes, color] of [[constraint.top, COLORS.forceApplied], [constraint.bottom, COLORS.forceReaction]]) {
-        Forces.draw(ctx, {
-          ...Forces.midpoint(nodes, renderX, renderY),
-          fy: nodes.reduce((sum, node) => sum + reactions[node], 0),
-          reference: 0.12, maxLength, color, ink: COLORS.ink
-        });
-      }
+      displacementLoads.push({
+        ...Forces.midpoint(constraint.top, renderX, renderY),
+        fy: constraint.top.reduce((sum, node) =>
+          sum + state.targetY[node] - state.restY[node], 0) / constraint.top.length,
+        reference: Math.max(1, constraint.component.height * state.maximumEndStrain)
+      });
+      reactionLoads.push({
+        ...Forces.midpoint(constraint.bottom, renderX, renderY),
+        fy: constraint.bottom.reduce((sum, node) => sum + reactions[node], 0)
+      });
     }
+    for (const load of reactionLoads) Forces.draw(ctx, {
+      ...load, reference: 0.12, maxLength, color: COLORS.forceReaction, ink: COLORS.ink
+    });
+    for (const motion of displacementLoads) Forces.drawDisplacement(ctx, {
+      ...motion, maxLength, color: COLORS.forceApplied, ink: COLORS.ink
+    });
     ctx.restore();
+  }
+
+  function deformedStructuralContours(mask, state, renderX, renderY, boundaryIndices = state.structuralBoundaryIndices) {
+    const source = mask.contours;
+    if (!source?.length || !boundaryIndices?.length) return null;
+    let cache = state.structuralContourSupports;
+    if (!cache || cache.source !== source || cache.boundaryIndices !== boundaryIndices) {
+      const boundaryBySlot = new Map();
+      for (const index of boundaryIndices) {
+        const slot = mask.slotAt(state.restX[index]);
+        if (slot == null) continue;
+        if (!boundaryBySlot.has(slot)) boundaryBySlot.set(slot, []);
+        boundaryBySlot.get(slot).push(index);
+      }
+      const supports = source.map(loop => {
+        const centerX = loop.reduce((sum, point) => sum + point.x, 0) / Math.max(1, loop.length);
+        const candidates = boundaryBySlot.get(mask.slotAt(centerX)) || boundaryIndices;
+        return loop.map(point => {
+          const nearest = [];
+          for (const index of candidates) {
+            const dx = state.restX[index] - point.x;
+            const dy = state.restY[index] - point.y;
+            const distance2 = dx * dx + dy * dy;
+            if (nearest.length < 3) {
+              nearest.push({ index, distance2 });
+              nearest.sort((a, b) => a.distance2 - b.distance2);
+            } else if (distance2 < nearest[2].distance2) {
+              nearest[2] = { index, distance2 };
+              nearest.sort((a, b) => a.distance2 - b.distance2);
+            }
+          }
+          const softening = (state.gridStep * 0.22) ** 2;
+          const total = nearest.reduce((sum, item) => sum + 1 / (item.distance2 + softening), 0);
+          return nearest.map(item => ({ index: item.index, weight: (1 / (item.distance2 + softening)) / total }));
+        });
+      });
+      cache = state.structuralContourSupports = { source, boundaryIndices, supports };
+    }
+    return source.map((loop, loopIndex) => loop.map((point, pointIndex) => {
+      let dx = 0;
+      let dy = 0;
+      for (const { index, weight } of cache.supports[loopIndex][pointIndex]) {
+        dx += (renderX(index) - state.restX[index]) * weight;
+        dy += (renderY(index) - state.restY[index]) * weight;
+      }
+      return { x: point.x, y: point.y, dx, dy };
+    }));
   }
 
   function drawStructural(env) {
@@ -3519,16 +3990,27 @@
     const memberWidth = Math.max(0.82, Math.min(w, h) / 980) + meshStrokeIncrement;
     const renderX = (index) => state.restX[index] + (state.x[index] - state.restX[index]) * deformationScale;
     const renderY = (index) => state.restY[index] + (state.y[index] - state.restY[index]) * deformationScale;
+    const contourMask = mask.negativeSpace ? mask.voidMask : mask;
+    const curvedContours = mask.negativeSpace
+      ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
+      : deformedStructuralContours(contourMask, state, renderX, renderY);
+    const displayContours = !mask.negativeSpace && curvedContours?.map(loop => loop.map(point => ({
+      x: point.x + point.dx, y: point.y + point.dy
+    })));
     if (env.geometry) {
       env.geometry.mesh = {
         state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
       };
+      if (curvedContours) {
+        env.geometry.contourLoops = curvedContours;
+        env.geometry.roundedStructural = true;
+      }
       if (env.sharedRim && !mask.negativeSpace) env.geometry.rim = COLORS.cyanDim;
     }
     prepareScene(env, "structural");
     const strainLimit = Math.max(0.006, state.maximumStrain * 0.72);
-    const baseAlpha = mask.negativeSpace ? 0.24 : 0.29;
-    const stressAlpha = mask.negativeSpace ? 0.54 : 0.46;
+    const baseAlpha = mask.negativeSpace ? 0.24 : 0.22;
+    const stressAlpha = mask.negativeSpace ? 0.54 : 0.58;
     env.legend = signedLegend("Axial member strain (%)", strainLimit * 100, [
       [0, rgba(COLORS.rampLow, baseAlpha + stressAlpha)],
       [0.5, rgba(COLORS.rampNeutral, baseAlpha)],
@@ -3536,12 +4018,21 @@
     ], "− compression · + tension");
 
     ctx.save();
+    if (displayContours) {
+      NumeralGeometry.trace(ctx, displayContours, w, h);
+      const material = ctx.createLinearGradient(0, bounds.top, 0, bounds.bottom);
+      material.addColorStop(0, rgba(COLORS.rampNeutral, 0.085));
+      material.addColorStop(0.52, rgba(COLORS.cyanDim, 0.045));
+      material.addColorStop(1, rgba(COLORS.rampLow, 0.075));
+      ctx.fillStyle = material;
+      ctx.fill("evenodd");
+    }
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       const normalized = Core.clamp(Math.abs(bond.strain) / strainLimit);
       const color = bond.strain < 0 ? COLORS.rampLow : COLORS.rampHigh;
       ctx.strokeStyle = bond.strut
-        ? mixColor(COLORS.paper, color, normalized, 0.38 + normalized * 0.38)
+        ? mixColor(COLORS.paper, color, normalized, 0.34 + normalized * 0.48)
         : mixColor(COLORS.rampNeutral, color, normalized, baseAlpha + normalized * stressAlpha);
       ctx.lineWidth = bond.strut ? 0.78 + meshStrokeIncrement : memberWidth;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
@@ -3557,9 +4048,16 @@
         highlightCtx.restore();
       }
     }
-    for (let index = 0; index < state.x.length; index += 3) {
-      ctx.fillStyle = rgba(COLORS.ink, 0.46);
-      ctx.fillRect(renderX(index) - 1, renderY(index) - 1, 2, 2);
+    for (let index = 0; index < state.x.length; index += mask.negativeSpace ? 3 : 4) {
+      ctx.fillStyle = rgba(COLORS.ink, mask.negativeSpace ? 0.46 : 0.34);
+      const nodeSize = mask.negativeSpace ? 2 : 1.6;
+      ctx.fillRect(renderX(index) - nodeSize / 2, renderY(index) - nodeSize / 2, nodeSize, nodeSize);
+    }
+    if (displayContours && !env.sharedRim) {
+      NumeralGeometry.trace(ctx, displayContours, w, h);
+      ctx.strokeStyle = rgba(COLORS.outline, 0.72);
+      ctx.lineWidth = Math.max(1, Math.min(w, h) / 820);
+      ctx.stroke();
     }
     ctx.restore();
     const forceLength = Forces.lengthLimit(w, h);
@@ -3568,7 +4066,8 @@
       env.legend = Forces.legend(env.legend, COLORS, "Face load · N/px");
     } else {
       drawStructuralFixtures(highlightCtx, state, renderX, renderY, forceLength);
-      env.legend = Forces.legend(env.legend, COLORS, "Applied load · relative", "Support reaction · relative");
+      env.legend = Forces.legend(env.legend, COLORS, null, "Support reaction · relative",
+        "Prescribed compression · relative");
     }
     if (mask.negativeSpace) {
       let islandMovement = 0;
@@ -3606,6 +4105,9 @@
         loadedSpanCount: state.constraints.length,
         loadJointCount,
         supportJointCount,
+        gridStep: state.gridStep,
+        boundaryNodeCount: state.structuralBoundaryIndices.length,
+        contourGapAfter: state.contourFit?.gapAfter,
         reactionPerLoadJointN: state.reactionN / Math.max(1, loadJointCount),
         endStrain: state.endStrain,
         catchingUp: state.catchingUp,
@@ -3966,9 +4468,19 @@
     const deformationScale = 2;
     const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
     const { renderX, renderY } = renderFracturePositions(state, deformationScale, h);
-    if (env.geometry) env.geometry.mesh = {
-      state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
-    };
+    const contourMask = mask.negativeSpace ? mask.voidMask : mask;
+    const curvedContours = mask.negativeSpace
+      ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
+      : deformedStructuralContours(contourMask, state, renderX, renderY);
+    if (env.geometry) {
+      env.geometry.mesh = {
+        state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
+      };
+      if (curvedContours) {
+        env.geometry.contourLoops = curvedContours;
+        env.geometry.roundedStructural = true;
+      }
+    }
     prepareScene(env, "fracture");
 
     const connectivity = state.fracturePartition ?? fractureConnectivity(state);
@@ -4084,21 +4596,29 @@
         .filter(([nodes]) => nodes.length)
         .map(([nodes, side]) => ({
           ...Forces.midpoint(nodes, renderX, renderY), component, side,
-          fy: -nodes.reduce((sum, node) => sum + state.telemetryForceY[node], 0)
+          fy: -nodes.reduce((sum, node) => sum + state.telemetryForceY[node], 0),
+          travel: nodes.reduce((sum, node) =>
+            sum + state.targetY[node] - state.restY[node], 0) / nodes.length
         })));
     // 4.32 kN preserves the former numeral scale of 0.12 times axial stiffness.
     const reference = mask.negativeSpace ? 8000 : 4320;
     const forceLength = Forces.gripLengthLimit(w, h, grips, reference);
-    for (const { x, y, component, side, fy } of grips) {
+    for (const { x, y, component, side, fy, travel } of grips) {
       const rail = y + side * 9;
       line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
       Forces.draw(fixtureCtx, {
         x, y, fy, maxLength: forceLength, reference,
         color: COLORS.forceReaction, ink: COLORS.ink
       });
+      Forces.drawDisplacement(fixtureCtx, {
+        x, y, fy: travel, maxLength: forceLength,
+        reference: Math.max(1, component.height * state.maximumEndStrain * 0.5),
+        color: COLORS.forceApplied, ink: COLORS.ink
+      });
     }
     fixtureCtx.restore();
-    env.legend = Forces.legend(env.legend, COLORS, null, "Grip reaction · N");
+    env.legend = Forces.legend(env.legend, COLORS, null, "Grip reaction · N",
+      "Prescribed grip motion · relative");
 
     const meanDamage = loadedBonds ? damageSum / loadedBonds : 0;
     if (mask.negativeSpace) {
@@ -4165,6 +4685,7 @@
           ? state.failureEvents[0].step / 72 * 60
           : null,
         seededWeakBondCount: state.seededWeakBondCount,
+        fractureVariant: state.fractureVariant,
         materialFaceCount: state.faces.length,
         strutCount: state.strutCount,
         catchingUp: state.catchingUp,
@@ -4186,6 +4707,7 @@
           ? state.failureEvents[0].step / 72 * 60
           : null,
         seededWeakBondCount: state.seededWeakBondCount,
+        fractureVariant: state.fractureVariant,
         specimens,
         freeFragmentCount: state.detachedFragments.length,
         freeFragments: state.detachedFragments.map(({ nodes, releaseSeconds, vx, vy, spin }) => ({
@@ -4488,6 +5010,31 @@
       });
     }
 
+    const wallSegments = smoothMaskContour(mask, w, h, Math.max(1.8, grainRadius * 0.82));
+    const wallCellSize = Math.max(8, grainRadius * 4.2);
+    const wallHashColumns = Math.ceil(w / wallCellSize) + 4;
+    const wallHashOffset = 2;
+    const wallSegmentHash = new Map();
+    const wallPadding = grainRadius * 1.35 + 1;
+    const wallKey = (cellX, cellY) => cellY * wallHashColumns + cellX;
+    for (let index = 0; index < wallSegments.length; index += 1) {
+      const segment = wallSegments[index];
+      const minimumX = Math.floor((Math.min(segment.x1, segment.x2) - wallPadding) / wallCellSize) + wallHashOffset;
+      const maximumX = Math.floor((Math.max(segment.x1, segment.x2) + wallPadding) / wallCellSize) + wallHashOffset;
+      const minimumY = Math.floor((Math.min(segment.y1, segment.y2) - wallPadding) / wallCellSize) + wallHashOffset;
+      const maximumY = Math.floor((Math.max(segment.y1, segment.y2) + wallPadding) / wallCellSize) + wallHashOffset;
+      for (let cellY = minimumY; cellY <= maximumY; cellY += 1) {
+        for (let cellX = minimumX; cellX <= maximumX; cellX += 1) {
+          const key = wallKey(cellX, cellY);
+          if (!wallSegmentHash.has(key)) wallSegmentHash.set(key, []);
+          wallSegmentHash.get(key).push(index);
+        }
+      }
+    }
+    const contactCellSize = grainScale < 1 ? grainRadius * 3.36 : 6.2;
+    const contactHashColumns = Math.ceil(w / contactCellSize) + 4;
+    const contactHashRows = Math.ceil(h / contactCellSize) + 4;
+
     return {
       key: `${seed}:${w}:${h}`,
       mask,
@@ -4503,7 +5050,17 @@
       dt: 1 / 60,
       gravity: 7.45 * chamberHeight / 720,
       groundY: Math.min(h * 0.84, bounds.bottom + chamberHeight * 0.26),
-      contactCellSize: grainScale < 1 ? grainRadius * 3.36 : 6.2,
+      contactCellSize,
+      contactHashColumns,
+      contactHashRows,
+      contactHashOffset: 2,
+      contactHead: new Int32Array(contactHashColumns * contactHashRows),
+      contactNext: new Int32Array(particles.length),
+      wallSegments,
+      wallSegmentHash,
+      wallCellSize,
+      wallHashColumns,
+      wallHashOffset,
       groundLeft: Math.max(0, bounds.left - 24),
       groundRight: Math.min(w, bounds.right + 24),
       maximumSpeed: 0,
@@ -4551,8 +5108,33 @@
     return outlets.find((outlet) => outletIsOpen(outlet, x, y, radius)) || null;
   }
 
+  function pointSegmentDistanceSquared(x, y, segment) {
+    const dx = segment.x2 - segment.x1;
+    const dy = segment.y2 - segment.y1;
+    const lengthSquared = dx * dx + dy * dy;
+    const fraction = lengthSquared > 1e-12
+      ? Core.clamp(((x - segment.x1) * dx + (y - segment.y1) * dy) / lengthSquared)
+      : 0;
+    const offsetX = x - (segment.x1 + fraction * dx);
+    const offsetY = y - (segment.y1 + fraction * dy);
+    return offsetX * offsetX + offsetY * offsetY;
+  }
+
+  function nearGranularWall(state, particle) {
+    const cellX = Math.floor(particle.x / state.wallCellSize) + state.wallHashOffset;
+    const cellY = Math.floor(particle.y / state.wallCellSize) + state.wallHashOffset;
+    const candidates = state.wallSegmentHash.get(cellY * state.wallHashColumns + cellX);
+    if (!candidates) return false;
+    const travel = Math.hypot(particle.vx, particle.vy) * state.dt;
+    const thresholdSquared = (particle.radius + Math.max(0.65, travel)) ** 2;
+    return candidates.some(index => pointSegmentDistanceSquared(
+      particle.x, particle.y, state.wallSegments[index]
+    ) <= thresholdSquared);
+  }
+
   function resolveGranularWall(state, particle) {
     if (particle.escaped) return;
+    if (!nearGranularWall(state, particle)) return;
     const outlets = state.outlets.get(particle.component) || [];
     if (matchingOutlet(outlets, particle.x, particle.y, particle.radius)) {
       particle.escaped = true;
@@ -4635,35 +5217,38 @@
     if (Math.abs(particle.vy) < 0.28) particle.vy = 0;
   }
 
-  function granularHash(particles, cellSize) {
-    const hash = new Map();
-    for (let index = 0; index < particles.length; index += 1) {
-      const particle = particles[index];
-      if (particle.active === false) continue;
-      const key = `${Math.floor(particle.x / cellSize)}:${Math.floor(particle.y / cellSize)}`;
-      let cell = hash.get(key);
-      if (!cell) {
-        cell = [];
-        hash.set(key, cell);
-      }
-      cell.push(index);
-    }
-    return hash;
-  }
-
-  function resolveGranularContacts(state) {
-    const cellSize = state.contactCellSize || 6.2;
-    const hash = granularHash(state.particles, cellSize);
+  function rebuildGranularHash(state) {
+    state.contactHead.fill(-1);
+    state.contactNext.fill(-1);
     for (let index = 0; index < state.particles.length; index += 1) {
       const particle = state.particles[index];
       if (particle.active === false) continue;
-      const cellX = Math.floor(particle.x / cellSize);
-      const cellY = Math.floor(particle.y / cellSize);
+      const cellX = Math.floor(particle.x / state.contactCellSize) + state.contactHashOffset;
+      const cellY = Math.floor(particle.y / state.contactCellSize) + state.contactHashOffset;
+      if (cellX < 0 || cellX >= state.contactHashColumns
+        || cellY < 0 || cellY >= state.contactHashRows) continue;
+      const key = cellY * state.contactHashColumns + cellX;
+      state.contactNext[index] = state.contactHead[key];
+      state.contactHead[key] = index;
+    }
+  }
+
+  function resolveGranularContacts(state) {
+    rebuildGranularHash(state);
+    for (let index = 0; index < state.particles.length; index += 1) {
+      const particle = state.particles[index];
+      if (particle.active === false) continue;
+      const cellX = Math.floor(particle.x / state.contactCellSize) + state.contactHashOffset;
+      const cellY = Math.floor(particle.y / state.contactCellSize) + state.contactHashOffset;
       for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
         for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
-          const neighbors = hash.get(`${cellX + offsetX}:${cellY + offsetY}`);
-          if (!neighbors) continue;
-          for (const neighborIndex of neighbors) {
+          const neighborCellX = cellX + offsetX;
+          const neighborCellY = cellY + offsetY;
+          if (neighborCellX < 0 || neighborCellX >= state.contactHashColumns
+            || neighborCellY < 0 || neighborCellY >= state.contactHashRows) continue;
+          const key = neighborCellY * state.contactHashColumns + neighborCellX;
+          for (let neighborIndex = state.contactHead[key]; neighborIndex >= 0;
+            neighborIndex = state.contactNext[neighborIndex]) {
             if (neighborIndex <= index) continue;
             const neighbor = state.particles[neighborIndex];
             if (neighbor.active === false) continue;
@@ -4897,6 +5482,9 @@
         accent: seeded(seed, index, "external-grain-accent") > 0.96
       };
     });
+    const contactCellSize = 6.2;
+    const contactHashColumns = Math.ceil(w / contactCellSize) + 4;
+    const contactHashRows = Math.ceil(h / contactCellSize) + 4;
     return {
       key: `${seed}:${w}:${h}`,
       mask,
@@ -4906,6 +5494,12 @@
       dt: 1 / 30,
       gravity: 12.6,
       groundY: h - Math.max(48, h * 0.075),
+      contactCellSize,
+      contactHashColumns,
+      contactHashRows,
+      contactHashOffset: 2,
+      contactHead: new Int32Array(contactHashColumns * contactHashRows),
+      contactNext: new Int32Array(particles.length),
       maximumSpeed: 0,
       activeCount: 0,
       depositedCount: 0
@@ -5239,6 +5833,8 @@
     wavescattering: drawWaveScattering,
     drivenwave: drawDrivenWave,
     reaction: drawReaction,
+    turing: drawTuring,
+    turingfield: drawTuringField,
     reactionfield: drawReactionField,
     aerodynamics: drawAerodynamics,
     internalflow: drawInternalFlow,
@@ -5288,6 +5884,17 @@
   const keyedLegends = {
     reaction: reactionKey,
     reactionfield: reactionKey,
+    turing: {
+      title: "Morphogen concentration",
+      keys: [["square", "rampLow", "Substrate-rich"], ["square", "rampNeutral", "Pattern onset"], ["square", "rampHigh", "Activator-rich"]],
+      note: "Diffusion-driven steady pattern"
+    },
+    turingfield: {
+      title: "Exterior morphogen field",
+      keys: [["square", "rampLow", "Substrate-rich"], ["square", "rampNeutral", "Pattern onset"],
+        ["square", "rampHigh", "Activator-rich"], ["line", "outline", "No-flux numeral wall"]],
+      note: "Boundary-seeded diffusion-driven pattern"
+    },
     fracture: fractureKey,
     voidfracture: fractureKey,
     granular: {
@@ -5307,7 +5914,8 @@
     },
     optics: {
       title: "Glass optics",
-      keys: [["line", "rampLow", "Sample rays"], ["line", "rampNeutral", "Receiver"], ["square", "rampHigh", "Receiver hits"]]
+      keys: [["line", "rampLow", "Sample rays"]],
+      note: "Rays continue to the viewport boundary"
     },
     pendulums: {
       title: "Pendulum linkage",

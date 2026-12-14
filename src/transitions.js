@@ -1,17 +1,21 @@
 (function (root, factory) {
-  const api = factory(root.ChronoCore, root.ChronoSmoothContours);
+  if (typeof module === "object" && module.exports) require("./numeral-snake.js");
+  const api = factory(root.ChronoCore, root.ChronoSmoothContours, root.ChronoNumeralSnake);
   if (typeof module === "object" && module.exports) module.exports = api;
   root.ChronoTransitions = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Smooth) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Smooth, Snake) {
   "use strict";
 
   // Times are elapsed display milliseconds at a selection boundary.
   const revealMs = 4700;
   const durationMs = 6700;
-  const digitMorphMs = 820;
+  // Digit changes are deliberately unhurried: first remove the active
+  // apparatus, then let the single outline finish its snake motion, and only
+  // then cross-fade to the next simulation's motionless initial condition.
+  const digitMorphMs = 5200;
   const modelWithdrawalMs = 1150;
-  const digitWithdrawalMs = 150;
-  const digitDurationMs = 1180;
+  const digitWithdrawalMs = 700;
+  const digitDurationMs = 6800;
   const mix = (a, b, t) => a + (b - a) * t;
   const rimWidth = 1.4;
   // The ink underlay separates the fine boundary from moving field pixels.
@@ -272,8 +276,9 @@
     const plate = continuum && env.mode.startsWith("softvoid") && geometry.plate
       ? { ...geometry.plate, filled: false } : geometry.plate;
     return {
-      loops, lattice, cells, text: mask.text,
+      loops, lattice, cells, text: mask.text, fontSize: mask.fontSize, baseline: mask.baseline,
       wall: geometry.wall, plate, continuum, slots: mask.slots,
+      roundedStructural: Boolean(geometry.roundedStructural),
       steadyEdge: geometry.steadyEdge, rim: geometry.rim,
       edgeWidth: geometry.rim ? rimWidth : geometry.edgeWidth || geometry.plate?.edgeWidth || Math.max(1, Math.min(1.7, h / 710))
     };
@@ -535,7 +540,8 @@
 
   function prepare(state) {
     const { source, target } = state;
-    if (source.lattice?.triangles?.length && target.lattice?.triangles?.length) {
+    const curvedStructural = source.roundedStructural || target.roundedStructural;
+    if (!curvedStructural && source.lattice?.triangles?.length && target.lattice?.triangles?.length) {
       const triangles = new Map();
       for (const [end, mesh] of [["from", source.lattice], ["to", target.lattice]]) {
         for (const triangle of mesh.triangles) {
@@ -552,12 +558,13 @@
       state.meshMorph = { top: Math.min(...rows), bottom: Math.max(...rows), rowHeight, triangles };
       return "lattice";
     }
-    state.cellMorph = cellMorph(source, target);
+    state.cellMorph = curvedStructural ? null : cellMorph(source, target);
     if (state.cellMorph) return "cells";
     return source.wall && target.wall ? "walls" : "contours";
   }
 
   function representationOf(shape) {
+    if (shape.roundedStructural) return "rounded";
     if (shape.lattice) return "structural";
     if (shape.cells) return "stair-step";
     return "rounded";
@@ -587,48 +594,41 @@
     }
   }
 
-  function preparePair(state) {
-    state.representation = prepare(state);
-    const family = representationOf(state.source);
-    if (!state.cellMorph && !state.meshMorph) {
-      pairContours(state, family === "rounded" && family === representationOf(state.target));
-    }
+  function planNumerals(state) {
+    state.fixedSlots = unchangedSlots(state.source, state.target);
+    state.snake = Snake.planDigits(state.source, state.target);
+    state.representation = "snake";
     return state;
   }
 
   function plan(state, captureNewDigits) {
+    if (state.digits) return planNumerals(state);
     const sourceFamily = representationOf(state.source);
     const targetFamily = representationOf(state.target);
-    if (state.digits) {
-      state.fixedSlots = unchangedSlots(state.source, state.target);
-      return preparePair(state);
-    }
     // The bridge is a third geometry capture, on the incoming clock with
     // the outgoing drawer. Neither endpoint's display image defines it.
     const bridge = state.source.text === state.target.text ? state.source : captureNewDigits();
-    if (!bridge || representationOf(bridge) !== sourceFamily || bridge.text !== state.target.text) {
-      return preparePair(state);
+    if (!bridge || bridge.text !== state.target.text) {
+      return planNumerals(state);
     }
-    const fixedSlots = unchangedSlots(state.source, bridge);
-    const numerals = preparePair({
-      source: state.source, target: bridge, sourceColors: state.sourceColors, targetColors: state.sourceColors,
-      fixedSlots
+    const numerals = planNumerals({
+      source: state.source, target: bridge, sourceColors: state.sourceColors, targetColors: state.sourceColors
     });
     const conversion = {
-      source: bridge, target: state.target, sourceColors: state.sourceColors, targetColors: state.targetColors
+      source: bridge, target: state.target,
+      sourceColors: state.sourceColors, targetColors: state.sourceColors,
+      edgeContinuity: { width: state.source.edgeWidth, tones: state.sourceColors },
+      sharedRim: Boolean(state.source.rim)
     };
-    pairContours(conversion, sourceFamily === "rounded" && targetFamily === "rounded", true);
+    pairContours(conversion, representationOf(bridge) === "rounded" && targetFamily === "rounded", true);
     const leadIn = state.boundaryMs - state.startMs;
     const numeralEnd = leadIn || 3350;
-    const numeralStart = numeralEnd - 1700;
+    const numeralStart = numeralEnd - (leadIn ? 2300 : 1700);
     state.revealMs = leadIn ? 5700 : 5000;
     state.representation = "cross-domain";
     state.cross = {
       sourceFamily, targetFamily, bridge, numerals, conversion,
-      numeralStart, numeralEnd, conversionStart: numeralEnd + 240, reveal: state.revealMs,
-      arrival: preparePair({
-        source: state.target, target: state.target, sourceColors: state.targetColors, targetColors: state.targetColors
-      })
+      numeralStart, numeralEnd, conversionStart: numeralEnd + 240, reveal: state.revealMs
     };
     return state;
   }
@@ -669,6 +669,44 @@
     }
   }
 
+  function paintDigitDissolve(ctx, state, colors, morph, recover) {
+    const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const ink = rgb(colors.ink);
+    const sourceFade = 1 - Core.smoothstep(0.08, 0.78, morph);
+    const targetFade = Core.smoothstep(0.22, 0.92, morph);
+    ctx.lineJoin = "round";
+
+    function draw(loops, tone, alpha, scale, displacement) {
+      if (!loops.length || alpha <= 0) return;
+      const points = loops.flatMap(loop => loop.points);
+      const cx = points.reduce((sum, point) => sum + point.x, 0) / points.length;
+      const cy = points.reduce((sum, point) => sum + point.y, 0) / points.length;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -cy);
+      contours(ctx, loops, displacement);
+      strokeRim(ctx, tone, width, state.sharedRim ? ink : null);
+      ctx.restore();
+    }
+
+    for (const [slot, curves] of state.byDigit) {
+      const from = state.sourceColors.get(slot) || state.targetColors.get(slot);
+      const to = state.targetColors.get(slot) || from;
+      if (state.fixedSlots?.has(slot)) {
+        const loops = morph > 0 ? curves.target : curves.source;
+        draw(loops, blendColor(from, to, morph), 1, 1, morph > 0 ? 1 : 1 - recover);
+        continue;
+      }
+      // Keep both endpoints as exact authored outlines. A small opposing
+      // breath makes the exchange perceptible without inventing a malformed
+      // in-between contour or allowing counters to detach as debris.
+      draw(curves.source, from, sourceFade, 1 - 0.035 * (1 - sourceFade), 1 - recover);
+      draw(curves.target, to, targetFade, 0.965 + 0.035 * targetFade, 1);
+    }
+  }
+
   function contours(ctx, loops, displacement) {
     ctx.beginPath();
     for (const loop of loops) {
@@ -688,11 +726,55 @@
     }
   }
 
+  function paintDigitSnake(ctx, state, colors, progress, recover) {
+    const ink = rgb(colors.ink);
+    const outlineTone = rgb(colors.outline);
+    const width = state.edgeContinuity?.width ?? state.source.edgeWidth;
+    const backing = state.sharedRim ? ink : null;
+    const motion = Core.smoothstep(0, 1, progress);
+    const moving = progress > 0 && progress < 1;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    function outline(pose, tone) {
+      ctx.beginPath();
+      for (const points of [pose.body, pose.branch]) {
+        if (!points?.length) continue;
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let index = 1; index < points.length; index++) ctx.lineTo(points[index].x, points[index].y);
+      }
+      // Center the rim on the authored stroke boundary and keep its interior ink.
+      ctx.strokeStyle = cssColor(tone);
+      ctx.lineWidth = pose.strokeWidth + width;
+      ctx.stroke();
+      if (pose.strokeWidth > width) {
+        ctx.strokeStyle = cssColor(ink);
+        ctx.lineWidth = pose.strokeWidth - width;
+        ctx.stroke();
+      }
+    }
+
+    for (const plan of state.snake) {
+      const slot = plan.sourceSlot.index;
+      if (moving && plan.prototype) outline(Snake.poseAt(plan, motion), state.sourceColors.get(slot) || outlineTone);
+    }
+    for (const plan of state.snake) {
+      if (moving && plan.prototype) continue;
+      const slot = plan.sourceSlot.index;
+      const arrived = plan.prototype && progress === 1;
+      const shape = arrived ? state.target : state.source;
+      contours(ctx, shape.loops.filter(loop => loop.slot === slot), arrived ? 1 : 1 - recover);
+      strokeRim(ctx, state.sourceColors.get(slot) || outlineTone, width, backing);
+    }
+  }
+
   function paintNative(ctx, state, colors, morph, recover, front) {
     // Leave the intersection visible on its own before assembly begins.
     const erosion = Core.clamp(front / 0.45);
     const build = Core.clamp((front - 0.55) / 0.45);
-    if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
+    if (state.snake) paintDigitSnake(ctx, state, colors, front, recover);
+    else if (state.digits && !state.cellMorph && !state.meshMorph) paintDigitDissolve(ctx, state, colors, morph, recover);
+    else if (state.cellMorph) paintCells(ctx, state, morph, recover, erosion, build, rgb(colors.ink));
     else if (state.meshMorph) paintMesh(ctx, state, morph, recover, erosion, build, colors);
     else paintContours(ctx, state, colors, morph, recover);
   }
@@ -776,26 +858,8 @@
       cross.numerals.edgeContinuity = { tones: state.sourceColors, width: rimWidth };
     }
     if (state.source.rim && state.target.rim) {
-      const { sourceColors: source, targetColors: target } = state;
-      Object.assign(state, { sourceColors: source, targetColors: target, sharedRim: true });
-      const outgoingEdge = { tones: source, width: rimWidth };
-      const incomingEdge = { tones: target, width: rimWidth };
-      state.edgeContinuity = outgoingEdge;
-      if (cross) {
-        Object.assign(cross.numerals, { sourceColors: source, targetColors: source, sharedRim: true, edgeContinuity: outgoingEdge });
-        Object.assign(cross.conversion, { sourceColors: source, targetColors: target, sharedRim: true });
-        Object.assign(cross.arrival, { sourceColors: target, targetColors: target, sharedRim: true, edgeContinuity: incomingEdge, exactRim: true, targetPose: true });
-      }
-      return null;
-    }
-    if (cross && state.source.rim && state.source.lattice && state.target.lattice && !state.target.rim) {
-      // Keep the quiet structural perimeter through the geometry change and
-      // let the upcoming strain-colored lattice enter in the normal reveal.
-      // The live fracture renderer still draws its own broken members.
-      const tones = state.sourceColors;
-      const edgeContinuity = { tones, width: rimWidth };
-      Object.assign(cross.conversion, { targetColors: tones, edgeContinuity, sharedRim: true });
-      Object.assign(cross.arrival, { sourceColors: tones, targetColors: tones, edgeContinuity, sharedRim: true, targetPose: true });
+      state.sharedRim = true;
+      state.edgeContinuity = { tones: state.sourceColors, width: rimWidth };
       return null;
     }
     if (!cross || !state.target.steadyEdge || cross.targetFamily !== "stair-step"
@@ -811,11 +875,7 @@
       const contrast = (luma(a) - luma(ink)) * (sourceCoverage.get(slot) || 1);
       tones.set(slot, tintAtContrast(ink, b, contrast / coverage));
     }
-    const anchor = { mode: state.toMode, width: state.target.edgeWidth, tones, shape: state.target };
-    cross.conversion.targetColors = tones;
-    cross.arrival.edgeContinuity = anchor;
-    cross.arrival.exactRim = true;
-    return anchor;
+    return { mode: state.toMode, width: state.target.edgeWidth, tones, shape: state.target };
   }
 
 
@@ -823,7 +883,7 @@
     // Existing transition maps are also referenced by its planned stages.
     // Update the stored pigments without rebuilding the geometry or timeline.
     const tint = rgb(outline);
-    const stages = [state, state?.cross?.numerals, state?.cross?.conversion, state?.cross?.arrival];
+    const stages = [state, state?.cross?.numerals, state?.cross?.conversion];
     const maps = new Set([steadyEdge?.tones]);
     for (const stage of stages) {
       if (stage) {
@@ -870,8 +930,7 @@
       return elapsed >= numeralEnd ? "registered" : elapsed >= numeralStart ? "numerals" : "";
     }
     const progress = Core.smoothstep(conversionStart, reveal, elapsed);
-    if (progress === 1) paintNative(ctx, cross.arrival, colors, 1, 1, 1);
-    else paintContours(ctx, cross.conversion, colors, progress, 1);
+    paintContours(ctx, cross.conversion, colors, progress, 1);
     return "representation";
   }
 
@@ -883,9 +942,9 @@
     const local = state.digits;
     const withdrawal = withdrawalEnd(state);
     const depart = Core.smoothstep(0, withdrawal, elapsed);
-    const morphStart = local ? 220 : state.cross ? state.cross.numeralStart : 2350;
+    const morphStart = local ? digitWithdrawalMs : state.cross ? state.cross.numeralStart : 2350;
     const morphEnd = state.revealMs ?? (local ? digitMorphMs : revealMs);
-    const recover = Core.smoothstep(withdrawal, morphStart, elapsed);
+    const recover = local ? depart : Core.smoothstep(withdrawal, morphStart, elapsed);
     const morph = Core.smoothstep(morphStart, morphEnd, elapsed);
     const front = Core.clamp((elapsed - morphStart) / (morphEnd - morphStart));
     ctx.save();
@@ -909,9 +968,10 @@
     const sourceColors = state.sourceColors;
     const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
     const ink = rgb(colors.ink);
+    const outline = rgb(colors.outline);
     ctx.lineJoin = "round";
     for (const [slot, curves] of state.byDigit) {
-      const a = sourceColors.get(slot) || state.targetColors.get(slot);
+      const a = sourceColors.get(slot) || state.targetColors.get(slot) || outline;
       const b = state.targetColors.get(slot) || a;
       const tone = blendColor(a, b, morph);
       if (morph === 0 && state.source.continuum && !state.source.plate) {

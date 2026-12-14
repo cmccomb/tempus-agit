@@ -5,6 +5,7 @@
   "use strict";
 
   const poisson = 0.44;
+  const TAU = Math.PI * 2;
   const fractureSteps = 48;
   const compressionStrain = 0.042;
   const plateTraction = 0.012;
@@ -12,8 +13,9 @@
   const planeStressLimit = 0.08;
   const scenes = new WeakMap();
 
-  function sampleMesh(mask, spacing, seamY) {
+  function sampleMesh(mask, spacing, seam) {
     const { left, right, top, bottom } = mask.bounds;
+    const seamY = seam?.y ?? null;
     const inMaterial = mask.contours
       ? (x, y) => globalThis.NumeralGeometry.contains(x, y, mask.contours)
       : mask.voidMask?.contours
@@ -28,7 +30,11 @@
       const x = x0 + i % columns * spacing;
       const flatY = y0 + Math.floor(i / columns) * spacing;
       const level = seamY == null ? 0 : flatY - seamY;
-      const warp = spacing * (0.38 * Math.sin(x / (spacing * 1.7)) + 0.24 * Math.sin(x / (spacing * 0.83)));
+      const xn = (x - left) / Math.max(spacing, right - left);
+      const warp = seamY == null ? 0
+        : seam.slope * (xn - 0.5)
+          + seam.amplitude * Math.sin(TAU * seam.frequency * xn + seam.phase)
+          + seam.secondaryAmplitude * Math.sin(TAU * seam.secondaryFrequency * xn + seam.secondaryPhase);
       const y = seamY == null ? flatY : flatY + warp * Math.exp(-Math.abs(level) / (spacing * 3));
       return { x, y, level, inside: inMaterial(x, y), id: -1, key: i };
     });
@@ -152,11 +158,29 @@
     const links = [...copies.values()];
     for (const link of links) {
       const region = regions[regionForNode[link.upper]];
-      const noise = Core.random01(Core.hashString(`${seed}:cohesive:${link.upper}`));
-      const weakness = link.degree === 1 ? 0.52 : 1;
+      const x = nodes[link.upper].x;
+      const xn = Core.clamp((x - region.left) / Math.max(spacing, region.right - region.left));
+      const primaryX = 0.08 + 0.84 * Core.random01(Core.hashString(`${seed}:cohesive-primary:${region.index}`));
+      const primaryWidth = 0.08 + 0.12 * Core.random01(Core.hashString(`${seed}:cohesive-width:${region.index}`));
+      const secondary = Core.random01(Core.hashString(`${seed}:cohesive-secondary:${region.index}`)) > 0.54;
+      const secondaryX = 1 - primaryX * 0.72
+        + (Core.random01(Core.hashString(`${seed}:cohesive-secondary-x:${region.index}`)) - 0.5) * 0.16;
+      const primaryBand = Math.exp(-(((xn - primaryX) / primaryWidth) ** 2));
+      const secondaryBand = secondary
+        ? Math.exp(-(((xn - secondaryX) / (primaryWidth * 0.8)) ** 2)) : 0;
+      const localNoise = Core.random01(Core.hashString(`${seed}:cohesive:${link.upper}`));
+      const phase = TAU * Core.random01(Core.hashString(`${seed}:cohesive-phase:${region.index}`));
+      const correlatedNoise = 0.5 + 0.5 * Math.sin(TAU * (1.2 + 1.4 * primaryWidth) * xn + phase);
+      const toughness = 0.84 + 0.36 * Core.random01(Core.hashString(`${seed}:cohesive-toughness:${region.index}`));
+      const disorder = 0.82 + 0.26 * localNoise + 0.14 * correlatedNoise;
+      const initiation = Math.min(1, 1 - 0.28 * primaryBand, 1 - 0.16 * secondaryBand);
+      const edgeWeakness = link.degree === 1 ? 0.72 : 1;
+      const weakness = Math.min(edgeWeakness, initiation);
       link.stiffness = 11 * link.length / spacing;
-      link.onset = (region.bottom - region.top) * 0.00014 * weakness * (0.88 + noise * 0.24);
-      link.failure = link.onset * 4;
+      link.onset = (region.bottom - region.top) * 0.00017 * weakness * disorder * toughness;
+      link.failure = link.onset * (3.8 + Core.random01(Core.hashString(`${seed}:cohesive-ductility:${link.upper}`)));
+      link.materialFactor = disorder * toughness;
+      link.initiationFactor = weakness;
     }
     return { links, seamEdges, copies };
   }
@@ -298,9 +322,20 @@
 
   function create(mask, spacing, fracture = false, seed = 0) {
     const { bounds, negativeSpace } = mask;
-    const random = Core.random01(Core.hashString(`${seed}:0:void-notch-height`));
-    const seamY = fracture ? bounds.cy + (negativeSpace ? (random - 0.5) * bounds.height * 0.30 : -bounds.height * 0.02) : null;
-    const mesh = sampleMesh(mask, spacing, seamY);
+    const random = salt => Core.random01(Core.hashString(`${seed}:fracture-path:${salt}`));
+    const seam = fracture ? {
+      y: bounds.cy + bounds.height * (negativeSpace
+        ? (random("height") - 0.5) * 0.34
+        : (random("height") - 0.5) * 0.22),
+      slope: bounds.height * (random("slope") - 0.5) * 0.16,
+      amplitude: spacing * (0.38 + random("amplitude") * 0.58),
+      frequency: 0.72 + random("frequency") * 1.05,
+      phase: TAU * random("phase"),
+      secondaryAmplitude: spacing * (0.12 + random("secondary-amplitude") * 0.34),
+      secondaryFrequency: 1.65 + random("secondary-frequency") * 1.75,
+      secondaryPhase: TAU * random("secondary-phase")
+    } : null;
+    const mesh = sampleMesh(mask, spacing, seam);
     const { nodes, triangles } = mesh;
     const topo = topology(nodes, triangles);
     const largest = topo.regions.reduce((best, region) => !best || region.ids.length > best.ids.length ? region : best, null);
@@ -341,7 +376,17 @@
       const down = nodes[from].level + nodes[to].level > 1e-5;
       return down && fracture ? [split.copies.get(from)?.lower ?? from, split.copies.get(to)?.lower ?? to] : [from, to];
     });
-    const state = { ...mesh, ...split, fixtures, spacing, boundary, elements, fracture,
+    const fractureVariant = seam ? {
+      seed,
+      model: "seeded-meandering-cohesive-interface-v2",
+      seamY: seam.y,
+      slope: seam.slope,
+      amplitude: seam.amplitude,
+      frequency: seam.frequency,
+      secondaryAmplitude: seam.secondaryAmplitude,
+      secondaryFrequency: seam.secondaryFrequency
+    } : null;
+    const state = { ...mesh, ...split, fixtures, spacing, boundary, elements, fracture, fractureVariant,
       regions: topo.regions, dofs, prescribed, force, faceLoad, stiffness: matrix(elements, size),
       u: new Float64Array(size), residual: new Float64Array(size), direction: new Float64Array(size),
       inverse: new Float64Array(size), product: new Float64Array(size),
@@ -672,10 +717,11 @@
       return;
     }
     const reactions = fixtureReactions(state, response);
-    const loads = [];
+    const forceLoads = [];
+    const displacementLoads = [];
     ctx.save();
     ctx.lineWidth = 1;
-    for (const { top, bottom } of state.fixtures) {
+    for (const { top, bottom, region } of state.fixtures) {
       for (const [nodes, upper] of [[top, true], [bottom, false]]) {
         if (!nodes.length) continue;
         const left = Math.min(...nodes.map(id => x[id])) - 9, right = Math.max(...nodes.map(id => x[id])) + 9;
@@ -684,16 +730,27 @@
         fixturePlate(ctx, left, right, rail, colors);
         const point = Forces.midpoint(nodes, xAt, yAt);
         const fy = response.factor * nodes.reduce((sum, node) => sum + reactions[2 * node + 1], 0);
-        loads.push({
-          ...point, fy,
-          color: upper && !state.fracture ? colors.forceApplied : colors.forceReaction
-        });
+        if (state.fracture || !upper) forceLoads.push({ ...point, fy });
+        if (state.fracture || upper) {
+          const travel = response.load * nodes.reduce((sum, node) =>
+            sum + state.prescribed[2 * node + 1], 0) / nodes.length;
+          displacementLoads.push({
+            ...point, fy: travel,
+            reference: Math.max(1, (region.bottom - region.top)
+              * (state.fracture ? tensionStrain * 0.5 : compressionStrain))
+          });
+        }
       }
     }
     const reference = state.spacing * (state.fracture ? 0.24 : 0.40);
-    const maxLength = Forces.gripLengthLimit(env.w, env.h, loads, reference);
+    const maxLength = Forces.gripLengthLimit(env.w, env.h, forceLoads, reference);
     ctx.globalAlpha = 1;
-    for (const load of loads) Forces.draw(ctx, { ...load, reference, maxLength, ink: colors.ink });
+    for (const load of forceLoads) Forces.draw(ctx, {
+      ...load, reference, maxLength, color: colors.forceReaction, ink: colors.ink
+    });
+    for (const motion of displacementLoads) Forces.drawDisplacement(ctx, {
+      ...motion, maxLength, color: colors.forceApplied, ink: colors.ink
+    });
     ctx.restore();
   }
 
@@ -762,12 +819,13 @@
     const { mask, progress, ctx, fg, seed, geometry, w, h } = env;
     let modes = scenes.get(mask);
     if (!modes) scenes.set(mask, modes = new Map());
-    let state = modes.get(fracture);
+    const modeKey = fracture ? `fracture:${seed}` : "elastic";
+    let state = modes.get(modeKey);
     if (!state) {
       const spacing = Math.max(3.5, mask.bounds.height / (fracture ? (mask.negativeSpace ? 24 : 27) : 32));
       state = create(mask, spacing, fracture, seed);
       state.displayScale = state.faceLoad ? compressionDisplayScale(state) : fracture ? 2 : 2.4;
-      modes.set(fracture, state);
+      modes.set(modeKey, state);
     }
     const scale = state.displayScale;
     const response = sample(state, progress, env.seek);
@@ -827,9 +885,10 @@
     const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
       legend: globalThis.ChronoForces.legend(stressLegend(palette, "Von Mises stress / E", planeStressLimit), colors,
-        face ? "Face load · N/px" : fracture ? null : "Applied load · relative",
-        face ? null : fracture ? "Grip reaction · relative" : "Support reaction · relative"),
-      values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
+        face ? "Face load · N/px" : null,
+        face ? null : fracture ? "Grip reaction · relative" : "Support reaction · relative",
+        face ? null : fracture ? "Prescribed grip motion · relative" : "Prescribed compression · relative"),
+      values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, fractureVariant: state.fractureVariant, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
         ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}\n${stressSummary}`
@@ -884,7 +943,7 @@
     const stressLimit = Math.max(0.003, ...modes.map(({ region, limit }) =>
       limit * Math.PI * 0.5 * referenceHeight / region.height
     ));
-    const state = { modes, referenceHeight, displacementLimit, stressLimit, step: 0, base: 0,
+    const state = { modes, referenceHeight, displacementLimit, stressLimit, step: 0,
       boundaries: regions.flatMap(region => region.boundaries) };
     shearScenes.set(mask, state);
     return state;
@@ -894,12 +953,14 @@
     // Both display quantities use the original seismic phase for this clock minute.
     const minute = Core.bucketFor(env.nowMs, "minute");
     const seed = Core.hashString(`seismic:${minute}:${env.mask.text}`);
-    const step = Math.floor(Core.clamp(env.progress) * 60 / shearStep + 1e-8);
+    const seconds = Core.clamp(env.progress) * 60;
+    const position = seconds / shearStep;
+    const step = Math.floor(position + 1e-8);
+    const fraction = env.interpolate === false ? 0 : Math.max(0, position - step);
     if (state.seed !== seed || step < state.step) {
       state.seed = seed;
       state.phase = Core.random01(Core.hashString(`${seed}:0:ground-motion-phase`)) * 2 * Math.PI;
       state.step = 0;
-      state.base = 0;
       for (const mode of state.modes) {
         mode.displacement = 0;
         mode.velocity = 0;
@@ -907,25 +968,36 @@
     }
     const drive = (time) => shearDriveAmplitude * Math.sin(shearDriveOmega * time + state.phase)
       * Core.smoothstep(0, 4, time) * (1 - Core.smoothstep(53, 60, time));
+    const driveAcceleration = time => (drive(time + shearStep) - 2 * drive(time) + drive(time - shearStep))
+      / (shearStep * shearStep);
+    const advanceVelocity = (mode, acceleration) => mode.velocity + shearStep * (
+      -shearParticipation * acceleration - 2 * shearDamping * mode.omega * mode.velocity
+      - mode.omega ** 2 * mode.displacement
+    );
     while (state.step < step) {
       const time = ++state.step * shearStep;
-      state.base = drive(time);
-      const baseAcceleration = (drive(time + shearStep) - 2 * state.base + drive(time - shearStep))
-        / (shearStep * shearStep);
+      const baseAcceleration = driveAcceleration(time);
       for (const mode of state.modes) {
-        const acceleration = -shearParticipation * baseAcceleration
-          - 2 * shearDamping * mode.omega * mode.velocity - mode.omega ** 2 * mode.displacement;
-        mode.velocity += acceleration * shearStep;
+        mode.velocity = advanceVelocity(mode, baseAcceleration);
         mode.displacement += mode.velocity * shearStep;
       }
     }
+    // Interpolate the fixed-step response without advancing the solver.
+    const nextTime = (step + 1) * shearStep;
+    const base = drive(step * shearStep);
+    const nextBase = drive(nextTime);
+    const nextAcceleration = driveAcceleration(nextTime);
+    const modes = state.modes.map(mode => ({ ...mode,
+      displacement: mode.displacement + fraction * advanceVelocity(mode, nextAcceleration) * shearStep
+    }));
+    return { modes, base: base + fraction * (nextBase - base), seconds: (step + fraction) * shearStep };
   }
 
   function drawShear(env, colors, displacementColor) {
     const { ctx, fg, geometry } = env;
     const state = shearScene(env);
-    sampleShear(state, env);
-    const baseDisplacement = state.base;
+    const response = sampleShear(state, env);
+    const baseDisplacement = response.base;
     const motionPixels = state.referenceHeight * shearMotionScale;
     const baseShift = baseDisplacement * motionPixels;
     const poses = new Map();
@@ -936,7 +1008,7 @@
     ctx.strokeStyle = colors.outline;
     ctx.lineWidth = 0.9;
     ctx.lineJoin = "round";
-    for (const { region, displacement } of state.modes) {
+    for (const { region, displacement } of response.modes) {
       const { index, top, bottom, height, boundaries } = region;
       // u/H = q sin(π z / 2), with z measured from the base. τ/G = ∂u/∂y;
       // rigid table translation adds no strain, and visual gain adds no stress.
@@ -992,7 +1064,7 @@
     const drive = `BASE DRIVE ${shearDriveHz.toFixed(3)} Hz`;
     return {
       values: { baseShift, baseDisplacement, driveFrequencyHz: shearDriveHz, freeDecayFrequencyHz,
-        sampledSeconds: state.step * shearStep, referenceHeight: state.referenceHeight, motionScale: shearMotionScale,
+        sampledSeconds: response.seconds, referenceHeight: state.referenceHeight, motionScale: shearMotionScale,
         panels, signedColorQuantity: displacementColor ? "relativeDisplacement" : undefined,
         signedColorRange: state.displacementLimit, signedColorNeutral: 0,
         signedRelativeMin: minimum, signedRelativeMax: maximum,
@@ -1005,5 +1077,5 @@
     };
   }
 
-  return { create, sample, positions, measure, drawStatic, drawShear };
+  return { create, sample, positions, measure, drawStatic, drawShear, sampleShear };
 });

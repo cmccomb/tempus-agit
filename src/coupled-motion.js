@@ -128,7 +128,7 @@
   function plate(ctx, geometry, glyph, colors, fillOpacity = 1, outline = true) {
     ctx.font = geometry.font;
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
+    ctx.textBaseline = "alphabetic";
     const alpha = ctx.globalAlpha;
     ctx.fillStyle = colors.cyanDim;
     ctx.globalAlpha = alpha * fillOpacity;

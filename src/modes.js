@@ -19,6 +19,8 @@
     wavescattering: { name: "EXTERNAL WAVES · TOP-DOWN SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     drivenwave: { name: "NUMERAL-DRIVEN WAVES", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    turing: { name: "TURING PATTERN FORMATION", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    turingfield: { name: "EXTERNAL TURING FIELD", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.EXTERNAL_FIELD },
     reactionfield: { name: "EXTERNAL REACTION FIELD", quantity: "EXCITATION", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },

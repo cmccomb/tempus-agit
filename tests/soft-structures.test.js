@@ -73,3 +73,47 @@ test("cohesive failures irreversibly open separated material faces when the grip
   assert.deepEqual(sample(state, 0.12).u, start.u);
   assert.deepEqual(sample(state, 1).u, final.u);
 });
+
+test("shake-table presentation moves between solver ticks and replays across frame rates", () => {
+  const { sampleShear } = require("../src/soft-structures");
+  const scene = () => ({ step: 0, base: 0, modes: [{ omega: 2 * Math.PI * 0.93, displacement: 0, velocity: 0 }] });
+  const env = seconds => ({ progress: seconds / 60, nowMs: Date.UTC(2026, 0, 1, 12, 8) + seconds * 1000,
+    mask: { text: "12 08" } });
+  const state = scene();
+  const start = sampleShear(state, env(20));
+  const between = sampleShear(state, env(20.003));
+  const end = sampleShear(state, env(20 + 1 / 120));
+  assert.equal(between.seconds, 20.003);
+  assert.notEqual(between.modes[0].displacement, start.modes[0].displacement);
+  assert.notEqual(between.base, start.base);
+  assert(Math.abs(between.modes[0].displacement
+    - (start.modes[0].displacement * 0.64 + end.modes[0].displacement * 0.36)) < 1e-12);
+  const replay = sampleShear(state, env(20.003));
+  assert.deepEqual(replay, between);
+  assert.deepEqual(sampleShear(scene(), env(20.003)), between);
+  const fast = scene();
+  for (let time = 19.9; time < 20.003; time += 1 / 240) sampleShear(fast, env(time));
+  assert.deepEqual(sampleShear(fast, env(20.003)), between);
+  const prior = sampleShear(state, env(20 + 1 / 120 - 1e-8));
+  const after = sampleShear(state, env(20 + 1 / 120 + 1e-8));
+  assert(Math.abs(prior.modes[0].displacement - after.modes[0].displacement) < 1e-8);
+  assert.deepEqual(sampleShear(scene(), { ...env(20.003), interpolate: false }).modes, start.modes);
+});
+
+test("fracture interfaces are replayable per seed and materially vary between seeds", () => {
+  const first = create(plateWithHole(), 3, true, 51);
+  const replay = create(plateWithHole(), 3, true, 51);
+  const alternate = create(plateWithHole(), 3, true, 93);
+  assert.deepEqual(first.fractureVariant, replay.fractureVariant);
+  assert.deepEqual(
+    first.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor]),
+    replay.links.map(({ onset, failure, initiationFactor }) => [onset, failure, initiationFactor])
+  );
+  assert.notDeepEqual(first.fractureVariant, alternate.fractureVariant);
+  assert.notDeepEqual(
+    first.links.map(({ onset, failure }) => [onset, failure]),
+    alternate.links.map(({ onset, failure }) => [onset, failure])
+  );
+  assert.ok(Math.abs(first.fractureVariant.slope) > 0.01);
+  assert.ok(first.fractureVariant.amplitude > 1);
+});

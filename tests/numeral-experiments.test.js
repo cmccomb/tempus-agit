@@ -60,6 +60,21 @@ test("the pendulum chain transmits an hour-side impulse through the gap and pres
   assert.ok(pendulums.energy(damped) < initial * 0.01);
 });
 
+test("pendulum presentation interpolates smoothly between physical solver steps", () => {
+  const plates = [10, 40, 83, 113].map(x => ({ x, y: 30, mass: 0.7, radius2: 60, minX: x - 10, maxX: x + 10 }));
+  const chain = pendulums.newChain(plates, 30);
+  const substepAngles = Array.from({ length: 7 }, (_, index) =>
+    pendulums.poseAt(chain, (index + 1) / 960, false).angles[0]);
+  assert.equal(new Set(substepAngles).size, substepAngles.length);
+  assert.ok(substepAngles.every((angle, index) => index === 0 || angle > substepAngles[index - 1]));
+
+  const boundary = pendulums.newChain(plates, 30);
+  const before = pendulums.poseAt(boundary, 1 / 120 - 1e-7, false);
+  const after = pendulums.poseAt(boundary, 1 / 120 + 1e-7, false);
+  assert.ok(Math.abs(after.angles[0] - before.angles[0]) < 1e-6);
+  assert.ok(Math.abs(after.angularVelocity[0] - before.angularVelocity[0]) < 1e-6);
+});
+
 test("one physical rail preserves real centroid offsets and all three rest-height joints", () => {
   const pitch = 100;
   const glyphs = [[120, 310, 0.62, 900], [220, 322, 0.86, 1300],
@@ -167,6 +182,8 @@ test("foam loses bubbles while preserving area and gas in each sealed chamber", 
   foam.advanceFoam(model, 240);
   const afterTwentySeconds = model.area.filter((a) => a > 0).length;
   assert.ok(afterTwentySeconds <= 0.85 * model.initial);
+  assert.ok(model.initial - afterTwentySeconds > model.ruptures.length);
+  assert.equal(model.ruptureEpochs.reduce((sum, epoch) => sum + epoch, 0), model.ruptures.length);
   foam.advanceFoam(model, 720);
   assert.ok(model.area.filter((a) => a > 0).length < afterTwentySeconds);
   assert.equal(

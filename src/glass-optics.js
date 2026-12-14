@@ -3,8 +3,90 @@
   const index = 1.5;
   const caches = new WeakMap();
 
+  function contourField(mask) {
+    const unit = (x, y) => { const length = Math.hypot(x, y); return { x: x / length, y: y / length }; };
+    const edges = mask.contours.flatMap(loop => {
+      const normals = loop.map((a, i) => {
+        const b = loop[(i + 1) % loop.length];
+        return unit(b.y - a.y, a.x - b.x);
+      });
+      const blend = (a, b) => a.x * b.x + a.y * b.y > 0.7 ? unit(a.x + b.x, a.y + b.y) : b;
+      return loop.map((a, i) => {
+        const b = loop[(i + 1) % loop.length], normal = normals[i];
+        return { a, b, first: blend(normals[(i + loop.length - 1) % loop.length], normal),
+          last: blend(normals[(i + 1) % loop.length], normal),
+          left: Math.min(a.x, b.x), right: Math.max(a.x, b.x),
+          top: Math.min(a.y, b.y), bottom: Math.max(a.y, b.y) };
+      });
+    });
+    function tree(edges) {
+      const box = { left: Math.min(...edges.map(e => e.left)), right: Math.max(...edges.map(e => e.right)),
+        top: Math.min(...edges.map(e => e.top)), bottom: Math.max(...edges.map(e => e.bottom)) };
+      if (edges.length <= 8) return { box, edges };
+      const axis = box.right - box.left > box.bottom - box.top ? 'x' : 'y';
+      edges.sort((a, b) => a.a[axis] + a.b[axis] - b.a[axis] - b.b[axis]);
+      const middle = Math.floor(edges.length / 2);
+      return { box, children: [tree(edges.slice(0, middle)), tree(edges.slice(middle))] };
+    }
+    const hierarchy = tree(edges);
+    const epsilon = 1e-5;
+    function intersect(x, y, dx, dy) {
+      let nearest = null, distance = Infinity;
+      const visit = node => {
+        const range = interval(x, y, dx, dy, { left: node.box.left - epsilon, right: node.box.right + epsilon,
+          top: node.box.top - epsilon, bottom: node.box.bottom + epsilon });
+        if (!range || range[0] > distance) return;
+        if (node.children) { node.children.forEach(visit); return; }
+        for (const edge of node.edges) {
+          const ex = edge.b.x - edge.a.x, ey = edge.b.y - edge.a.y;
+          const determinant = dx * ey - dy * ex;
+          if (Math.abs(determinant) < 1e-10) continue;
+          const ax = edge.a.x - x, ay = edge.a.y - y;
+          const t = (ax * ey - ay * ex) / determinant;
+          const u = (ax * dy - ay * dx) / determinant;
+          if (t <= epsilon || t >= distance || u < 0 || u > 1) continue;
+          distance = t;
+          nearest = { x: x + t * dx, y: y + t * dy,
+            normal: unit(edge.first.x * (1 - u) + edge.last.x * u,
+              edge.first.y * (1 - u) + edge.last.y * u) };
+        }
+      };
+      visit(hierarchy);
+      return nearest;
+    }
+    return { intersect, contains: (x, y) => root.NumeralGeometry.contains(x, y, mask.contours), epsilon };
+  }
+
+  // The ray intersects the authored boundary directly. Interpolating its
+  // adjacent normals removes the grid-normal jumps of a raster distance map.
+  function traceContours(field, x, y, dx, dy, screen, { maxHits, interfaces }) {
+    const points = [[x, y]];
+    let inside = field.contains(x, y), hits = 0, reflections = 0;
+    while (hits < maxHits) {
+      const crossing = field.intersect(x, y, dx, dy);
+      const extent = interval(x, y, dx, dy, screen);
+      if (!crossing || (extent && Math.hypot(crossing.x - x, crossing.y - y) > extent[1])) {
+        if (extent) points.push([x + extent[1] * dx, y + extent[1] * dy]);
+        break;
+      }
+      const { normal } = crossing;
+      points.push([crossing.x, crossing.y]);
+      const direction = refract(dx, dy, normal.x, normal.y, inside ? index : 1 / index);
+      if (interfaces) interfaces.push({ inside, reflected: direction.reflected, point: points.length - 1,
+        incidence: Math.acos(Math.min(1, Math.abs(dx * normal.x + dy * normal.y))) });
+      hits++;
+      if (direction.reflected) reflections++;
+      else inside = !inside;
+      ({ dx, dy } = direction);
+      x = crossing.x + dx * field.epsilon * 2;
+      y = crossing.y + dy * field.epsilon * 2;
+    }
+    return { points, hits, reflections };
+  }
+
   // Smooth a signed distance map of the actual glyphs, including their counters.
   function glassField(mask, pitch) {
+    if (mask.contours?.length && root.NumeralGeometry) return contourField(mask);
     const cell = Math.max(1, pitch / 90);
     const x0 = mask.bounds.left - cell * 8,
       y0 = mask.bounds.top - cell * 8;
@@ -109,6 +191,7 @@
   }
 
   function trace(field, originX, originY, dx, dy, screen, { maxHits = 12, interfaces = null } = {}) {
+    if (field.intersect) return traceContours(field, originX, originY, dx, dy, screen, { maxHits, interfaces });
     let x = originX,
       y = originY,
       hits = 0,
@@ -172,15 +255,14 @@
     return { points, hits, reflections };
   }
 
-  function draw({ ctx, mask, progress, w, geometry, sharedRim }, colors) {
+  function draw({ ctx, mask, progress, w, h, geometry, sharedRim }, colors) {
     if (geometry && sharedRim) geometry.rim = colors.outline;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
     const field = caches.get(mask),
       { pitch, bounds } = geo;
-    const sourceY = bounds.top - pitch * 0.66,
-      receiverY = bounds.bottom + pitch * 0.78;
-    const screen = { left: 0, right: w, top: sourceY - 0.05, bottom: receiverY };
+    const sourceY = bounds.top - pitch * 0.66;
+    const screen = { left: 0, right: w, top: 0, bottom: h };
     const angle = 0.5 * Math.sin(2 * Math.PI * (progress - 0.12));
     const dx = Math.sin(angle),
       dy = Math.cos(angle);
@@ -192,15 +274,12 @@
       reflections = 0;
     ctx.save();
     for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28, !sharedRim);
-    const bins = new Uint16Array(Math.ceil(w / 4) + 1);
     for (let i = 0; i < 45 && light > 0; i++) {
       const x = center + span * (i / 44 - 0.5) - Math.tan(angle) * (bounds.cy - sourceY);
       const ray = trace(field, x, sourceY, dx, dy, screen);
       crossings += ray.hits;
       reflections += ray.reflections;
-      const pts = ray.points,
-        end = pts[pts.length - 1];
-      if (Math.abs(end[1] - receiverY) < 0.1) bins[Math.floor(end[0] / 4)]++;
+      const pts = ray.points;
       ctx.globalAlpha = light * (0.38 + 0.62 * Math.sin((Math.PI * i) / 44)) * (i % 5 === 2 ? 0.88 : 0.23);
       ctx.strokeStyle = i % 5 === 2 ? colors.rampNeutral : colors.rampLow;
       ctx.lineWidth = i % 5 === 2 ? Math.max(1.1, pitch * 0.01) : 0.85;
@@ -209,21 +288,12 @@
       for (let n = 1; n < pts.length; n++) ctx.lineTo(...pts[n]);
       ctx.stroke();
     }
-    ctx.globalAlpha = light * 0.62;
-    ctx.fillStyle = colors.rampNeutral;
-    ctx.fillRect(0, receiverY, w, 1);
-    ctx.fillStyle = colors.rampHigh;
-    for (let i = 0; i < bins.length; i++)
-      if (bins[i]) {
-        ctx.globalAlpha = light * Math.min(1, 0.23 + bins[i] * 0.16);
-        ctx.fillRect(i * 4, receiverY + 1, 4, Math.min(11, 1 + 2.4 * bins[i]));
-      }
     ctx.restore();
     return {
       values: { crossings, reflections, angle, index },
       readout: `GEOMETRIC OPTICS · SNELL REFRACTION · TOTAL INTERNAL REFLECTION\nGLASS INDEX 1.50 · INCIDENCE ${((angle * 180) / Math.PI).toFixed(1)}° FROM VERTICAL · ${reflections} INTERNAL REFLECTIONS`
     };
   }
-  root.GlassOptics = { draw, trace, refract, glassField, surfaceNormal, index };
+  root.GlassOptics = { draw, trace, refract, glassField, surfaceNormal, contourField, index };
   if (typeof module === "object" && module.exports) module.exports = root.GlassOptics;
 })(globalThis);
