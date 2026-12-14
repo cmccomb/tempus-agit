@@ -792,7 +792,6 @@
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
-    let canonicalContours = null;
 
     let left = width;
     let right = 0;
@@ -842,14 +841,6 @@
       return result;
     }
 
-    function contains(x, y) {
-      if (canonicalContours) return NumeralGeometry.contains(x, y, canonicalContours);
-      const px = Math.floor(x);
-      const py = Math.floor(y);
-      if (px < 0 || px >= width || py < 0 || py >= height) return false;
-      return pixels[(py * width + px) * 4 + 3] > 42;
-    }
-
     const textLeft = (width - maskCtx.measureText(text).width) / 2;
     let leftEdge = textLeft;
     let digitIndex = 0;
@@ -864,7 +855,7 @@
     maskCtx.textBaseline = "alphabetic";
     const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
     const contours = NumeralGeometry.contours(slots, fontSize, baseline);
-    canonicalContours = contours;
+    const contains = NumeralGeometry.prepareContains(contours);
     const contourPoints = contours.flat();
     if (contourPoints.length) {
       const xs = contourPoints.map(point => point.x);

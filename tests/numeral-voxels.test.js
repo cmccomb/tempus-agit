@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
 require("../src/numeral-geometry.js");
 const { atlas } = require("../src/numeral-voxels.js");
-const { contours, proximity, conformingGrid, fitLattice } = globalThis.NumeralGeometry;
+const { contours, proximity, prepareContains, conformingGrid, fitLattice } = globalThis.NumeralGeometry;
 
 function continuousContains(x, y, loops) {
   let inside = false;
@@ -15,6 +15,18 @@ function continuousContains(x, y, loops) {
   }
   return inside;
 }
+
+test("prepared contact queries preserve exact contour crossings at band edges and counters", () => {
+  const slots = [..."0123456789"].map((char, index) => ({ char, index, left: index * 70 }));
+  const loops = contours(slots, 100, 56);
+  const occupied = prepareContains(loops);
+  const rows = [...Array.from({ length: 14 }, (_, index) => (index - 7) * 8), ...loops.flat().map(point => point.y)];
+  for (const y of rows) {
+    for (let x = -10; x < 720; x += 4.25) {
+      assert.equal(occupied(x, y), continuousContains(x, y, loops), `query at ${x}, ${y}`);
+    }
+  }
+});
 
 test("all ten voxel stencils follow the bundled contours at both sampling tiers", () => {
   const cache = atlas(contours);

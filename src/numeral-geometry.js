@@ -72,16 +72,47 @@
     return true;
   }
 
+  function crossesRay(x, y, a, b) {
+    return (a.y > y) !== (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+  }
+
   function contains(x, y, loops) {
     let inside = false;
     for (const points of loops || []) {
       for (let i = 0; i < points.length; i++) {
         const a = points[i], b = points[(i + 1) % points.length];
-        if ((a.y > y) !== (b.y > y)
-          && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
+        if (crossesRay(x, y, a, b)) inside = !inside;
       }
     }
     return inside;
+  }
+
+  function prepareContains(loops) {
+    const bandHeight = 8;
+    const bands = new Map();
+    for (const points of loops) {
+      for (let index = 0; index < points.length; index++) {
+        const a = points[index], b = points[(index + 1) % points.length];
+        if (a.y === b.y) continue;
+        const first = Math.floor(Math.min(a.y, b.y) / bandHeight);
+        const last = Math.floor(Math.max(a.y, b.y) / bandHeight);
+        const edge = { a, b };
+        // Repeated contact probes need only the exact edges that can cross this ray.
+        for (let band = first; band <= last; band++) {
+          if (!bands.has(band)) bands.set(band, []);
+          bands.get(band).push(edge);
+        }
+      }
+    }
+    return (x, y) => {
+      const edges = bands.get(Math.floor(y / bandHeight));
+      if (!edges) return false;
+      let inside = false;
+      for (const { a, b } of edges) {
+        if (crossesRay(x, y, a, b)) inside = !inside;
+      }
+      return inside;
+    };
   }
 
   const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -517,7 +548,7 @@
   }
 
   root.NumeralGeometry = {
-    contours, proximity, trace, clip, contains, conformingGrid, conformingGridPair, fitLattice,
+    contours, proximity, trace, clip, contains, prepareContains, conformingGrid, conformingGridPair, fitLattice,
     paintConformingRaster, meshPath, withGridRegion, paintConformingCells, paintGridRaster
   };
 })(globalThis);
