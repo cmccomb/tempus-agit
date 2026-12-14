@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2 (unreleased)
+
+- Corrected concave numeral boundary triangulation and compositing seams in thermal fields.
+- Unified internal-flow manifold coverage and extended streamline tracing to scale with the viewport.
+- Interpolated Soft Shake Table poses between deterministic solver steps for smoother display motion.
+- Traced Glass Numeral Optics against continuous contour normals and blended receiver illumination.
+- Kept asymmetric numeral morphs registered through 3 → 4 and retained exact outlines for unchanged digits.
+
 ## 0.9.1
 
 - Added a native macOS application icon and its public square source artwork.
