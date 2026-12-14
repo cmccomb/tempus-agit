@@ -709,11 +709,12 @@
     const extent = Forces.verticalExtent(y.length, yAt);
     if (faceForce) {
       const { topFace, bottomFace, topLength, bottomLength } = state.faceLoad;
-      const style = { color: colors.forceApplied, ink: colors.ink, reference: faceForce.reference };
-      const loads = [[topFace, -1, faceForce.resultant / topLength],
-        [bottomFace, 1, -faceForce.resultant / bottomLength]]
-        .flatMap(([face, side, fy]) => Forces.lineLoads(
-          face.filter(node => node.width > 0).map(node => node.id), xAt, yAt, { ...style, side, fy }));
+      const style = { color: colors.forceApplied, ink: colors.ink };
+      const loads = [[topFace, -1, 1, topLength], [bottomFace, 1, -1, bottomLength]]
+        .flatMap(([face, side, direction, length]) => Forces.nodeLoads(
+          face.filter(node => node.width > 0), node => x[node.id], node => y[node.id],
+          node => direction * faceForce.resultant * node.width / length,
+          { ...style, side, reference: faceForce.reference * length / face.length }));
       Forces.drawFixtureLoads(ctx, env.w, env.h, extent, loads);
       return;
     }
@@ -722,7 +723,7 @@
     const forceReference = state.spacing * (state.fracture ? 0.24 : 0.40);
     ctx.save();
     ctx.lineWidth = 1;
-    for (const { top, bottom, region } of state.fixtures) {
+    for (const { top, bottom } of state.fixtures) {
       for (const [nodes, side] of [[top, -1], [bottom, 1]]) {
         if (!nodes.length) continue;
         const upper = side < 0;
@@ -730,22 +731,12 @@
         const height = upper ? Math.min(...nodes.map(id => y[id])) : Math.max(...nodes.map(id => y[id]));
         const rail = height + side * 3.8;
         fixturePlate(ctx, left, right, rail, colors);
-        const center = Forces.midpoint(nodes, xAt, yAt).x;
         const fixture = { side, y: rail + side * 2.5, ink: colors.ink };
-        const offset = state.fracture ? 6 : 0;
-        const fy = response.factor * nodes.reduce((sum, node) => sum + reactions[2 * node + 1], 0);
-        if (state.fracture || !upper) loads.push({
-          ...fixture, x: center - offset, fy, reference: forceReference, color: colors.forceReaction
-        });
-        if (state.fracture || upper) {
-          const travel = response.load * nodes.reduce((sum, node) =>
-            sum + state.prescribed[2 * node + 1], 0) / nodes.length;
-          loads.push({
-            ...fixture, x: center + offset, fy: travel, displacement: true, color: colors.forceApplied,
-            reference: Math.max(1, (region.bottom - region.top)
-              * (state.fracture ? tensionStrain * 0.5 : compressionStrain))
-          });
-        }
+        loads.push(...Forces.nodeLoads(nodes, xAt, () => fixture.y,
+          node => response.factor * reactions[2 * node + 1], {
+          ...fixture, reference: forceReference / nodes.length,
+          color: colors.forceApplied
+        }));
       }
     }
     ctx.globalAlpha = 1;
@@ -884,9 +875,9 @@
     const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
       legend: globalThis.ChronoForces.legend(stressLegend(palette, "Von Mises stress / E", planeStressLimit), colors,
-        face ? "Face load · N/px" : null,
-        face ? null : fracture ? "Grip reaction · relative" : "Support reaction · relative",
-        face ? null : fracture ? "Prescribed grip motion · relative" : "Prescribed compression · relative"),
+        face ? "Face load · N/px"
+          : fracture ? "Applied force / grip reaction · relative"
+            : "Applied force / support reaction · relative"),
       values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, fractureVariant: state.fractureVariant, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture

@@ -709,6 +709,9 @@ try {
     || !voidFractureRest.gripConnected
     || voidFractureRest.throughCrack
     || voidFractureRest.renderedCrackBondCount !== 0
+    || voidFractureRest.developingCohesiveBondCount !== 0
+    || voidFractureRest.maximumDevelopingCohesiveOpening !== 0
+    || voidFractureRest.maximumFaceSeparationProgress !== 0
     || voidFractureRest.fullyErodedFaceCount !== 0
     || voidFractureRest.topReactionN !== 0
     || voidFractureRest.bottomReactionN !== 0
@@ -721,6 +724,10 @@ try {
     || !voidFractureIsolated.gripConnected
     || voidFractureIsolated.throughCrack
     || voidFractureIsolated.maximumRenderedCrackOpening <= 0.1
+    || voidFractureIsolated.developingCohesiveBondCount <= 0
+    || voidFractureIsolated.maximumDevelopingCohesiveOpening <= 0
+    || voidFractureIsolated.maximumFaceSeparationProgress <= 0
+    || voidFractureIsolated.maximumFaceSeparationProgress >= 1
     || voidFractureIsolated.fullyErodedFaceCount !== 0
     || voidFractureIsolated.reactionBalanceResidual >= 0.02
     || voidFractureIsolated.forceEquilibriumResidual >= 0.05
@@ -735,6 +742,7 @@ try {
     || voidFractureLoaded.firstThroughCrackSeconds == null
     || voidFractureLoaded.firstThroughCrackSeconds <= voidFractureLoaded.firstSnapSeconds
     || voidFractureLoaded.maximumRenderedCrackOpening <= 1
+    || voidFractureLoaded.maximumFaceSeparationProgress !== 1
     || voidFractureLoaded.fullyErodedFaceCount !== 0
     || Math.abs(voidFractureLoaded.topReactionN) >= 1
     || Math.abs(voidFractureLoaded.bottomReactionN) >= 1

@@ -59,46 +59,6 @@
     ctx.restore();
   }
 
-  // Prescribed motion is not a force. Keep the same direction grammar and
-  // contrast backing, but use a dashed shaft so boundary conditions remain
-  // legible even when an opposing reaction starts at the same grip.
-  function drawDisplacement(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink,
-    headAtContact = false }) {
-    const magnitude = Math.hypot(fx, fy);
-    const length = maxLength * lengthFraction(magnitude, reference);
-    if (!(length >= 2)) return;
-    const scale = length / magnitude;
-    const dx = fx * scale;
-    const dy = fy * scale;
-    const tailX = headAtContact ? x - dx : x;
-    const tailY = headAtContact ? y - dy : y;
-    const tipX = headAtContact ? x : x + dx;
-    const tipY = headAtContact ? y : y + dy;
-    const direction = Math.atan2(dy, dx);
-    const headSize = Math.min(7, length * 0.52);
-
-    function stroke(style, width) {
-      ctx.strokeStyle = style;
-      ctx.lineWidth = width;
-      ctx.setLineDash([4.2, 3.2]);
-      ctx.beginPath();
-      ctx.moveTo(tailX, tailY);
-      ctx.lineTo(tipX, tipY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      traceHead(ctx, tipX, tipY, direction, headSize);
-      ctx.stroke();
-    }
-
-    ctx.save();
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    stroke(ink, 3.4);
-    stroke(color, 1.55);
-    ctx.restore();
-  }
-
   function midpoint(nodes, xAt, yAt) {
     return {
       x: nodes.reduce((sum, node) => sum + xAt(node), 0) / nodes.length,
@@ -106,8 +66,8 @@
     };
   }
 
-  function lineLoads(nodes, xAt, yAt, style) {
-    if (!nodes.length || style.fy === 0) return [];
+  function nodeLoads(nodes, xAt, yAt, forceAt, style) {
+    if (!nodes.length) return [];
     const ordered = [...nodes].sort((a, b) => xAt(a) - xAt(b));
     const spacing = Math.max(17, (xAt(ordered.at(-1)) - xAt(ordered[0])) / 20);
     const loads = [];
@@ -115,7 +75,8 @@
     for (const node of ordered) {
       const x = xAt(node);
       if (x - previousX < spacing) continue;
-      loads.push({ ...style, x, y: yAt(node) });
+      const fy = forceAt(node);
+      if (Number.isFinite(fy) && fy !== 0) loads.push({ ...style, x, y: yAt(node), fy });
       previousX = x;
     }
     return loads;
@@ -148,20 +109,18 @@
       visible.push({ ...load, y, headAtContact: load.fy * load.side < 0 });
     }
     for (const load of visible) {
-      const paint = load.displacement ? drawDisplacement : draw;
-      paint(ctx, { ...load, maxLength });
+      draw(ctx, { ...load, maxLength });
     }
   }
 
-  function legend(definition, colors, applied, reaction, displacement) {
+  function legend(definition, colors, applied, reaction) {
     const keys = [...(definition.keys || [])];
     if (applied) keys.push(["force", colors.forceApplied, applied]);
-    if (displacement) keys.push(["displacement", colors.forceApplied, displacement]);
     if (reaction) keys.push(["force", colors.forceReaction, reaction]);
     return { ...definition, keys };
   }
 
-  const api = { arrow, draw, drawDisplacement, drawFixtureLoads, lineLoads, verticalExtent,
+  const api = { arrow, draw, drawFixtureLoads, nodeLoads, verticalExtent,
     legend, lengthLimit, midpoint };
   root.ChronoForces = api;
   if (typeof module === "object" && module.exports) module.exports = api;
