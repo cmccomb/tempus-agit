@@ -261,22 +261,26 @@
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
     const field = caches.get(mask),
       { pitch, bounds } = geo;
-    const sourceY = bounds.top - pitch * 0.66;
     const screen = { left: 0, right: w, top: 0, bottom: h };
-    const angle = 0.5 * Math.sin(2 * Math.PI * (progress - 0.12));
+    const span = Math.min(w, pitch * 1.05);
+    const travel = 0.5 - 0.5 * Math.cos(2 * Math.PI * progress);
+    const center = geo.glyphs[0].cx + travel * (geo.glyphs[3].cx - geo.glyphs[0].cx);
+    const desiredSlope = Math.tan(0.5 * Math.sin(2 * Math.PI * (progress - 0.12)));
+    // Aim at the sweeping lens position while keeping the entire beam on the
+    // top edge, including on tall screens with little horizontal clearance.
+    const slope = Math.max((center - w + span / 2) / bounds.cy,
+      Math.min((center - span / 2) / bounds.cy, desiredSlope));
+    const angle = Math.atan(slope);
     const dx = Math.sin(angle),
       dy = Math.cos(angle);
     const light = Math.min(1, progress * 17, (1 - progress) * 17);
-    const span = pitch * 1.05;
-    const travel = 0.5 - 0.5 * Math.cos(2 * Math.PI * progress);
-    const center = geo.glyphs[0].cx + travel * (geo.glyphs[3].cx - geo.glyphs[0].cx);
+    const sourceLeft = Math.max(0, Math.min(w - span, center - slope * bounds.cy - span / 2));
     let crossings = 0,
       reflections = 0;
     ctx.save();
     for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28, !sharedRim);
     for (let i = 0; i < 45 && light > 0; i++) {
-      const x = center + span * (i / 44 - 0.5) - Math.tan(angle) * (bounds.cy - sourceY);
-      const ray = trace(field, x, sourceY, dx, dy, screen);
+      const ray = trace(field, sourceLeft + span * i / 44, screen.top, dx, dy, screen);
       crossings += ray.hits;
       reflections += ray.reflections;
       const pts = ray.points;

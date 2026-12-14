@@ -19,7 +19,6 @@
   const { MODES, META, GEOMETRY } = Catalog;
   const Forces = globalThis.ChronoForces;
   const NumeralGeometry = globalThis.NumeralGeometry;
-  const { arrow } = Forces;
 
   const RENDER_PROFILES = Object.freeze({
     [GEOMETRY.INTERNAL_DOMAIN]: Object.freeze({ transitionAxis: "horizontal", displacement: 22 }),
@@ -3852,17 +3851,17 @@
       ordered[Math.round(i * (ordered.length - 1) / (limit - 1))]);
   }
 
-  function drawFaceCompression(ctx, state, renderX, renderY, maxLength) {
+  function drawFaceCompression(ctx, state, renderX, renderY, w, h) {
     const { top, bottom, topLength, bottomLength, resultant } = state.faceLoad;
     if (!(state.reactionN > 0)) return;
     const style = {
-      color: COLORS.forceApplied, ink: COLORS.ink, maxLength,
+      color: COLORS.forceApplied, ink: COLORS.ink,
       reference: resultant / Math.min(topLength, bottomLength)
     };
-    for (const [face, traction] of [[top, state.reactionN / topLength], [bottom, -state.reactionN / bottomLength]]) {
-      Forces.drawLineLoad(ctx, face.filter(node => node.length > 0).map(node => node.index),
-        renderX, renderY, traction, style);
-    }
+    const loads = [[top, -1, state.reactionN / topLength], [bottom, 1, -state.reactionN / bottomLength]]
+      .flatMap(([face, side, fy]) => Forces.lineLoads(
+        face.filter(node => node.length > 0).map(node => node.index), renderX, renderY, { ...style, side, fy }));
+    Forces.drawFixtureLoads(ctx, w, h, Forces.verticalExtent(state.x.length, renderY), loads);
   }
 
   // Signed vertical component of the boundary force divided by EA.
@@ -3881,10 +3880,9 @@
     return forces;
   }
 
-  function drawStructuralFixtures(ctx, state, renderX, renderY, maxLength) {
+  function drawStructuralFixtures(ctx, state, renderX, renderY, w, h) {
     const reactions = relativeTrussReactions(state);
-    const displacementLoads = [];
-    const reactionLoads = [];
+    const loads = [];
     ctx.save();
     ctx.lineWidth = 0.9;
     for (const constraint of state.constraints) {
@@ -3914,23 +3912,19 @@
       for (let x = bearingLeft + 2; x < bearingRight; x += 8) {
         line(ctx, x, bearingY + 8, x - 5, bearingY + 13);
       }
-      displacementLoads.push({
-        ...Forces.midpoint(constraint.top, renderX, renderY),
+      loads.push({
+        x: Forces.midpoint(constraint.top, renderX, renderY).x, y: topY - 4, side: -1,
         fy: constraint.top.reduce((sum, node) =>
           sum + state.targetY[node] - state.restY[node], 0) / constraint.top.length,
-        reference: Math.max(1, constraint.component.height * state.maximumEndStrain)
-      });
-      reactionLoads.push({
-        ...Forces.midpoint(constraint.bottom, renderX, renderY),
-        fy: constraint.bottom.reduce((sum, node) => sum + reactions[node], 0)
+        reference: Math.max(1, constraint.component.height * state.maximumEndStrain),
+        displacement: true, color: COLORS.forceApplied, ink: COLORS.ink
+      }, {
+        x: Forces.midpoint(constraint.bottom, renderX, renderY).x, y: bearingY + 13, side: 1,
+        fy: constraint.bottom.reduce((sum, node) => sum + reactions[node], 0),
+        reference: 0.12, color: COLORS.forceReaction, ink: COLORS.ink
       });
     }
-    for (const load of reactionLoads) Forces.draw(ctx, {
-      ...load, reference: 0.12, maxLength, color: COLORS.forceReaction, ink: COLORS.ink
-    });
-    for (const motion of displacementLoads) Forces.drawDisplacement(ctx, {
-      ...motion, maxLength, color: COLORS.forceApplied, ink: COLORS.ink
-    });
+    Forces.drawFixtureLoads(ctx, w, h, Forces.verticalExtent(state.x.length, renderY), loads);
     ctx.restore();
   }
 
@@ -3994,9 +3988,6 @@
     const curvedContours = mask.negativeSpace
       ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
       : deformedStructuralContours(contourMask, state, renderX, renderY);
-    const displayContours = !mask.negativeSpace && curvedContours?.map(loop => loop.map(point => ({
-      x: point.x + point.dx, y: point.y + point.dy
-    })));
     if (env.geometry) {
       env.geometry.mesh = {
         state, renderX, renderY, step: state.gridStep, negative: Boolean(mask.negativeSpace), memberWidth
@@ -4005,7 +3996,6 @@
         env.geometry.contourLoops = curvedContours;
         env.geometry.roundedStructural = true;
       }
-      if (env.sharedRim && !mask.negativeSpace) env.geometry.rim = COLORS.cyanDim;
     }
     prepareScene(env, "structural");
     const strainLimit = Math.max(0.006, state.maximumStrain * 0.72);
@@ -4018,15 +4008,6 @@
     ], "− compression · + tension");
 
     ctx.save();
-    if (displayContours) {
-      NumeralGeometry.trace(ctx, displayContours, w, h);
-      const material = ctx.createLinearGradient(0, bounds.top, 0, bounds.bottom);
-      material.addColorStop(0, rgba(COLORS.rampNeutral, 0.085));
-      material.addColorStop(0.52, rgba(COLORS.cyanDim, 0.045));
-      material.addColorStop(1, rgba(COLORS.rampLow, 0.075));
-      ctx.fillStyle = material;
-      ctx.fill("evenodd");
-    }
     for (let index = 0; index < state.bonds.length; index += 1) {
       const bond = state.bonds[index];
       const normalized = Core.clamp(Math.abs(bond.strain) / strainLimit);
@@ -4036,10 +4017,6 @@
         : mixColor(COLORS.rampNeutral, color, normalized, baseAlpha + normalized * stressAlpha);
       ctx.lineWidth = bond.strut ? 0.78 + meshStrokeIncrement : memberWidth;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
-      if (index % 17 === 0) {
-        ctx.strokeStyle = rgba(COLORS.paper, 0.045);
-        line(ctx, state.restX[bond.ia], state.restY[bond.ia], state.restX[bond.ib], state.restY[bond.ib]);
-      }
       if (normalized > 0.68 && index % 5 === 0) {
         highlightCtx.save();
         highlightCtx.strokeStyle = rgba(color, 0.2 + normalized * 0.36);
@@ -4053,19 +4030,12 @@
       const nodeSize = mask.negativeSpace ? 2 : 1.6;
       ctx.fillRect(renderX(index) - nodeSize / 2, renderY(index) - nodeSize / 2, nodeSize, nodeSize);
     }
-    if (displayContours && !env.sharedRim) {
-      NumeralGeometry.trace(ctx, displayContours, w, h);
-      ctx.strokeStyle = rgba(COLORS.outline, 0.72);
-      ctx.lineWidth = Math.max(1, Math.min(w, h) / 820);
-      ctx.stroke();
-    }
     ctx.restore();
-    const forceLength = Forces.lengthLimit(w, h);
     if (state.faceLoad) {
-      drawFaceCompression(highlightCtx, state, renderX, renderY, forceLength);
+      drawFaceCompression(highlightCtx, state, renderX, renderY, w, h);
       env.legend = Forces.legend(env.legend, COLORS, "Face load · N/px");
     } else {
-      drawStructuralFixtures(highlightCtx, state, renderX, renderY, forceLength);
+      drawStructuralFixtures(highlightCtx, state, renderX, renderY, w, h);
       env.legend = Forces.legend(env.legend, COLORS, null, "Support reaction · relative",
         "Prescribed compression · relative");
     }
@@ -4273,7 +4243,7 @@
     }
   }
 
-  function renderFracturePositions(state, magnification, height) {
+  function renderFracturePositions(state, magnification, width, height) {
     const renderX = new Float64Array(state.x.length);
     const renderY = new Float64Array(state.x.length);
     const physicalTime = state.shownProgress * 60;
@@ -4288,8 +4258,13 @@
         restX: fragment.restX, restY: fragment.restY, cos: Math.cos(angle), sin: Math.sin(angle)
       };
     });
+    const fragmentBounds = fragmentPoses.map(() => ({
+      left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity
+    }));
+    const fixtureExtent = { top: Infinity, bottom: -Infinity };
     for (let index = 0; index < renderX.length; index += 1) {
-      const fragment = fragmentPoses[state.fragmentOfNode[index]];
+      const fragmentIndex = state.fragmentOfNode[index];
+      const fragment = fragmentPoses[fragmentIndex];
       const restX = state.restX[index], restY = state.restY[index];
       if (fragment) {
         const localX = restX - fragment.restX, localY = restY - fragment.restY;
@@ -4297,12 +4272,26 @@
         const dy = localY + (state.fragmentLocalY[index] - localY) * magnification;
         renderX[index] = fragment.x + fragment.cos * dx - fragment.sin * dy;
         renderY[index] = fragment.y + fragment.sin * dx + fragment.cos * dy;
+        const bounds = fragmentBounds[fragmentIndex];
+        bounds.left = Math.min(bounds.left, renderX[index]);
+        bounds.right = Math.max(bounds.right, renderX[index]);
+        bounds.top = Math.min(bounds.top, renderY[index]);
+        bounds.bottom = Math.max(bounds.bottom, renderY[index]);
       } else {
         renderX[index] = restX + (lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - restX) * magnification;
         renderY[index] = restY + (lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - restY) * magnification;
+        fixtureExtent.top = Math.min(fixtureExtent.top, renderY[index]);
+        fixtureExtent.bottom = Math.max(fixtureExtent.bottom, renderY[index]);
       }
     }
-    return { renderX: index => renderX[index], renderY: index => renderY[index] };
+    for (const { left, right, top, bottom } of fragmentBounds) {
+      // Debris that has left the canvas should not take away the load-arrow
+      // space above or below the still-visible mounted specimens.
+      if (right < -2 || left > width + 2 || bottom < -2 || top > height + 2) continue;
+      fixtureExtent.top = Math.min(fixtureExtent.top, top);
+      fixtureExtent.bottom = Math.max(fixtureExtent.bottom, bottom);
+    }
+    return { renderX: index => renderX[index], renderY: index => renderY[index], fixtureExtent };
   }
 
   function fractureLayer(state, key, reference) {
@@ -4467,7 +4456,7 @@
     const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture", env.seek === false);
     const deformationScale = 2;
     const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
-    const { renderX, renderY } = renderFracturePositions(state, deformationScale, h);
+    const { renderX, renderY, fixtureExtent } = renderFracturePositions(state, deformationScale, w, h);
     const contourMask = mask.negativeSpace ? mask.voidMask : mask;
     const curvedContours = mask.negativeSpace
       ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
@@ -4602,20 +4591,20 @@
         })));
     // 4.32 kN preserves the former numeral scale of 0.12 times axial stiffness.
     const reference = mask.negativeSpace ? 8000 : 4320;
-    const forceLength = Forces.gripLengthLimit(w, h, grips, reference);
+    const loads = [];
     for (const { x, y, component, side, fy, travel } of grips) {
       const rail = y + side * 9;
       line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
-      Forces.draw(fixtureCtx, {
-        x, y, fy, maxLength: forceLength, reference,
+      loads.push({
+        x: x - 6, y: rail, side, fy, reference,
         color: COLORS.forceReaction, ink: COLORS.ink
-      });
-      Forces.drawDisplacement(fixtureCtx, {
-        x, y, fy: travel, maxLength: forceLength,
+      }, {
+        x: x + 6, y: rail, side, fy: travel, displacement: true,
         reference: Math.max(1, component.height * state.maximumEndStrain * 0.5),
         color: COLORS.forceApplied, ink: COLORS.ink
       });
     }
+    Forces.drawFixtureLoads(fixtureCtx, w, h, fixtureExtent, loads);
     fixtureCtx.restore();
     env.legend = Forces.legend(env.legend, COLORS, null, "Grip reaction · N",
       "Prescribed grip motion · relative");

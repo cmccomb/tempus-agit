@@ -21,7 +21,7 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const rollover = Date.parse("2026-12-14T17:34:00Z");
-  for (const mode of ["thermal", "thermalfield", "internalflow", "softseismic", "optics"]) {
+  for (const mode of ["thermal", "thermalfield", "internalflow", "softseismic", "optics", "structural"]) {
     await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&start=2026-12-14T17:33:59.500Z&rate=0.000001&ui=0`);
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
     await page.evaluate(() => {
@@ -30,6 +30,13 @@ try {
         window.transitionState = state;
         return plan(state, ...args);
       };
+      const paintSteadyEdge = ChronoTransitions.paintSteadyEdge;
+      ChronoTransitions.paintSteadyEdge = (scene, ...args) => {
+        if (scene.mode === "structural") {
+          window.structuralGeometry = { mesh: !!scene.geometry.mesh, rim: !!scene.geometry.rim };
+        }
+        return paintSteadyEdge(scene, ...args);
+      };
       const poseAt = ChronoNumeralSnake.poseAt;
       ChronoNumeralSnake.poseAt = (digit, progress) => {
         const pose = poseAt(digit, progress);
@@ -37,6 +44,24 @@ try {
         return pose;
       };
     });
+    if (mode === "structural") {
+      const outgoingStrokes = await page.evaluate(async time => {
+        const ctx = document.getElementById("transition").getContext("2d");
+        const stroke = ctx.stroke;
+        let calls = 0;
+        ctx.stroke = function (...args) {
+          calls++;
+          return stroke.apply(this, args);
+        };
+        try {
+          await __chronoCaptureFrame(time);
+          return calls;
+        } finally {
+          ctx.stroke = stroke;
+        }
+      }, rollover + 150);
+      assert.equal(outgoingStrokes, 0, "The outgoing lattice must not be overlaid with digit outlines");
+    }
     let previousHead;
     for (const at of [900, 2000, 3200, 4900]) {
       await page.evaluate(time => __chronoCaptureFrame(time), rollover + at);
@@ -58,7 +83,74 @@ try {
       }
       previousHead = head;
     }
+    if (mode === "structural") {
+      await page.evaluate(time => __chronoCaptureFrame(time), rollover + 5900);
+      const reveal = await page.evaluate(() => ({
+        ...window.structuralGeometry, overlay: document.getElementById("transition").style.opacity
+      }));
+      assert.deepEqual(reveal, { mesh: true, rim: false, overlay: "0" });
+    }
     console.log(`registered snake transition 3 → 4: ${mode}`);
+  }
+
+  await page.goto(`http://127.0.0.1:${port}/?mode=pendulums&p=0.027&ui=0`);
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const impulse = await page.evaluate(async time => {
+    const arrow = ChronoForces.arrow;
+    const draw = ChronoSimulations.draw;
+    let tip, left;
+    ChronoForces.arrow = (ctx, startX, startY, tipX, tipY, size) => {
+      tip = tipX + ctx.lineWidth / 2;
+      return arrow(ctx, startX, startY, tipX, tipY, size);
+    };
+    ChronoSimulations.draw = (mode, scene) => {
+      const readout = draw(mode, scene);
+      left = Math.min(...ChronoTransitions.capture(scene).loops.flatMap(loop =>
+        loop.points.map(point => point.x + point.dx)));
+      return readout;
+    };
+    try {
+      await __chronoCaptureFrame(time);
+      return { tip, left };
+    } finally {
+      ChronoForces.arrow = arrow;
+      ChronoSimulations.draw = draw;
+    }
+  }, rollover + 1620);
+  assert(impulse.tip < impulse.left, `Pendulum impulse overlaps the swinging numeral: ${JSON.stringify(impulse)}`);
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 430, height: 850 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`http://127.0.0.1:${port}/?mode=optics&p=0.32&ui=0&start=2026-12-14T17:34:00Z&rate=0.000001`);
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const rays = await page.evaluate(async time => {
+      const api = ChronoSimulations;
+      const draw = api.draw;
+      let starts;
+      api.draw = (mode, env) => {
+        const { ctx } = env;
+        const moveTo = ctx.moveTo;
+        starts = [];
+        ctx.moveTo = function (x, y) {
+          starts.push({ x, y });
+          return moveTo.call(this, x, y);
+        };
+        try {
+          return draw(mode, env);
+        } finally {
+          ctx.moveTo = moveTo;
+        }
+      };
+      try {
+        await __chronoCaptureFrame(time);
+        return starts;
+      } finally {
+        api.draw = draw;
+      }
+    }, rollover + 1200);
+    assert.equal(rays.length, 45);
+    assert(rays.every(({ x, y }) => y === 0 && x >= 0 && x <= viewport.width),
+      `Light failed to enter along the top edge at ${viewport.width}×${viewport.height}`);
   }
 
   // Check actual composited pixels, including shared triangle/cell edges and

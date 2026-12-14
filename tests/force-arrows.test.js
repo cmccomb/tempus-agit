@@ -40,6 +40,40 @@ test("prescribed displacement uses a dashed shaft and an open solid head", () =>
   assert.ok(points.some(([, x, y]) => x === 10 && y > 20));
 });
 
+test("fixture arrows keep their shafts and heads outside the deformed material", () => {
+  const extent = { top: 150, bottom: 370 };
+  for (const side of [-1, 1]) {
+    for (const fy of [-4, 4]) {
+      for (const displacement of [false, true]) {
+        const ctx = context();
+        Forces.drawFixtureLoads(ctx, 800, 540, extent, [{
+          x: 120, y: side < 0 ? 160 : 360, side, fy, displacement, reference: 4,
+          color: "#f80", ink: "#000"
+        }]);
+        const points = ctx.calls.filter(([name]) => name === "moveTo" || name === "lineTo");
+        assert.ok(points.length >= 5);
+        assert.equal(Math.sign(points[1][2] - points[0][2]), Math.sign(fy));
+        // Include the half-width of the outer 3.4 px contrast stroke.
+        assert.ok(points.every(([, , y]) => side < 0 ? y + 1.7 < extent.top : y - 1.7 > extent.bottom));
+      }
+    }
+  }
+});
+
+test("a narrow fixture gutter scales comparable loads together", () => {
+  const ctx = context();
+  Forces.drawFixtureLoads(ctx, 800, 540, { top: 24, bottom: 370 }, [
+    { x: 120, y: 24, side: -1, fy: 4, reference: 4, color: "#f80", ink: "#000" },
+    { x: 220, y: 370, side: 1, fy: -4, reference: 4, color: "#f80", ink: "#000" }
+  ]);
+  const shafts = ctx.calls.flatMap((call, index, calls) => {
+    const next = calls[index + 1];
+    return call[0] === "moveTo" && next?.[0] === "lineTo" && call[1] === next[1]
+      ? [Math.abs(next[2] - call[2])] : [];
+  });
+  assert.deepEqual(shafts, [6, 6, 6, 6]);
+});
+
 test("force legends distinguish reaction and prescribed motion", () => {
   const legend = Forces.legend({ title: "Stress", keys: [] }, {
     forceApplied: "#f80", forceReaction: "#08f"

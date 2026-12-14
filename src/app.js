@@ -539,7 +539,7 @@
     if (cachedDigitTransition) {
       renderTransition(lastScene, elapsed);
       const entrance = Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed);
-      transitionCanvas.style.opacity = String(1 - entrance);
+      transitionCanvas.style.opacity = transitionOpacity(entrance);
       const withdrawing = 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed);
       const apparatusOpacity = withdrawing + entrance;
       stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
@@ -595,7 +595,7 @@
     Transitions.paintSteadyEdge(scene, steadyEdge, Simulations.COLORS);
     if (transitionState) {
       renderTransition(scene, elapsed);
-      transitionCanvas.style.opacity = String(1 - entrance);
+      transitionCanvas.style.opacity = transitionOpacity(entrance);
     }
     const visibleMode = transitionState && elapsed < transitionState.revealMs
       ? transitionState.fromMode : mode;
@@ -699,6 +699,11 @@
         document.body.dataset.transitionIdentity = transitionState.cross.numerals.representation;
       }
     }
+  }
+
+  function transitionOpacity(entrance) {
+    // Hand the digits directly from the outline to the structural lattice.
+    return transitionState.toMode === "structural" && entrance > 0 ? "0" : String(1 - entrance);
   }
 
   function captureNewDigits(scene, state) {
