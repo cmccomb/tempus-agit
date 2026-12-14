@@ -33,6 +33,8 @@ test("native window exits on Escape or Command-Q", () => {
 test("presenter mode parks a capture-visible window without activating it", () => {
   assert.match(source, /object\(forInfoDictionaryKey: "TempusPresenterMode"\)/);
   assert.match(source, /object\(forInfoDictionaryKey: "TempusPresenterBackground"\)/);
+  assert.match(source, /WKWebsiteDataTypeDiskCache/);
+  assert.match(source, /websiteDataStore\.removeData\(/);
   assert.match(source, /screen\.frame\.maxX - 1/);
   assert.match(source, /appWindow\.allowsOffscreenPlacement = backgroundPresenterMode/);
   assert.match(source, /if !backgroundPresenterMode \{\s+NSApp\.activate/);

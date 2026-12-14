@@ -116,7 +116,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             "status": "loading-document",
             "source": "native-lifecycle"
         ])
-        webView.loadFileURL(index, allowingReadAccessTo: webRoot)
+        let loadDocument: () -> Void = {
+            _ = webView.loadFileURL(index, allowingReadAccessTo: webRoot)
+        }
+        if presenterMode {
+            // Solstice can keep the presenter process alive across app-bundle
+            // replacements. Clear only cached web resources before loading so
+            // the dedicated presenter cannot reuse JavaScript from a prior
+            // build while retaining its local settings.
+            let cacheTypes: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache
+            ]
+            configuration.websiteDataStore.removeData(
+                ofTypes: cacheTypes,
+                modifiedSince: .distantPast,
+                completionHandler: loadDocument
+            )
+        } else {
+            loadDocument()
+        }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 || (event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "q") {
