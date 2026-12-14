@@ -254,19 +254,15 @@
     });
     if (t < 2) {
       const first = chain.bodies[0];
-      const tip = first.g.minX - unit * 0.06;
-      const y = first.g.y;
-      const size = Math.max(3, unit * 0.026);
+      const { minX, maxX, bottom } = first.g;
+      const left = Math.min(...[minX, maxX].flatMap(x => [geo.bounds.top, bottom]
+        .map(y => rotatedPoint(first, x, y, unit, angles[0]).x)));
+      const tip = left - Math.max(4, unit * 0.06);
+      const y = centers[0].y;
       ctx.globalAlpha = Math.min(1, (2 - t) / 1.15);
       ctx.strokeStyle = colors.orange;
       ctx.lineWidth = Math.max(1.2, unit * 0.009);
-      ctx.beginPath();
-      ctx.moveTo(tip - unit * 0.2, y);
-      ctx.lineTo(tip, y);
-      ctx.moveTo(tip - size, y - size * 0.65);
-      ctx.lineTo(tip, y);
-      ctx.lineTo(tip - size, y + size * 0.65);
-      ctx.stroke();
+      root.ChronoForces.arrow(ctx, tip - unit * 0.2, y, tip, y, Math.max(3, unit * 0.032));
     }
     ctx.restore();
     if (sceneGeometry) {

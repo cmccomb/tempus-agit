@@ -953,10 +953,13 @@
     ctx.fillStyle = colors.ink;
     ctx.globalAlpha = 1;
     ctx.fillRect(0, 0, w, h);
-    if (state.cross) state.stage = paintCross(ctx, state.cross, elapsed, colors);
-    else paintNative(ctx, state, colors, morph, recover, front);
+    const holdLattice = state.fromMode === "structural" && depart < 1;
+    if (!holdLattice) {
+      if (state.cross) state.stage = paintCross(ctx, state.cross, elapsed, colors);
+      else paintNative(ctx, state, colors, morph, recover, front);
+    }
     if (depart < 1) {
-      ctx.globalAlpha = 1 - depart;
+      ctx.globalAlpha = holdLattice ? 1 : 1 - depart;
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
     ctx.restore();

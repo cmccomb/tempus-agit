@@ -705,52 +705,50 @@
     const ctx = env.fg || env.ctx;
     const { x, y } = pose;
     const xAt = node => x[node], yAt = node => y[node];
-    const limit = Forces.lengthLimit(env.w, env.h);
+    const extent = Forces.verticalExtent(y.length, yAt);
     if (faceForce) {
       const { topFace, bottomFace, topLength, bottomLength } = state.faceLoad;
-      const style = { color: colors.forceApplied, ink: colors.ink, maxLength: limit, reference: faceForce.reference };
-      for (const [face, traction] of [[topFace, faceForce.resultant / topLength],
-        [bottomFace, -faceForce.resultant / bottomLength]]) {
-        Forces.drawLineLoad(ctx, face.filter(node => node.width > 0).map(node => node.id),
-          xAt, yAt, traction, style);
-      }
+      const style = { color: colors.forceApplied, ink: colors.ink, reference: faceForce.reference };
+      const loads = [[topFace, -1, faceForce.resultant / topLength],
+        [bottomFace, 1, -faceForce.resultant / bottomLength]]
+        .flatMap(([face, side, fy]) => Forces.lineLoads(
+          face.filter(node => node.width > 0).map(node => node.id), xAt, yAt, { ...style, side, fy }));
+      Forces.drawFixtureLoads(ctx, env.w, env.h, extent, loads);
       return;
     }
     const reactions = fixtureReactions(state, response);
-    const forceLoads = [];
-    const displacementLoads = [];
+    const loads = [];
+    const forceReference = state.spacing * (state.fracture ? 0.24 : 0.40);
     ctx.save();
     ctx.lineWidth = 1;
     for (const { top, bottom, region } of state.fixtures) {
-      for (const [nodes, upper] of [[top, true], [bottom, false]]) {
+      for (const [nodes, side] of [[top, -1], [bottom, 1]]) {
         if (!nodes.length) continue;
+        const upper = side < 0;
         const left = Math.min(...nodes.map(id => x[id])) - 9, right = Math.max(...nodes.map(id => x[id])) + 9;
         const height = upper ? Math.min(...nodes.map(id => y[id])) : Math.max(...nodes.map(id => y[id]));
-        const rail = height + (upper ? -3.8 : 3.8);
+        const rail = height + side * 3.8;
         fixturePlate(ctx, left, right, rail, colors);
-        const point = Forces.midpoint(nodes, xAt, yAt);
+        const center = Forces.midpoint(nodes, xAt, yAt).x;
+        const fixture = { side, y: rail + side * 2.5, ink: colors.ink };
+        const offset = state.fracture ? 6 : 0;
         const fy = response.factor * nodes.reduce((sum, node) => sum + reactions[2 * node + 1], 0);
-        if (state.fracture || !upper) forceLoads.push({ ...point, fy });
+        if (state.fracture || !upper) loads.push({
+          ...fixture, x: center - offset, fy, reference: forceReference, color: colors.forceReaction
+        });
         if (state.fracture || upper) {
           const travel = response.load * nodes.reduce((sum, node) =>
             sum + state.prescribed[2 * node + 1], 0) / nodes.length;
-          displacementLoads.push({
-            ...point, fy: travel,
+          loads.push({
+            ...fixture, x: center + offset, fy: travel, displacement: true, color: colors.forceApplied,
             reference: Math.max(1, (region.bottom - region.top)
               * (state.fracture ? tensionStrain * 0.5 : compressionStrain))
           });
         }
       }
     }
-    const reference = state.spacing * (state.fracture ? 0.24 : 0.40);
-    const maxLength = Forces.gripLengthLimit(env.w, env.h, forceLoads, reference);
     ctx.globalAlpha = 1;
-    for (const load of forceLoads) Forces.draw(ctx, {
-      ...load, reference, maxLength, color: colors.forceReaction, ink: colors.ink
-    });
-    for (const motion of displacementLoads) Forces.drawDisplacement(ctx, {
-      ...motion, maxLength, color: colors.forceApplied, ink: colors.ink
-    });
+    Forces.drawFixtureLoads(ctx, env.w, env.h, extent, loads);
     ctx.restore();
   }
 

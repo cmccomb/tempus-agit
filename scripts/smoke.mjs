@@ -259,15 +259,16 @@ try {
     interval.dispatchEvent(new Event("change", { bubbles: true }));
   }, { enabled, minutes });
 
-  // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
+  // Use a mode with an intentional rim for the rim continuity measurement.
+  const rimModes = ["optics", "electrostatics"];
   let boundary = new Date(2026, 0, 1, 12, 1).getTime();
-  while (Core.pickEnabledMode(boundary - 1, 1, ["structural", "electrostatics"]) !== "structural") {
+  while (Core.pickEnabledMode(boundary - 1, 1, rimModes) !== "optics") {
     boundary += 60_000;
   }
   const transitionStart = encodeURIComponent(new Date(boundary - 10_000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=${transitionStart}`, { waitUntil: "networkidle" });
-  await selectForSession(["structural", "electrostatics"], 1);
-  await page.waitForFunction(() => document.body.dataset.selectedMode === "structural");
+  await selectForSession(rimModes, 1);
+  await page.waitForFunction(() => document.body.dataset.selectedMode === "optics");
   const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
   const sequenceStart = boundary - 4700;
   await page.evaluate(() => {
@@ -309,7 +310,9 @@ try {
       combined.width = scene.ctx.canvas.width;
       combined.height = scene.ctx.canvas.height;
       const ctx = combined.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(scene.ctx.canvas, 0, 0);
+      // Measure the rim on the same ink background as the outline-only phase.
+      ctx.fillStyle = ChronoSimulations.COLORS.ink;
+      ctx.fillRect(0, 0, combined.width, combined.height);
       ctx.drawImage(scene.fg.canvas, 0, 0);
       const layer = document.getElementById("transition");
       ctx.globalAlpha = Number(getComputedStyle(layer).opacity);

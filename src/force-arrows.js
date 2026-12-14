@@ -30,20 +30,6 @@
     return (magnitude / (reference + magnitude)) ** 0.72;
   }
 
-  // Fit the visible arrows above the footer and below the header with one
-  // length scale. Independent clipping would change the ratio between loads.
-  function gripLengthLimit(w, h, loads, reference) {
-    const maximum = lengthLimit(w, h);
-    let limit = maximum;
-    for (const { y, fy } of loads) {
-      const fraction = lengthFraction(Math.abs(fy), reference);
-      if (maximum * fraction < 2) continue;
-      const clearance = fy < 0 ? y - 14 : h - 65 - y;
-      limit = Math.min(limit, Math.max(0, clearance) / fraction);
-    }
-    return limit;
-  }
-
   // Face pressure uses the contact point as the arrowhead so the arrow
   // approaches from outside.
   function draw(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink,
@@ -76,14 +62,19 @@
   // Prescribed motion is not a force. Keep the same direction grammar and
   // contrast backing, but use a dashed shaft so boundary conditions remain
   // legible even when an opposing reaction starts at the same grip.
-  function drawDisplacement(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink }) {
+  function drawDisplacement(ctx, { x, y, fx = 0, fy = 0, reference, maxLength, color, ink,
+    headAtContact = false }) {
     const magnitude = Math.hypot(fx, fy);
     const length = maxLength * lengthFraction(magnitude, reference);
     if (!(length >= 2)) return;
     const scale = length / magnitude;
-    const tipX = x + fx * scale;
-    const tipY = y + fy * scale;
-    const direction = Math.atan2(tipY - y, tipX - x);
+    const dx = fx * scale;
+    const dy = fy * scale;
+    const tailX = headAtContact ? x - dx : x;
+    const tailY = headAtContact ? y - dy : y;
+    const tipX = headAtContact ? x : x + dx;
+    const tipY = headAtContact ? y : y + dy;
+    const direction = Math.atan2(dy, dx);
     const headSize = Math.min(7, length * 0.52);
 
     function stroke(style, width) {
@@ -91,7 +82,7 @@
       ctx.lineWidth = width;
       ctx.setLineDash([4.2, 3.2]);
       ctx.beginPath();
-      ctx.moveTo(x, y);
+      ctx.moveTo(tailX, tailY);
       ctx.lineTo(tipX, tipY);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -115,16 +106,50 @@
     };
   }
 
-  function drawLineLoad(ctx, nodes, xAt, yAt, fy, style) {
-    if (!nodes.length || fy === 0) return;
+  function lineLoads(nodes, xAt, yAt, style) {
+    if (!nodes.length || style.fy === 0) return [];
     const ordered = [...nodes].sort((a, b) => xAt(a) - xAt(b));
     const spacing = Math.max(17, (xAt(ordered.at(-1)) - xAt(ordered[0])) / 20);
+    const loads = [];
     let previousX = -Infinity;
     for (const node of ordered) {
       const x = xAt(node);
       if (x - previousX < spacing) continue;
-      draw(ctx, { ...style, x, y: yAt(node), fy, headAtContact: true });
+      loads.push({ ...style, x, y: yAt(node) });
       previousX = x;
+    }
+    return loads;
+  }
+
+  function verticalExtent(count, yAt) {
+    let top = Infinity, bottom = -Infinity;
+    for (let index = 0; index < count; index++) {
+      const y = yAt(index);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    return { top, bottom };
+  }
+
+  function drawFixtureLoads(ctx, w, h, { top, bottom }, loads) {
+    const maximum = lengthLimit(w, h);
+    const visible = [];
+    let maxLength = maximum;
+    for (const load of loads) {
+      const upper = load.side < 0;
+      const outside = upper ? Math.min(top, load.y) : Math.max(bottom, load.y);
+      const y = outside + load.side * 4;
+      const clearance = upper ? y - 14 : h - Math.min(65, h * 0.08) - y;
+      const fraction = lengthFraction(Math.abs(load.fy), load.reference);
+      if (!(Math.min(clearance, maximum * fraction) >= 2)) continue;
+      maxLength = Math.min(maxLength, clearance / fraction);
+      // An inward vector ends nearest the fixture, keeping the stroke
+      // outside the material without reversing its physical direction.
+      visible.push({ ...load, y, headAtContact: load.fy * load.side < 0 });
+    }
+    for (const load of visible) {
+      const paint = load.displacement ? drawDisplacement : draw;
+      paint(ctx, { ...load, maxLength });
     }
   }
 
@@ -136,7 +161,8 @@
     return { ...definition, keys };
   }
 
-  const api = { arrow, draw, drawDisplacement, drawLineLoad, gripLengthLimit, legend, lengthLimit, midpoint };
+  const api = { arrow, draw, drawDisplacement, drawFixtureLoads, lineLoads, verticalExtent,
+    legend, lengthLimit, midpoint };
   root.ChronoForces = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(globalThis);
