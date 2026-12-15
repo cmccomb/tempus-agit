@@ -621,8 +621,8 @@
     const conversion = {
       source: bridge, target: state.target,
       sourceColors: state.sourceColors, targetColors: state.sourceColors,
-      edgeContinuity: { width: state.source.edgeWidth, tones: state.sourceColors },
-      sharedRim: Boolean(state.source.rim)
+      uniformOutline: true,
+      sharedRim: true
     };
     pairContours(conversion, representationOf(bridge) === "rounded" && targetFamily === "rounded", true);
     const leadIn = state.boundaryMs - state.startMs;
@@ -733,14 +733,14 @@
   function paintDigitSnake(ctx, state, colors, progress, recover) {
     const ink = rgb(colors.ink);
     const outlineTone = rgb(colors.outline);
-    const width = state.edgeContinuity?.width ?? state.source.edgeWidth;
-    const backing = state.sharedRim ? ink : null;
-    const motion = Core.smoothstep(0, 1, progress);
+    const width = rimWidth;
+    // Quintic easing starts and ends at zero speed and acceleration.
+    const motion = progress ** 3 * (10 + progress * (6 * progress - 15));
     const moving = progress > 0 && progress < 1;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    function outline(pose, tone) {
+    function outline(pose) {
       ctx.beginPath();
       for (const points of [pose.body, pose.branch]) {
         if (!points?.length) continue;
@@ -748,7 +748,7 @@
         for (let index = 1; index < points.length; index++) ctx.lineTo(points[index].x, points[index].y);
       }
       // Center the rim on the authored stroke boundary and keep its interior ink.
-      ctx.strokeStyle = cssColor(tone);
+      ctx.strokeStyle = cssColor(outlineTone);
       ctx.lineWidth = pose.strokeWidth + width;
       ctx.stroke();
       if (pose.strokeWidth > width) {
@@ -759,8 +759,7 @@
     }
 
     for (const plan of state.snake) {
-      const slot = plan.sourceSlot.index;
-      if (moving && plan.prototype) outline(Snake.poseAt(plan, motion), state.sourceColors.get(slot) || outlineTone);
+      if (moving && plan.prototype) outline(Snake.poseAt(plan, motion));
     }
     for (const plan of state.snake) {
       if (moving && plan.prototype) continue;
@@ -768,7 +767,7 @@
       const arrived = plan.prototype && progress === 1;
       const shape = arrived ? state.target : state.source;
       contours(ctx, shape.loops.filter(loop => loop.slot === slot), arrived ? 1 : 1 - recover);
-      strokeRim(ctx, state.sourceColors.get(slot) || outlineTone, width, backing);
+      strokeRim(ctx, outlineTone, width, ink);
     }
   }
 
@@ -973,14 +972,15 @@
 
   function paintContours(ctx, state, colors, morph, recover) {
     const sourceColors = state.sourceColors;
-    const width = state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
+    const width = state.uniformOutline ? rimWidth
+      : state.edgeContinuity?.width ?? mix(state.source.edgeWidth, state.target.edgeWidth, morph);
     const ink = rgb(colors.ink);
     const outline = rgb(colors.outline);
     ctx.lineJoin = "round";
     for (const [slot, curves] of state.byDigit) {
       const a = sourceColors.get(slot) || state.targetColors.get(slot) || outline;
       const b = state.targetColors.get(slot) || a;
-      const tone = blendColor(a, b, morph);
+      const tone = state.uniformOutline ? outline : blendColor(a, b, morph);
       if (morph === 0 && state.source.continuum && !state.source.plate) {
         // A material skin can recover along its captured displacement without
         // resampling on the contour-morph grid, including its inner loops.

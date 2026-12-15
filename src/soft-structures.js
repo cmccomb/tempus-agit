@@ -256,8 +256,8 @@
   }
 
   function* equilibriumIterations(state, load) {
+    const iterations = state.faceLoad ? 1800 : state.fracture ? 1200 : 380;
     if (state.rustSolver) {
-      const iterations = state.faceLoad ? 1800 : 380;
       for (let index = 0; index < state.links.length; index++) {
         state.linkDamage[index] = state.links[index].damage;
       }
@@ -288,7 +288,6 @@
     }
     const initialNorm = norm;
     const tolerance = Math.max(1e-13, initialNorm * 1e-10);
-    const iterations = state.faceLoad ? 1800 : 380;
     let iteration = 0;
     for (; iteration < iterations && norm > tolerance; iteration++) {
       multiply(state, direction, product);
@@ -463,15 +462,16 @@
     const target = Math.min(fractureSteps, bracket.upper + (synchronous ? 0 : 4));
     while (state.levels.length <= target && performance.now() < deadline) state.solver.next();
     const last = state.levels.length - 1;
-    const lower = Math.min(bracket.lower, last), upper = Math.min(bracket.upper, last);
-    const before = state.levels[lower], after = state.levels[upper];
-    const failedIncrement = lower !== upper && state.failures.some(event => event.step === upper);
-    const blend = failedIncrement ? 0 : bracket.fraction;
-    const shownLoad = last < bracket.upper && last < bracket.lower ? Core.smoothstep(0, 1, last / fractureSteps) : load;
-    const u = Float64Array.from(before.u, (value, i) =>
-      state.dofs[i] ? state.prescribed[i] * shownLoad : value + blend * (after.u[i] - value)
-    );
-    return { u, load: shownLoad, factor: 1, damaged: i => before.damage[i], step: lower };
+    const lower = Math.min(bracket.lower, last);
+    const firstElastic = lower === 0 && state.levels[1]?.damage.every(value => value === 0);
+    const level = firstElastic ? 1 : lower;
+    const solved = state.levels[level];
+    const solvedLoad = Core.smoothstep(0, 1, level / fractureSteps);
+    const shownLoad = !level ? 0 : last < bracket.lower ? solvedLoad : load;
+    // Equilibrium is linear with the damage held fixed. Scale the entire
+    // displacement together with the grips, then pick up damage at its step.
+    return { u: solved.u, load: shownLoad, factor: solvedLoad ? shownLoad / solvedLoad : 0,
+      damaged: i => solved.damage[i], step: lower };
   }
 
   function positions(state, response, scale) {
@@ -737,14 +737,23 @@
           node => direction * faceForce.resultant * node.width / length,
           { ...style, side, reference: faceForce.reference * length / face.length }));
       Forces.drawFixtureLoads(ctx, env.w, env.h, extent, loads);
-      return;
+      return {};
     }
     const reactions = fixtureReactions(state, response);
+    const reactionAt = node => response.factor * reactions[2 * node + 1];
+    const gripResultants = [];
     const loads = [];
     const forceReference = state.spacing * (state.fracture ? 0.24 : 0.40);
     ctx.save();
     ctx.lineWidth = 1;
-    for (const { top, bottom } of state.fixtures) {
+    for (const { top, bottom, region } of state.fixtures) {
+      const gripLoads = state.fracture ? [] : loads;
+      if (state.fracture) {
+        gripResultants.push({
+          top: top.reduce((force, node) => force + reactionAt(node), 0),
+          bottom: bottom.reduce((force, node) => force + reactionAt(node), 0)
+        });
+      }
       for (const [nodes, side] of [[top, -1], [bottom, 1]]) {
         if (!nodes.length) continue;
         const upper = side < 0;
@@ -753,16 +762,21 @@
         const rail = height + side * 3.8;
         fixturePlate(ctx, left, right, rail, colors);
         const fixture = { side, y: rail + side * 2.5, ink: colors.ink };
-        loads.push(...Forces.nodeLoads(nodes, xAt, () => fixture.y,
-          node => response.factor * reactions[2 * node + 1], {
+        gripLoads.push(...Forces.nodeLoads(nodes, xAt, () => fixture.y, reactionAt, {
           ...fixture, reference: forceReference / nodes.length,
-          color: colors.forceApplied
+          color: state.fracture ? colors.forceReaction : colors.forceApplied
         }));
+      }
+      if (state.fracture) {
+        ctx.globalAlpha = 1;
+        const specimen = Forces.verticalExtent(region.ids.length, i => yAt(region.ids[i]));
+        Forces.drawFixtureLoads(ctx, env.w, env.h, specimen, gripLoads);
       }
     }
     ctx.globalAlpha = 1;
     Forces.drawFixtureLoads(ctx, env.w, env.h, extent, loads);
     ctx.restore();
+    return state.fracture ? { gripResultants } : {};
   }
 
   function measure(state, response, pose, apertureMask) {
@@ -847,7 +861,10 @@
       modes.set(modeKey, state);
     }
     const scale = state.displayScale;
-    const response = sample(state, progress, env.seek);
+    const reset = fracture ? env.fractureReset ?? 0 : 0;
+    const response = sample(state, reset === 1 ? 0 : progress, env.seek);
+    response.factor *= 1 - reset;
+    response.load *= 1 - reset;
     const pose = positions(state, response, scale);
     const { stress, ...measurements } = measure(state, response, pose, mask.voidMask);
     const damage = new Map(state.links.map((link, i) => [link, response.damaged(i)]));
@@ -898,15 +915,14 @@
         topResultantN, bottomResultantN: -topResultantN, nominalTractionNPerPx: topResultantN / face.topLength,
         equilibriumResidual: state.residualNorm, shortening: delta };
     }
-    drawFixtures(env, state, pose, response, colors, faceForce);
+    Object.assign(forces, drawFixtures(env, state, pose, response, colors, faceForce));
     const failures = state.failures.filter(event => event.step <= response.step);
     const description = mask.negativeSpace ? " · NUMERAL APERTURES" : " · SOLID NUMERALS";
     const stressSummary = `VON MISES / E · MEAN ${measurements.stressMean.toFixed(3)} · MAX ${measurements.stressMax.toFixed(3)}`;
     return {
       legend: globalThis.ChronoForces.legend(stressLegend(palette, "Von Mises stress / E", planeStressLimit), colors,
-        face ? "Face load · N/px"
-          : fracture ? "Applied force / grip reaction · relative"
-            : "Applied force / support reaction · relative"),
+        face ? "Face load · N/px" : fracture ? null : "Applied force / support reaction · relative",
+        fracture ? "Grip reaction · relative" : null),
       values: { ...measurements, ...forces, solverBackend: state.rustSolver?.backend ?? "javascript", stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, fractureVariant: state.fractureVariant, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
@@ -1122,12 +1138,14 @@
     // Both display quantities use the original seismic phase for this clock minute.
     const minute = Core.bucketFor(env.nowMs, "minute");
     const seed = Core.hashString(`seismic:${minute}:${env.mask.text}`);
-    const seconds = Core.clamp(env.progress) * 60;
+    const duration = (env.durationMs ?? 60_000) / 1000;
+    const seconds = Core.clamp(env.progress) * duration;
     const position = seconds / shearStep;
     const step = Math.floor(position + 1e-8);
     const fraction = env.interpolate === false ? 0 : Math.max(0, position - step);
-    if (state.seed !== seed || step < state.step) {
+    if (state.seed !== seed || state.duration !== duration || step < state.step) {
       state.seed = seed;
+      state.duration = duration;
       state.phase = Core.random01(Core.hashString(`${seed}:0:ground-motion-phase`)) * 2 * Math.PI;
       state.step = 0;
       for (const mode of state.modes) {
@@ -1136,7 +1154,7 @@
       }
     }
     const drive = (time) => shearDriveAmplitude * Math.sin(shearDriveOmega * time + state.phase)
-      * Core.smoothstep(0, 4, time) * (1 - Core.smoothstep(53, 60, time));
+      * Core.smoothstep(0, 4, time) * (1 - Core.smoothstep(duration * 53 / 60, duration, time));
     const driveAcceleration = time => (drive(time + shearStep) - 2 * drive(time) + drive(time - shearStep))
       / (shearStep * shearStep);
     const advanceVelocity = (mode, acceleration) => mode.velocity + shearStep * (

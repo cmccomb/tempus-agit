@@ -5,8 +5,8 @@
   const { materialGrid, generator } = root.GlyphMaterials;
   const caches = new WeakMap();
   const bathCaches = new WeakMap();
-  const simulationResolution = 112;
-  const bathResolution = 43;
+  const simulationResolution = 160;
+  const bathResolution = 50;
   const scaleKelvinPerSecond = 3;
   const growthAcceleration = 0.81;
   const rimEnd = 0.17;
@@ -196,7 +196,7 @@
     return liquidus + Math.sqrt(lag * lag + (2 * distance) / acceleration);
   }
 
-  function solve(grid, seed, coldWall = null) {
+  function solve(grid, seed, coldWall = null, cellScale = 1) {
     const { cells, neighbors } = grid;
     const random = generator(seed);
     const components = connectedMaterial(grid);
@@ -276,7 +276,7 @@
     for (const region of connectedMaterial(grid, bandOfSite)) {
       const family = bandOfSite[region[0]];
       const [eligible, spacing, threshold, spread] = seedBands[family];
-      if (!seedBand(region, eligible, spacing, family, threshold, spread)) {
+      if (!seedBand(region, eligible, spacing / cellScale, family, threshold, spread)) {
         const coldest = region.reduce((a, b) => (depth[a] <= depth[b] ? a : b));
         nucleus(coldest, threshold, family);
       }
@@ -317,7 +317,7 @@
           time: arrivalTime(
             time[site],
             liquidus[next],
-            distance,
+            distance * cellScale,
             growthAcceleration * mobility * bandMobility
           )
         });
@@ -363,7 +363,7 @@
   function meltGrid({ mask, w, h }, pitch) {
     // Use square cells throughout the viewport. Center the fractional excess
     // so the outermost cells straddle the canvas edges without any rescaling.
-    const resolution = Math.min(bathResolution, pitch / Math.sqrt(w * h / 140000));
+    const resolution = Math.min(bathResolution, pitch / Math.sqrt(w * h / 180000));
     const cell = Math.max(1, pitch / resolution);
     const width = Math.ceil(w / cell) * cell;
     const height = Math.ceil(h / cell) * cell;
@@ -388,7 +388,9 @@
       const grid = bath
         ? meltGrid(env, geo.pitch)
         : materialGrid(mask, geo.pitch, simulationResolution);
-      const state = solve(grid, seed, bath ? mask.contains : null);
+      const baselineCell = bath ? Math.max(1, geo.pitch / 43, Math.sqrt(env.w * env.h / 140000))
+        : Math.max(1, geo.pitch / 112);
+      const state = solve(grid, seed, bath ? mask.contains : null, grid.cell / baselineCell);
       const sheen = Float32Array.from(grid.cells, ({ x, y }, i) => {
         const angle = state.orientations[state.labels[i]];
         return 0.92 + 0.08 * Math.sin((x * Math.cos(angle) + y * Math.sin(angle)) * 0.27);
@@ -462,6 +464,7 @@
         }
         pixels.data[index + 3] = 255;
       }
+      root.NumeralGeometry.extendFieldToWall(grid.mesh, pixels);
       cells.putImageData(pixels, 0, 0);
 
       const x = grid.left - grid.cell / 2,
@@ -506,6 +509,7 @@
       view.palette = palette;
       view.values = {
         cells: grid.cells.length,
+        cellSpacingPx: grid.cell,
         solid,
         nuclei,
         rimNuclei,

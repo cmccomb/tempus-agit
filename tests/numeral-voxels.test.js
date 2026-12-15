@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
 require("../src/numeral-geometry.js");
 const { atlas } = require("../src/numeral-voxels.js");
-const { contours, proximity, prepareContains, conformingGrid, fitLattice } = globalThis.NumeralGeometry;
+const { contours, proximity, prepareContains, conformingGrid, fitLattice, sharedFaceFractions,
+  extendFieldToWall } = globalThis.NumeralGeometry;
 
 function continuousContains(x, y, loops) {
   let inside = false;
@@ -100,6 +101,24 @@ test("zero preserves its vertical mirror and connected upper opening at either a
     assert(!stamp.contains(axis, baseline - size * 0.43), "the inner pocket stays clear");
     assert(stamp.contains(axis, baseline - size * 0.1), "the lower stroke connects the sides");
   }
+});
+
+test("cut cells exchange heat only across the shared material face", () => {
+  const outline = [[{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }, { x: 0, y: 1 }]];
+  const { east, south } = sharedFaceFractions(conformingGrid(outline, 4, 4, 2, 2));
+  assert.equal(east[0], 1);
+  assert.equal(east[2], 0.25);
+  assert.ok(Math.abs(south[0] - 1 / 3) < 1e-7);
+  assert.equal(south[1], 1);
+  assert.equal(east[1], 0);
+  assert.equal(south[3], 0);
+});
+
+test("a wall interpolation sample uses the neighboring field without changing solver cells", () => {
+  const active = Uint8Array.of(1, 0, 1);
+  const image = { data: Uint8ClampedArray.of(80, 120, 160, 255, 0, 0, 0, 0, 255, 0, 0, 0) };
+  extendFieldToWall({ active, columns: 3, rows: 1 }, image);
+  assert.deepEqual([...image.data], [80, 120, 160, 255, 80, 120, 160, 128, 255, 0, 0, 0]);
 });
 
 test("one conforming control-volume mesh owns both field values and the exact numeral boundary", () => {

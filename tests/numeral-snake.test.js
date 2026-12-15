@@ -132,7 +132,7 @@ test("digit timing fully withdraws, moves, settles, and reveals in sequence", ()
   assert.ok(transitions.digitDurationMs - transitions.digitMorphMs >= 1400);
 });
 
-test("the moving digit and its arrival keep an opaque rim at the outgoing weight and tone", () => {
+test("the digit rim uses one weight and palette color across both transition types", () => {
   const shape = (char, edgeWidth) => ({
     text: char, edgeWidth, fontSize: 360, baseline: 620,
     slots: [{ char, left: 100, right: 925, index: 0 }],
@@ -142,8 +142,9 @@ test("the moving digit and its arrival keep an opaque rim at the outgoing weight
   const source = shape("7", 1.25);
   const target = shape("8", 2.5);
   const colors = { ink: "#001122", outline: "#abcdef" };
-  const stroke = "rgb(52,68,84)";
+  const stroke = "rgb(171,205,239)";
   const background = "rgb(0,17,34)";
+  const width = 1.4;
   let seen;
   const ctx = {
     save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, fillRect() {},
@@ -156,18 +157,32 @@ test("the moving digit and its arrival keep an opaque rim at the outgoing weight
     }, () => shape("8", source.edgeWidth));
     const start = digits ? transitions.withdrawalEnd(state) : state.cross.numeralStart;
     const end = digits ? transitions.digitMorphMs : state.cross.numeralEnd;
-    for (const time of [start + 10, (start + end) / 2, end - 10]) {
-      seen = [];
-      transitions.paint(ctx, state, time, 1100, 720, colors);
-      assert.deepEqual(seen.map(([tone, , alpha]) => [tone, alpha]), [[stroke, 1], [background, 1]]);
-      assert.equal(seen[0][1] - seen[1][1], 2 * source.edgeWidth);
-      assert.equal((seen[0][1] + seen[1][1]) / 2, ChronoNumeralCurves.strokeWidth * source.fontSize / ChronoNumeralCurves.unitsPerEm);
+    const samples = [];
+    const poseAt = ChronoNumeralSnake.poseAt;
+    ChronoNumeralSnake.poseAt = (plan, progress) => {
+      samples.push(progress);
+      return poseAt(plan, progress);
+    };
+    try {
+      for (const fraction of [0.1, 0.2, 0.4, 0.5, 0.8, 0.9]) {
+        seen = [];
+        transitions.paint(ctx, state, start + fraction * (end - start), 1100, 720, colors);
+        assert.deepEqual(seen.map(([tone, , alpha]) => [tone, alpha]), [[stroke, 1], [background, 1]]);
+        assert.ok(Math.abs(seen[0][1] - seen[1][1] - 2 * width) < 1e-10);
+        assert.equal((seen[0][1] + seen[1][1]) / 2,
+          ChronoNumeralCurves.strokeWidth * source.fontSize / ChronoNumeralCurves.unitsPerEm);
+      }
+    } finally {
+      ChronoNumeralSnake.poseAt = poseAt;
     }
+    const [early, next, beforeMiddle, middle, beforeLate, late] = samples;
+    assert(next - early < middle - beforeMiddle);
+    assert(late - beforeLate < middle - beforeMiddle);
     const arrivals = digits ? [end, end + 500] : [end, state.cross.conversionStart + 100, state.revealMs + 100];
     for (const time of arrivals) {
       seen = [];
       transitions.paint(ctx, state, time, 1100, 720, colors);
-      assert.deepEqual(seen, [[stroke, source.edgeWidth, 1]]);
+      assert.deepEqual(seen, [[background, 3.4, 1], [stroke, width, 1]]);
     }
   }
 });

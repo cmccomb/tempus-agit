@@ -124,6 +124,13 @@
     ctx.drawImage(layer.canvas, 0, 0, width, height);
   }
 
+  function paintThermalLayer(ctx, layer, width, height, mesh) {
+    const image = layer.context.getImageData(0, 0, mesh.columns, mesh.rows);
+    NumeralGeometry.extendFieldToWall(mesh, image);
+    layer.context.putImageData(image, 0, 0);
+    paintFieldLayer(ctx, layer, width, height, mesh);
+  }
+
   function clipNumeralGrid(ctx, mask, width, height, exterior = false) {
     return NumeralGeometry?.clip(ctx, mask, width, height, exterior) || false;
   }
@@ -416,6 +423,13 @@
       const grid = buildMaskGrid(mask, w, h, columns, rows);
       const temperature = new Float32Array(grid.active.length);
       const { reservoirs, pairs } = thermalTipPairs(grid);
+      const { east, south } = NumeralGeometry.sharedFaceFractions(grid.mesh);
+      const cellRate = Float32Array.from(grid.mesh.area, (area, cell) => {
+        if (!area) return 0;
+        const totalArea = east[cell] + (east[cell - 1] ?? 0) + south[cell] + (south[cell - columns] ?? 0);
+        // Stabilize cells cut to slivers without allowing flux across a wall.
+        return 0.22 / Math.max(area, 0.22 * totalArea);
+      });
       for (let index = 0; index < grid.active.length; index += 1) {
         if (grid.active[index]) temperature[index] = 0.08;
       }
@@ -427,6 +441,7 @@
         key,
         ...grid,
         temperature,
+        east, south, cellRate,
         reservoirs,
         pairs,
         diffusivityM2S,
@@ -446,22 +461,22 @@
       // Opposite half-waves, squared for smoothly matched slopes when a
       // reservoir returns to baseline. Each warm pulse repeats at 30 s.
       const boundaryTemperatures = [0.08 + 0.92 * Math.max(0, drive) ** 2, 0.08 + 0.92 * Math.max(0, -drive) ** 2];
-      for (let y = 0; y < thermalCache.rows; y += 1) {
-        for (let x = 0; x < thermalCache.columns; x += 1) {
-          const index = y * thermalCache.columns + x;
+      const { temperature, east, south, cellRate, columns, rows } = thermalCache;
+      for (let y = 0; y < rows; y += 1) {
+        for (let x = 0; x < columns; x += 1) {
+          const index = y * columns + x;
           if (!thermalCache.active[index]) continue;
           const reservoir = thermalCache.reservoirs[index];
           if (reservoir) {
             next[index] = boundaryTemperatures[reservoir - 1];
             continue;
           }
-          const center = thermalCache.temperature[index];
-          const laplacian = domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x - 1, y, center)
-            + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x + 1, y, center)
-            + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x, y - 1, center)
-            + domainNeighbor(thermalCache.temperature, thermalCache.active, thermalCache.columns, thermalCache.rows, x, y + 1, center)
-            - 4 * center;
-          next[index] = Core.clamp(center + 0.22 * laplacian);
+          const center = temperature[index];
+          const flow = (x > 0 ? east[index - 1] * (temperature[index - 1] - center) : 0)
+            + (x + 1 < columns ? east[index] * (temperature[index + 1] - center) : 0)
+            + (y > 0 ? south[index - columns] * (temperature[index - columns] - center) : 0)
+            + (y + 1 < rows ? south[index] * (temperature[index + columns] - center) : 0);
+          next[index] = Core.clamp(center + cellRate[index] * flow);
         }
       }
       thermalCache.temperature = next;
@@ -474,11 +489,13 @@
 
   function temperatureColor(level, exterior) {
     const split = exterior ? 0.46 : 0.48;
+    const middleAlpha = exterior ? 0.24 : 0.58;
     if (level < split) {
-      return mixColor(COLORS.rampLow, COLORS.rampNeutral, level / split, exterior ? level * 0.46 : 0.28 + level * 0.62);
+      const blend = level / split;
+      return mixColor(COLORS.rampLow, COLORS.rampNeutral, blend, lerp(exterior ? 0 : 0.28, middleAlpha, blend));
     }
-    return mixColor(COLORS.rampNeutral, COLORS.rampHigh, (level - split) / (1 - split),
-      exterior ? 0.24 + level * 0.62 : 0.58 + level * 0.38);
+    const blend = (level - split) / (1 - split);
+    return mixColor(COLORS.rampNeutral, COLORS.rampHigh, blend, lerp(middleAlpha, exterior ? 0.86 : 0.96, blend));
   }
 
   function temperatureLegend(exterior) {
@@ -518,7 +535,7 @@
         thermalLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    paintFieldLayer(ctx, thermalLayer, w, h, state.mesh);
+    paintThermalLayer(ctx, thermalLayer, w, h, state.mesh);
     const coordinates = (cell) => ({ x: cell % state.columns, y: Math.floor(cell / state.columns) });
     simulationTelemetry.thermal = {
       siteRule: "geodesic-double-sweep-tip-pairs",
@@ -625,7 +642,7 @@
         thermalFieldLayer.context.fillRect(x, y, 1, 1);
       }
     }
-    paintFieldLayer(ctx, thermalFieldLayer, w, h, state.mesh);
+    paintThermalLayer(ctx, thermalFieldLayer, w, h, state.mesh);
     if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.56));
     return `EXPLICIT HEAT EQUATION · NUMERAL-SHAPED DIRICHLET HEATERS\nα ${state.diffusivityM2S.toExponential(1)} m²/s · t ${(progress * 60).toFixed(1)} s · THEATER ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / state.temperature.length).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
@@ -2445,6 +2462,7 @@
         image.data[offset + 3] = (intensity * (vorticity >= 0 ? 0.54 : 0.5) + speed * 0.65) * 255;
       }
     }
+    NumeralGeometry.extendFieldToWall(state.mesh, image);
     fieldContext.putImageData(image, 0, 0);
     NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.mesh, w, h);
     if (!env.sharedRim && !env.edgeContinuity) {
@@ -2528,10 +2546,10 @@
           continue;
         }
         if (run < 0) run = x;
-        if (y > 0 && !active[cell - columns]) horizontal.push({ start: x, axis: y, cell });
-        if (y + 1 < rows && !active[cell + columns]) horizontal.push({ start: x, axis: y + 1, cell });
-        if (x > 0 && !active[cell - 1]) vertical.push({ start: y, axis: x, cell });
-        if (x + 1 < columns && !active[cell + 1]) vertical.push({ start: y, axis: x + 1, cell });
+        if (y > 0 && !active[cell - columns]) horizontal.push({ start: x, axis: y });
+        if (y + 1 < rows && !active[cell + columns]) horizontal.push({ start: x, axis: y + 1 });
+        if (x > 0 && !active[cell - 1]) vertical.push({ start: y, axis: x });
+        if (x + 1 < columns && !active[cell + 1]) vertical.push({ start: y, axis: x + 1 });
       }
     }
     return { fluidPath, horizontal, vertical };
@@ -2940,31 +2958,29 @@
         image.data[offset + 3] = Math.round(10 + speedLevel * 82 + swirl * 22);
       }
     }
+    NumeralGeometry.extendFieldToWall(state.flowMesh, image);
     fieldContext.putImageData(image, 0, 0);
     const { wall } = state.manifold;
     NumeralGeometry.paintConformingRaster(ctx, fieldCanvas, state.flowMesh, w, h);
 
-    const wallColor = cell => rgba(
-      COLORS.outline,
-      0.36 + Core.clamp(Math.hypot(state.velocityX[cell], state.velocityY[cell]) / 0.065) * 0.34
-    );
+    ctx.strokeStyle = rgba(COLORS.outline, 0.58);
     ctx.lineWidth = wallLineWidth;
     ctx.save();
     NumeralGeometry.trace(ctx, mask.contours, w, h, true);
     ctx.clip("evenodd");
-    for (const { start, axis, cell } of wall.horizontal) {
-      ctx.strokeStyle = wallColor(cell);
-      line(ctx, start * cellWidth, axis * cellHeight, (start + 1) * cellWidth, axis * cellHeight);
+    ctx.beginPath();
+    for (const { start, axis } of wall.horizontal) {
+      ctx.moveTo(start * cellWidth, axis * cellHeight);
+      ctx.lineTo((start + 1) * cellWidth, axis * cellHeight);
     }
-    for (const { start, axis, cell } of wall.vertical) {
-      ctx.strokeStyle = wallColor(cell);
-      line(ctx, axis * cellWidth, start * cellHeight, axis * cellWidth, (start + 1) * cellHeight);
+    for (const { start, axis } of wall.vertical) {
+      ctx.moveTo(axis * cellWidth, start * cellHeight);
+      ctx.lineTo(axis * cellWidth, (start + 1) * cellHeight);
     }
+    ctx.stroke();
     ctx.restore();
     ctx.save();
     ctx.clip(wall.outsideManifoldPath, "evenodd");
-    ctx.strokeStyle = rgba(COLORS.outline, 0.58);
-    ctx.lineWidth = wallLineWidth;
     ctx.stroke(wall.numeralPath);
     ctx.restore();
 
@@ -2985,7 +3001,7 @@
       () => rgba(COLORS.paper, 0.42)
     );
 
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = wallLineWidth;
     for (let cell = 0; cell < state.active.length; cell += 1) {
       const x = cell % state.columns;
       const y = Math.floor(cell / state.columns);
@@ -4477,9 +4493,10 @@
     }
   }
 
-  function renderFracturePositions(state, magnification, width, height) {
+  function renderFracturePositions(state, magnification, width, height, reset) {
     const renderX = new Float64Array(state.x.length);
     const renderY = new Float64Array(state.x.length);
+    const attachedMagnification = magnification * (1 - reset);
     const physicalTime = state.shownProgress * 60;
     const gravity = height * 0.10;
     const fragmentPoses = state.detachedFragments.map(fragment => {
@@ -4504,16 +4521,16 @@
         const localX = restX - fragment.restX, localY = restY - fragment.restY;
         const dx = localX + (state.fragmentLocalX[index] - localX) * magnification;
         const dy = localY + (state.fragmentLocalY[index] - localY) * magnification;
-        renderX[index] = fragment.x + fragment.cos * dx - fragment.sin * dy;
-        renderY[index] = fragment.y + fragment.sin * dx + fragment.cos * dy;
+        renderX[index] = lerp(fragment.x + fragment.cos * dx - fragment.sin * dy, restX, reset);
+        renderY[index] = lerp(fragment.y + fragment.sin * dx + fragment.cos * dy, restY, reset);
         const bounds = fragmentBounds[fragmentIndex];
         bounds.left = Math.min(bounds.left, renderX[index]);
         bounds.right = Math.max(bounds.right, renderX[index]);
         bounds.top = Math.min(bounds.top, renderY[index]);
         bounds.bottom = Math.max(bounds.bottom, renderY[index]);
       } else {
-        renderX[index] = restX + (lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - restX) * magnification;
-        renderY[index] = restY + (lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - restY) * magnification;
+        renderX[index] = restX + (lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - restX) * attachedMagnification;
+        renderY[index] = restY + (lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - restY) * attachedMagnification;
         fixtureExtent.top = Math.min(fixtureExtent.top, renderY[index]);
         fixtureExtent.bottom = Math.max(fixtureExtent.bottom, renderY[index]);
       }
@@ -4546,7 +4563,7 @@
     return Core.smoothstep(0, 6, age);
   }
 
-  function eraseFailedCohesiveOpenings(ctx, state, connectivity, renderX, renderY) {
+  function eraseFailedCohesiveOpenings(ctx, state, connectivity, renderX, renderY, reset) {
     let maximumOpening = 0;
     let maximumDevelopingOpening = 0;
     const renderedBonds = new Set();
@@ -4569,10 +4586,10 @@
         + (currentDY - restDY) * restDY / restLength);
       const opening = failed
         ? Math.min(state.gridStep * 1.6, Math.max(
-          state.gridStep * 0.34 * failedBondSeparationProgress(state, bond), solvedOpening
+          state.gridStep * 0.34 * failedBondSeparationProgress(state, bond) * (1 - reset), solvedOpening
         ))
         : Math.min(state.gridStep * 0.32, Math.max(
-          state.gridStep * 0.22 * development, solvedOpening * development
+          state.gridStep * 0.22 * development * (1 - reset), solvedOpening * development
         ));
       if (opening <= 0) continue;
       const tangentX = -restDY / restLength;
@@ -4730,14 +4747,79 @@
     ctx.clip("evenodd");
   }
 
+  function paintVoidPlateStrain(ctx, state, bounds, renderX, renderY) {
+    if (state.endStrain <= 0) return;
+    const spacing = state.gridStep * 0.5;
+    const left = bounds.left - spacing, top = bounds.top - spacing;
+    const columns = Math.ceil(bounds.width / spacing) + 2;
+    const rows = Math.ceil(bounds.height / spacing) + 2;
+    if (!state.voidStrainRaster) {
+      const canvas = document.createElement("canvas");
+      canvas.width = columns;
+      canvas.height = rows;
+      const paint = canvas.getContext("2d");
+      const points = state.mesh.points;
+      const bonds = state.bonds.filter(({ ia, ib, strut }) => !strut
+        && (points[ia].gx === points[ib].gx || points[ia].gy === points[ib].gy));
+      state.voidStrainRaster = {
+        canvas, paint, bonds, pixels: paint.createImageData(columns, rows),
+        strain: new Float32Array(columns * rows), weight: new Float32Array(columns * rows)
+      };
+    }
+    const { canvas, paint, bonds, pixels, strain, weight } = state.voidStrainRaster;
+    strain.fill(0);
+    weight.fill(0);
+    const radius = 3; // In raster samples, or 1.5 solver cells.
+    let tensile = false;
+    // Keep the surviving bond samples at partial cells. Normalize their weights
+    // so missing material across the aperture cannot create a second edge.
+    for (const { ia, ib, damage, strain: bondStrain } of bonds) {
+      if (damage >= 0.985 || state.fragmentOfNode[ia] >= 0 || state.fragmentOfNode[ib] >= 0) continue;
+      const x = ((renderX(ia) + renderX(ib)) * 0.5 - left) / spacing - 0.5;
+      const y = ((renderY(ia) + renderY(ib)) * 0.5 - top) / spacing - 0.5;
+      const sample = Math.max(0, bondStrain);
+      tensile ||= sample > 0;
+      const maxRow = Math.min(rows - 1, Math.floor(y + radius));
+      const maxColumn = Math.min(columns - 1, Math.floor(x + radius));
+      const minColumn = Math.max(0, Math.ceil(x - radius));
+      for (let row = Math.max(0, Math.ceil(y - radius)); row <= maxRow; row++) {
+        const rowWeight = 1 - (row - y) ** 2 / (radius * radius);
+        for (let column = minColumn; column <= maxColumn; column++) {
+          const influence = rowWeight - (column - x) ** 2 / (radius * radius);
+          if (influence <= 0) continue;
+          const index = row * columns + column;
+          strain[index] += influence * sample;
+          weight[index] += influence;
+        }
+      }
+    }
+    if (!tensile) return;
+    const low = mixRgb(COLORS.rampNeutral, COLORS.rampHigh, 0);
+    const high = mixRgb(COLORS.rampNeutral, COLORS.rampHigh, 1);
+    const { data } = pixels;
+    for (let index = 0; index < strain.length; index++) {
+      const level = weight[index] > 0 ? Core.clamp(strain[index] / (weight[index] * 0.035)) : 0;
+      const pixel = index * 4;
+      data[pixel] = lerp(low[0], high[0], level);
+      data[pixel + 1] = lerp(low[1], high[1], level);
+      data[pixel + 2] = lerp(low[2], high[2], level);
+      data[pixel + 3] = 255 * 0.26 * level;
+    }
+    paint.putImageData(pixels, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.drawImage(canvas, left, top, columns * spacing, rows * spacing);
+  }
+
   function drawFracture(env) {
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const fixtureCtx = fg || ctx;
     const bounds = mask.bounds;
-    const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture", env.seek === false);
+    const reset = env.fractureReset ?? 0;
+    const state = mechanicalState(mask, bounds, seed, w, h, reset === 1 ? 0 : progress, "fracture", env.seek === false);
     const deformationScale = 2;
     const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
-    const { renderX, renderY, fixtureExtent } = renderFracturePositions(state, deformationScale, w, h);
+    const { renderX, renderY, fixtureExtent } = renderFracturePositions(state, deformationScale, w, h, reset);
     const contourMask = mask.negativeSpace ? mask.voidMask : mask;
     const curvedContours = mask.negativeSpace
       ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
@@ -4798,46 +4880,31 @@
       const plate = connectivity.failedBonds.length || hasDevelopingOpening
         ? fractureLayer(state, "fracturePlateLayer", ctx) : null;
       const material = plate ? plate.paint : ctx;
-      const faceStress = (face) => {
-        // Failed cohesive edges become actual free surfaces. Each adjoining
-        // material face retracts from the failed edge; an isolated break makes
-        // a short slit, while a connected failed-edge path makes a connected
-        // tear. No complete cell disappears because one of its four springs
-        // failed, and no decorative crack line or point is painted on top.
-        const intactBonds = face.bonds.filter((bond) => bond.damage < 0.985);
-        const meanStrain = intactBonds.length
-          ? intactBonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0) / intactBonds.length
-          : 0;
-        return Core.clamp(meanStrain / 0.035);
-      };
-      const paintFace = (face, detached = false) => {
-        const stress = faceStress(face);
-        if (!detached && stress <= 0) return;
-        // Color is current tensile strain, not stored damage. Once a ligament
-        // unloads it returns to the material tone; the open free surfaces are
-        // the only crack mark.
-        material.fillStyle = mixColor(COLORS.rampNeutral, COLORS.rampHigh, stress,
-          detached ? 0.22 + stress * 0.14 : 0.08 + stress * 0.18);
-        fillFractureFace(material, state, face, connectivity.nodeRoots, renderX, renderY);
-      };
       material.save();
       clipDeformedVoidPlate(material, mask.bounds, curvedContours);
       material.fillStyle = rgba(COLORS.rampNeutral, 0.22);
       material.fillRect(mask.bounds.left, mask.bounds.top, mask.bounds.width, mask.bounds.height);
-      for (const face of state.faces) paintFace(face);
+      material.globalAlpha *= 1 - reset;
+      paintVoidPlateStrain(material, state, mask.bounds, renderX, renderY);
       material.restore();
       if (!connectivity.gripConnected) {
         const fragmentSeparation = connectivity.failedBonds.reduce((maximum, bond) =>
           Math.max(maximum, failedBondSeparationProgress(state, bond)), 0);
         material.save();
-        material.globalAlpha *= fragmentSeparation;
+        material.globalAlpha *= fragmentSeparation * (1 - reset);
         for (const face of state.faces) {
-          if (face.indices.some(index => state.fragmentOfNode[index] >= 0)) paintFace(face, true);
+          if (!face.indices.some(index => state.fragmentOfNode[index] >= 0)) continue;
+          const intactBonds = face.bonds.filter(bond => bond.damage < 0.985);
+          const strain = intactBonds.reduce((sum, bond) => sum + Math.max(0, bond.strain), 0)
+            / Math.max(1, intactBonds.length);
+          const stress = Core.clamp(strain / 0.035);
+          material.fillStyle = mixColor(COLORS.rampNeutral, COLORS.rampHigh, stress, 0.22 + stress * 0.14);
+          fillFractureFace(material, state, face, connectivity.nodeRoots, renderX, renderY);
         }
         material.restore();
       }
       if (plate) {
-        const erased = eraseFailedCohesiveOpenings(material, state, connectivity, renderX, renderY);
+        const erased = eraseFailedCohesiveOpenings(material, state, connectivity, renderX, renderY, reset);
         renderedCrackBonds = erased.renderedBonds;
         maximumRenderedCrackOpening = erased.maximumOpening;
         developingCohesiveBonds = erased.developingBonds;
@@ -4860,14 +4927,15 @@
       }
       loadedBonds += 1;
       damageSum += bond.damage;
-      if (bond.damage >= 0.985) {
+      const failed = bond.damage >= 0.985;
+      if (failed && (mask.negativeSpace || reset <= 0)) {
         continue;
       }
       if (mask.negativeSpace && !bond.strut) {
         continue;
       }
       const strainLevel = Core.clamp(Math.max(0, bond.strain) / Math.max(0.01, bond.failure));
-      const intensity = Math.max(bond.damage, strainLevel * 0.62);
+      const intensity = Math.max(bond.damage, strainLevel * 0.62) * (1 - reset);
       if (mask.negativeSpace) {
         // The filled faces carry the plate. Only a real island-support strut
         // remains explicit; ordinary solver bonds never become a crack mark.
@@ -4878,10 +4946,12 @@
           ? mixColor(COLORS.paper, COLORS.rampHigh, intensity, 0.28 + intensity * 0.48)
           : mixColor(COLORS.rampLow, COLORS.rampHigh, intensity, 0.24 + intensity * 0.58);
         ctx.lineWidth = bond.strut
-          ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
-          : memberWidth + bond.damage * 0.8;
+          ? 0.68 + meshStrokeIncrement + bond.damage * (1 - reset) * 0.5
+          : memberWidth + bond.damage * (1 - reset) * 0.8;
       }
+      if (failed) ctx.globalAlpha = reset;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
+      if (failed) ctx.globalAlpha = 1;
     }
     ctx.restore();
 
@@ -4901,7 +4971,7 @@
       const rail = y + side * 9;
       line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
       loads.push(...Forces.nodeLoads(nodes, renderX, () => rail,
-        node => -state.telemetryForceY[node], {
+        node => -state.telemetryForceY[node] * (1 - reset), {
         side, reference: reference / nodes.length,
         color: COLORS.forceApplied, ink: COLORS.ink
       }));

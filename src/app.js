@@ -69,6 +69,8 @@
   let wallClockOffsetMs = null;
   let experimentClock = null;
   let startupEnvelope = null;
+  const fractureResetMs = 3600;
+  const fractureModes = new Set(["fracture", "voidfracture", "softfracture", "softvoidfracture"]);
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -509,11 +511,9 @@
       && lastScene.selectionContract === selectionContract) {
       if (changedBucket && lastScene.mode !== selectedMode
         && lastScene.nowMs >= minute - 60_000 && nowMs - minute < Transitions.revealMs) {
-        // Keep the final fractured frame, including a break on the last
-        // displayed step. Also handles a renderer that missed the lead-in.
         beginTransition(minute, minute, lastScene, selectedMode);
       } else if (upcoming - nowMs <= Transitions.revealMs
-        && lastScene.mode === selectedMode && !/^(?:soft)?(?:void)?fracture$/.test(selectedMode)) {
+        && lastScene.mode === selectedMode && !fractureModes.has(selectedMode)) {
         const nextBucket = bucketAt(upcoming);
         if (!plannedSelection && nextBucket !== bucket) {
           plannedSelection = {
@@ -541,15 +541,15 @@
     // A transition owns the experiment clock until every visual fade is
     // complete. The incoming solver renders its motionless initial condition
     // beneath the reveal and begins advancing afterward.
-    const delayedExperimentTime = experimentClock?.minute === minute
-      ? minute + Math.max(0, nowMs - experimentClock.startMs)
-      : nowMs;
-    // Capture mode-change domains at their actual initial condition. During
-    // pickup the solver otherwise advances on the same source clock as steady playback.
-    const sceneTime = startupActive ? minute
-      : isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
-        ? transitionState.boundaryMs : delayedExperimentTime;
-    const experiment = Core.experimentState(sceneTime, progressOverride);
+    const sceneTime = startupActive ? minute : transitionState?.boundaryMs ?? nowMs;
+    const sceneMinute = Math.floor(sceneTime / 60_000) * 60_000;
+    const fracture = fractureModes.has(mode);
+    const windowStart = experimentClock?.minute === sceneMinute ? experimentClock.startMs : sceneMinute;
+    const windowEnd = sceneMinute + 60_000 - (fracture ? fractureResetMs
+      : chooseMode(sceneMinute + 60_000) !== mode ? Transitions.revealMs : 0);
+    const experiment = Core.experimentState(sceneTime, progressOverride, { start: windowStart, end: windowEnd });
+    const fractureReset = fracture && !transitionState && progressOverride === null
+      ? Core.smoothstep(windowEnd, sceneMinute + 60_000 - 250, sceneTime) : 0;
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
 
@@ -598,10 +598,11 @@
       w: width,
       h: height,
       dpr,
-      nowMs: sceneTime,
+      nowMs: progressOverride === null ? sceneMinute + experiment.elapsedMs : sceneTime,
       deltaMs: Math.min(50, frameTime - lastFrame),
       progress: experiment.progress,
       durationMs: experiment.durationMs,
+      fractureReset,
       mask,
       displayText: sceneText,
       seed,
@@ -636,7 +637,7 @@
     document.body.classList.toggle("transition-outlines-only", quiet);
     if (!transitionState || elapsed >= transitionState.revealMs) {
       legend(mode, scene.legend);
-      updateTelemetry(mode, experiment, readout);
+      updateTelemetry(mode, experiment, readout, fractureReset);
     } else if (quiet) {
       legend(null, null);
     }
@@ -674,6 +675,15 @@
   }
 
   function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
+    if (fractureModes.has(outgoing.mode) && outgoing.fractureReset < 1) {
+      // A skipped display tick must still hand off the reassembled specimen.
+      outgoing.ctx.fillStyle = Simulations.COLORS.ink;
+      outgoing.ctx.fillRect(0, 0, width, height);
+      outgoing.fg.clearRect(0, 0, width, height);
+      outgoing = { ...outgoing, fractureReset: 1, geometry: {}, rimShape: null };
+      Simulations.draw(outgoing.mode, outgoing);
+      Transitions.paintSteadyEdge(outgoing, null, Simulations.COLORS);
+    }
     const snapshot = document.createElement("canvas");
     snapshot.width = canvas.width;
     snapshot.height = canvas.height;
@@ -764,7 +774,7 @@
     delete document.body.dataset.renderProfile;
   }
 
-  function updateTelemetry(mode, experiment, readout) {
+  function updateTelemetry(mode, experiment, readout, fractureReset = 0) {
     const percent = experiment.progress * 100;
     progressBar.style.width = `${percent.toFixed(3)}%`;
     let label = "EXPERIMENT";
@@ -801,7 +811,7 @@
       measuredPercent = press.phase === "PERMANENT SET"
         ? press.permanentShorteningPercent : press.loadFraction * 100;
     }
-    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
+    phaseLabel.textContent = fractureReset > 0 ? "REASSEMBLING" : `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     technicalReadout.hidden = !technical;
     if (technical) {

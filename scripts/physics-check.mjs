@@ -947,7 +947,8 @@ try {
   });
   try {
     await liveFracturePage.addInitScript(controlPlaybackFrames);
-    const lateStart = encodeURIComponent("2026-01-01T12:08:36");
+    // 60% of the 56.4 s experiment, before the final reassembly.
+    const lateStart = encodeURIComponent("2026-01-01T12:08:33.840");
     await liveFracturePage.goto(`http://127.0.0.1:${port}/?mode=voidfracture&rate=0.000001&ui=0&start=${lateStart}`);
     await liveFracturePage.waitForFunction(() => window.hasPendingPlaybackFrame(), null, { polling: 25 });
     const entry = await liveFracturePage.evaluate(() => {

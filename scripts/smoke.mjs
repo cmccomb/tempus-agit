@@ -534,7 +534,8 @@ try {
     || beforeFadeCompletes.digitTransition !== "snake" || beforeFadeCompletes.legendHidden
     || fadeComplete.sample?.nowMs !== boundary || fadeComplete.sample.progress !== 0
     || fadeComplete.digitTransition || fadeComplete.outlinesOnly || fadeComplete.legendHidden
-    || running?.nowMs !== boundary + 600 || Math.abs(running.progress - 0.01) > 1e-8) {
+    || running?.nowMs !== boundary + 600
+    || Math.abs(running.progress - 600 / (60_000 - digitDuration)) > 1e-8) {
     throw new Error(`Digit transition advanced its simulation before every fade completed: ${JSON.stringify({
       digitDuration, beforeFadeCompletes, fadeComplete, running
     })}`);

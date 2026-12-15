@@ -399,6 +399,85 @@
     return result;
   }
 
+  function sharedFaceFractions(mesh) {
+    const { columns, rows, cellWidth, cellHeight, active, full, elements } = mesh;
+    const east = new Float32Array(active.length);
+    const south = new Float32Array(active.length);
+    function coverage(cell, axis, at, lengthAxis, length) {
+      if (full[cell]) return 1;
+      let span = 0;
+      for (const triangle of elements[cell] || []) {
+        for (let i = 0; i < 3; i++) {
+          const a = triangle[i], b = triangle[(i + 1) % 3];
+          if (Math.abs(a[axis] - at) < 1e-7 && Math.abs(b[axis] - at) < 1e-7) {
+            span += Math.abs(a[lengthAxis] - b[lengthAxis]);
+          }
+        }
+      }
+      return Math.min(1, span / length);
+    }
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        const cell = y * columns + x;
+        if (!active[cell]) continue;
+        if (x + 1 < columns && active[cell + 1]) {
+          const at = (x + 1) * cellWidth;
+          east[cell] = Math.min(coverage(cell, "x", at, "y", cellHeight),
+            coverage(cell + 1, "x", at, "y", cellHeight));
+        }
+        if (y + 1 < rows && active[cell + columns]) {
+          const at = (y + 1) * cellHeight;
+          south[cell] = Math.min(coverage(cell, "y", at, "x", cellWidth),
+            coverage(cell + columns, "y", at, "x", cellWidth));
+        }
+      }
+    }
+    return { east, south };
+  }
+
+  const rasterHalos = new WeakMap();
+
+  function extendFieldToWall(mesh, { data }) {
+    let halo = rasterHalos.get(mesh);
+    if (!halo) {
+      const { active, columns, rows } = mesh;
+      halo = [];
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < columns; x++) {
+          const cell = y * columns + x;
+          if (active[cell]) continue;
+          const neighbors = [];
+          for (let ny = Math.max(0, y - 1); ny <= Math.min(rows - 1, y + 1); ny++) {
+            for (let nx = Math.max(0, x - 1); nx <= Math.min(columns - 1, x + 1); nx++) {
+              const adjacent = ny * columns + nx;
+              if (active[adjacent]) neighbors.push(adjacent * 4);
+            }
+          }
+          if (neighbors.length) halo.push([cell * 4, neighbors]);
+        }
+      }
+      rasterHalos.set(mesh, halo);
+    }
+    // Extend color by one sample for interpolation at the wall. The cut-cell
+    // path still clips the final paint at exactly the physical boundary.
+    for (const [offset, neighbors] of halo) {
+      let red = 0, green = 0, blue = 0, alpha = 0;
+      for (const i of neighbors) {
+        const coverage = data[i + 3];
+        red += data[i] * coverage;
+        green += data[i + 1] * coverage;
+        blue += data[i + 2] * coverage;
+        alpha += coverage;
+      }
+      if (alpha > 0) {
+        data[offset] = red / alpha;
+        data[offset + 1] = green / alpha;
+        data[offset + 2] = blue / alpha;
+      }
+      data[offset + 3] = alpha / neighbors.length;
+    }
+  }
+
   // Apply the mesh's combined coverage once. Separately compositing the raster
   // interior and translucent edge elements creates antialiasing seams between
   // control volumes; the compound path has only the physical domain boundary.
@@ -549,6 +628,7 @@
 
   root.NumeralGeometry = {
     contours, proximity, trace, clip, contains, prepareContains, conformingGrid, conformingGridPair, fitLattice,
-    paintConformingRaster, meshPath, withGridRegion, paintConformingCells, paintGridRaster
+    paintConformingRaster, meshPath, withGridRegion, paintConformingCells, paintGridRaster,
+    sharedFaceFractions, extendFieldToWall
   };
 })(globalThis);

@@ -154,6 +154,103 @@ try {
       `Light failed to enter along the top edge at ${viewport.width}×${viewport.height}`);
   }
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => { window.__tempusNativeScreenSaver = true; });
+  await page.goto(`http://127.0.0.1:${port}/?mode=voidfracture&p=0.12&ui=0&start=2026-12-15T02:07:00Z`);
+  await page.waitForFunction(() => typeof window.__tempusAdvanceScreenSaver === "function");
+  const voidPlate = await page.evaluate(() => {
+    const draw = ChronoSimulations.draw;
+    let result;
+    function samplePlate(mode, scene) {
+      const { ctx, dpr, geometry } = scene;
+      const holes = geometry.contourLoops.map(loop =>
+        loop.map(({ x, y, dx, dy }) => ({ x: x + dx, y: y + dy })));
+      const numeral = holes[0];
+      const { width, height } = ctx.canvas;
+      const { data } = ctx.getImageData(0, 0, width, height);
+      const green = (x, y) => data[(Math.floor(y * dpr) * width + Math.floor(x * dpr)) * 4 + 1];
+      let samples = 0, jumps = 0;
+      for (const [i, point] of numeral.entries()) {
+        const previous = numeral[(i + numeral.length - 1) % numeral.length];
+        const next = numeral[(i + 1) % numeral.length];
+        const length = Math.hypot(next.x - previous.x, next.y - previous.y);
+        if (!length) continue;
+        let nx = (next.y - previous.y) / length;
+        let ny = (previous.x - next.x) / length;
+        if (NumeralGeometry.contains(point.x + 3 * nx, point.y + 3 * ny, holes)) {
+          nx = -nx;
+          ny = -ny;
+        }
+        // Sample the loaded material just outside the antialiased aperture.
+        // Whole-face shading made repeatable hard steps in this band.
+        for (let d = 4; d < geometry.mesh.step * 1.5; d++) {
+          const x = point.x + nx * d, y = point.y + ny * d;
+          if (Math.abs(green(x + nx, y + ny) - green(x, y)) > 2) jumps++;
+          samples++;
+        }
+      }
+      return { samples, jumps, failedBonds: ChronoSimulations.getTelemetry(mode).failedBondCount };
+    }
+    ChronoSimulations.draw = (mode, scene) => {
+      const readout = draw(mode, scene);
+      result = samplePlate(mode, scene);
+      return readout;
+    };
+    try {
+      __tempusAdvanceScreenSaver(performance.now());
+      return result;
+    } finally {
+      ChronoSimulations.draw = draw;
+    }
+  });
+  assert.equal(voidPlate.failedBonds, 0, "Aperture fixture must be under load before cracking");
+  assert(voidPlate.samples > 1500 && voidPlate.jumps / voidPlate.samples < 0.01,
+    `Cell edges show through the fracture aperture shading: ${JSON.stringify(voidPlate)}`);
+  console.log(`void plate aperture: ${voidPlate.jumps} sharp changes across ${voidPlate.samples} material samples`);
+
+  for (const mode of ["fracture", "voidfracture", "softfracture", "softvoidfracture"]) {
+    const minute = "2026-01-01T17:08:00Z";
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&ui=0&start=${minute}`);
+    await page.waitForFunction(() => typeof window.__tempusAdvanceScreenSaver === "function");
+    const sequence = await page.evaluate(start => {
+      const draw = ChronoSimulations.draw;
+      let sample;
+      ChronoSimulations.draw = (activeMode, scene) => {
+        const readout = draw(activeMode, scene);
+        const values = ChronoSimulations.getTelemetry(activeMode);
+        const mesh = scene.geometry.mesh;
+        let motion = values.maxOpening;
+        if (mesh) {
+          motion = mesh.state.restX.reduce((maximum, rest, node) => Math.max(maximum,
+            Math.hypot(mesh.renderX(node) - rest, mesh.renderY(node) - mesh.state.restY[node])), 0);
+        }
+        sample = { reset: scene.fractureReset, motion, progress: scene.progress, gripResultants: values.gripResultants };
+        return readout;
+      };
+      try {
+        return [15_000, 56_400, 58_000, 59_900, 60_850].map(offset => {
+          void __chronoCaptureFrame(start + offset);
+          __tempusAdvanceScreenSaver(performance.now());
+          return { ...sample, timer: document.querySelector("#elapsed-label").textContent,
+            transition: document.body.dataset.digitTransition ?? null };
+        });
+      } finally {
+        ChronoSimulations.draw = draw;
+      }
+    }, Date.parse(minute));
+    const [loaded, open, recovering, intact, handoff] = sequence;
+    assert(open.motion > 0.5 && recovering.motion < open.motion && recovering.motion > 0,
+      `${mode}: the opened specimen must visibly come back together`);
+    assert.deepEqual([intact.motion, intact.reset, intact.timer, intact.transition], [0, 1, "56 s / 56 s", null]);
+    assert.deepEqual([handoff.progress, handoff.transition], [0, "snake"]);
+    if (mode.startsWith("soft")) {
+      assert(loaded.gripResultants.every(({ top, bottom }) => top < 0 && bottom > 0
+        && Math.abs(top + bottom) < 0.03 * Math.max(-top, bottom)), JSON.stringify(loaded.gripResultants));
+      assert(intact.gripResultants.every(({ top, bottom }) => top === 0 && bottom === 0));
+    }
+    console.log(`fracture reassembly and timer before handoff: ${mode}`);
+  }
+
   // Check actual composited pixels, including shared triangle/cell edges and
   // overlapping manifold ports. Metadata alone cannot detect coverage seams.
   const coverage = await page.evaluate(() => {

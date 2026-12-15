@@ -330,12 +330,13 @@
     throw new Error(`Unknown cadence: ${cadence}`);
   }
 
-  function experimentState(nowMs, progressOverride) {
+  function experimentState(nowMs, progressOverride, visibleWindow) {
     const suppliedProgress = Number(progressOverride);
-    const progress = progressOverride == null || !Number.isFinite(suppliedProgress)
-      ? progressFor(nowMs, "minute")
-      : clamp(suppliedProgress);
-    const durationMs = intervalMs("minute");
+    const explicitSeek = progressOverride != null && Number.isFinite(suppliedProgress);
+    const durationMs = !explicitSeek && visibleWindow
+      ? visibleWindow.end - visibleWindow.start : intervalMs("minute");
+    const progress = explicitSeek ? clamp(suppliedProgress) : visibleWindow
+      ? clamp((nowMs - visibleWindow.start) / durationMs) : progressFor(nowMs, "minute");
     return {
       cadence: "minute",
       durationMs,

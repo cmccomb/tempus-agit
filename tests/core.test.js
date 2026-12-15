@@ -126,6 +126,17 @@ test("invalid progress overrides fall back to the live interval", () => {
   assert.equal(state.progress, 0.5);
 });
 
+test("the experiment and elapsed timer share the transition-free interval", () => {
+  const interval = { start: 7400, end: 54_600 };
+  assert.equal(Core.experimentState(4000, null, interval).progress, 0);
+  const middle = Core.experimentState(31_000, null, interval);
+  assert.equal(middle.progress, 0.5);
+  assert.equal(middle.elapsedMs, 23_600);
+  assert.equal(middle.durationMs, 47_200);
+  assert.equal(Core.experimentState(59_999, null, interval).progress, 1);
+  assert.equal(Core.experimentState(31_000, 0.25, interval).elapsedMs, 15_000);
+});
+
 test("cohesive damage follows its traction-separation thresholds", () => {
   assert.equal(Core.cohesiveDamage(0.001, 0.002, 0.004), 0);
   assert.equal(Core.cohesiveDamage(0.004, 0.002, 0.004), 1);
