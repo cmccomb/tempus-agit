@@ -108,8 +108,8 @@
   }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
-    if (window.__tempusNativeScreenSaver) {
-      window.__tempusAdvanceScreenSaver = (displayTimeMs) => {
+    if (window.__tempusNativeDisplayLink || window.__tempusNativeScreenSaver) {
+      const advanceNativeFrame = (displayTimeMs) => {
         const displayTick = Number(displayTimeMs);
         let frameTime = performance.now();
         if (Number.isFinite(displayTick)) {
@@ -119,6 +119,8 @@
         frame(frameTime);
         return renderedFrames;
       };
+      window.__tempusAdvanceNativeFrame = advanceNativeFrame;
+      if (window.__tempusNativeScreenSaver) window.__tempusAdvanceScreenSaver = advanceNativeFrame;
       return;
     }
     requestAnimationFrame(animate);
@@ -771,6 +773,13 @@
     if (soft && mode.endsWith("fracture")) {
       label = "OPEN INTERFACE";
       measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
+    }
+    const press = mode === "plasticpress" ? Simulations.getTelemetry(mode) : null;
+    if (press) {
+      label = press.phase === "LOADING" ? "SIDE-RAM LOAD"
+        : press.phase === "ELASTIC UNLOADING" ? "SIDE-RAM RELEASE" : "HORIZONTAL SET";
+      measuredPercent = press.phase === "PERMANENT SET"
+        ? press.permanentShorteningPercent : press.loadFraction * 100;
     }
     phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;

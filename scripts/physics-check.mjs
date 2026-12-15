@@ -54,25 +54,80 @@ try {
     return telemetry;
   };
 
-  for (const [width, height, clock, phase, minimumBottom, sideExits] of [
-    [2240, 1260, "17:03", 1, 22, 0],
-    [1280, 720, "14:48", 1, 22, 0],
-    [640, 380, "08:08", 1, 25, 0],
-    [640, 380, "17:03", 0.6, 25, 0]
-  ]) {
-    await page.setViewportSize({ width, height });
-    const { streamlineSeedCount, streamlineEndings, meshRendering } = await visit("aerodynamics", phase, clock);
-    if (meshRendering !== "single-pass-conforming-volume-union") {
-      throw new Error("Aerodynamic colors must be interpolated across the lattice, then clipped to the conforming domain");
-    }
-    if (streamlineSeedCount !== 27 || streamlineEndings.bottom < minimumBottom
-        || streamlineEndings.left + streamlineEndings.right !== sideExits || streamlineEndings.budget !== 0
-        || Object.values(streamlineEndings).reduce((sum, count) => sum + count, 0) !== streamlineSeedCount) {
-      throw new Error(`Aerodynamic streamlines failed to follow visible outlets at ${width} × ${height}`);
-    }
-    console.log(`aerodynamics ${width} × ${height}, ${clock}: ${JSON.stringify(streamlineEndings)}`);
-  }
+  const aerodynamicDirectionFixtures = [
+    { clock: "00:00", inlet: "bottom", outlet: "top", direction: "upward", vector: { x: 0, y: -1 } },
+    { clock: "00:01", inlet: "right", outlet: "left", direction: "leftward", vector: { x: -1, y: 0 } },
+    { clock: "00:04", inlet: "left", outlet: "right", direction: "rightward", vector: { x: 1, y: 0 } },
+    { clock: "00:07", inlet: "top", outlet: "bottom", direction: "downward", vector: { x: 0, y: 1 } }
+  ];
+  const aerodynamicInlets = new Set();
   await page.setViewportSize({ width: 1280, height: 720 });
+  for (const fixture of aerodynamicDirectionFixtures) {
+    const active = await visit("aerodynamics", 1, fixture.clock);
+    aerodynamicInlets.add(active.inletEdge);
+    const edgeEndings = ["top", "right", "bottom", "left"];
+    const wrongEdgeEndings = edgeEndings.filter(edge => edge !== fixture.outlet)
+      .reduce((sum, edge) => sum + active.streamlineEndings[edge], 0);
+    const endingCount = Object.values(active.streamlineEndings).reduce((sum, count) => sum + count, 0);
+    const expectsPeriodicX = fixture.vector.y !== 0;
+    if (active.meshRendering !== "single-pass-conforming-volume-union"
+      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
+      || active.inletEdge !== fixture.inlet
+      || active.outletEdge !== fixture.outlet
+      || active.flowDirection !== fixture.direction
+      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
+      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
+      || active.periodicAxes.x !== expectsPeriodicX
+      || active.periodicAxes.y === expectsPeriodicX
+      || active.inletProbeCellCount <= 0
+      || active.inletProbeCellCount !== active.outletProbeCellCount
+      || active.inletMeanNormalVelocity < 0.06
+      || active.outletMeanNormalVelocity < 0.04
+      || active.maximumVorticity <= 0
+      || active.streamlineSeedCount !== 27
+      || active.streamlineEndings[fixture.outlet] < 25
+      || wrongEdgeEndings !== 0
+      || active.streamlineEndings.budget !== 0
+      || active.streamlineEndings.unavailable !== 0
+      || endingCount !== active.streamlineSeedCount) {
+      throw new Error(`Aerodynamic ${fixture.direction} flow is incoherent: ${JSON.stringify(active)}`);
+    }
+    console.log(`aerodynamics ${fixture.inlet} → ${fixture.outlet}: ${JSON.stringify(active.streamlineEndings)}`);
+  }
+  if (aerodynamicInlets.size !== 4) throw new Error("Aerodynamics must exercise every seeded cardinal inlet");
+
+  const aerodynamicReplayStart = Date.parse("2026-01-01T00:04:00-05:00");
+  const replayStart = encodeURIComponent(new Date(aerodynamicReplayStart).toISOString());
+  await page.goto(
+    `http://127.0.0.1:${port}/?mode=aerodynamics&start=${replayStart}&rate=0.000001&view=technical&ui=0`,
+    { waitUntil: "networkidle", timeout: 180_000 }
+  );
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 180_000 });
+  const captureAerodynamics = async seconds => {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), aerodynamicReplayStart + seconds * 1000);
+    return page.evaluate(() => window.ChronoSimulations.getTelemetry("aerodynamics"));
+  };
+  const firstForward = await captureAerodynamics(54);
+  const backward = await captureAerodynamics(12);
+  const replayedForward = await captureAerodynamics(54);
+  const aerodynamicReplaySnapshot = telemetry => JSON.stringify({
+    directionSelectionSeed: telemetry.directionSelectionSeed,
+    flowDirection: telemetry.flowDirection,
+    inletEdge: telemetry.inletEdge,
+    outletEdge: telemetry.outletEdge,
+    propagationVector: telemetry.propagationVector,
+    periodicAxes: telemetry.periodicAxes,
+    inletMeanNormalVelocity: telemetry.inletMeanNormalVelocity,
+    outletMeanNormalVelocity: telemetry.outletMeanNormalVelocity,
+    maximumVorticity: telemetry.maximumVorticity,
+    streamlineEndings: telemetry.streamlineEndings
+  });
+  if (backward.inletEdge !== firstForward.inletEdge
+    || backward.inletMeanNormalVelocity >= firstForward.inletMeanNormalVelocity
+    || aerodynamicReplaySnapshot(replayedForward) !== aerodynamicReplaySnapshot(firstForward)) {
+    throw new Error("Aerodynamics must replay identically after a backward seek");
+  }
+  console.log("aerodynamics backward seek replays the seeded flow field");
 
   for (const [width, height] of [[640, 380], [1280, 720], [2560, 720]]) {
     await page.setViewportSize({ width, height });
@@ -239,23 +294,59 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const waveScatteringRest = await visit("wavescattering", 0, "12:08");
-  const waveScattering = await visit("wavescattering", 0.5, "12:08");
-  if (waveScatteringRest?.maximumPressure !== 0
-    || waveScatteringRest.energy !== 0
-    || waveScattering?.sourceKind !== "top-edge-incident-ricker"
-    || waveScattering.sourceLocalization !== "top-boundary-only"
-    || waveScattering.topBoundarySourceCellCount <= 0
-    || waveScattering.drivenDigitBoundaryCellCount !== 0
-    || waveScattering.topProbeFirstArrivalSeconds == null
-    || waveScattering.lowerProbeFirstArrivalSeconds == null
-    || waveScattering.topProbeFirstArrivalSeconds >= waveScattering.lowerProbeFirstArrivalSeconds
-    || waveScattering.solidCellCount <= 0
-    || waveScattering.boundaryEdgeCount <= 0
-    || waveScattering.filledFontOverlay !== false) {
-    throw new Error(`Incident scattering must travel from the top probe to the lower probe around passive outlined numerals: ${JSON.stringify({ waveScatteringRest, waveScattering })}`);
+  const waveDirectionFixtures = [
+    { clock: "00:00", sourceEdge: "left", incidentDirection: "rightward", vector: { x: 1, y: 0 } },
+    { clock: "00:01", sourceEdge: "top", incidentDirection: "downward", vector: { x: 0, y: 1 } },
+    { clock: "00:04", sourceEdge: "right", incidentDirection: "leftward", vector: { x: -1, y: 0 } },
+    { clock: "00:08", sourceEdge: "bottom", incidentDirection: "upward", vector: { x: 0, y: -1 } }
+  ];
+  const waveScatteringSamples = [];
+  for (const fixture of waveDirectionFixtures) {
+    const rest = await visit("wavescattering", 0, fixture.clock);
+    const active = await visit("wavescattering", 0.78, fixture.clock);
+    const replay = await visit("wavescattering", 0.78, fixture.clock);
+    const activeEdges = Object.entries(active.sourceBoundaryCellCounts)
+      .filter(([, count]) => count > 0).map(([edge]) => edge);
+    const axis = active.entryProbeAxis === "row" ? "y" : "x";
+    if (rest?.maximumPressure !== 0
+      || rest.energy !== 0
+      || rest.sourceEdge !== fixture.sourceEdge
+      || rest.incidentDirection !== fixture.incidentDirection
+      || rest.directionSelectionSeed !== active.directionSelectionSeed
+      || active.sourceKind !== "edge-incident-ricker"
+      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
+      || active.sourceLocalization !== `${fixture.sourceEdge}-boundary-only`
+      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
+      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
+      || active.sourceDepthCells !== 3
+      || active.sourceCellCount <= 0
+      || active.sourceCellCount !== (active.transverseSpanCells - 2) * active.sourceDepthCells
+      || activeEdges.length !== 1 || activeEdges[0] !== fixture.sourceEdge
+      || active.topBoundarySourceCellCount !== active.sourceBoundaryCellCounts.top
+      || active.drivenDigitBoundaryCellCount !== 0
+      || active.entryProbeCellCount <= 0 || active.exitProbeCellCount <= 0
+      || active.entryProbeDistanceCells >= active.exitProbeDistanceCells
+      || (active.exitProbeCoordinate - active.entryProbeCoordinate) * active.propagationVector[axis] <= 0
+      || active.entryProbeFirstArrivalSeconds == null
+      || active.exitProbeFirstArrivalSeconds == null
+      || active.entryProbeFirstArrivalSeconds >= active.exitProbeFirstArrivalSeconds
+      || active.solidCellCount <= 0
+      || active.boundaryEdgeCount <= 0
+      || active.filledFontOverlay !== false
+      || replay.directionSelectionSeed !== active.directionSelectionSeed
+      || replay.sourceEdge !== active.sourceEdge
+      || replay.entryProbeFirstArrivalSeconds !== active.entryProbeFirstArrivalSeconds
+      || replay.exitProbeFirstArrivalSeconds !== active.exitProbeFirstArrivalSeconds
+      || replay.maximumPressure !== active.maximumPressure
+      || replay.energy !== active.energy) {
+      throw new Error(`Seeded incident wave failed for ${fixture.sourceEdge}-edge entry: ${JSON.stringify({ rest, active, replay })}`);
+    }
+    waveScatteringSamples.push({ clock: fixture.clock, rest, active });
   }
-  console.log("wavescattering", JSON.stringify({ rest: waveScatteringRest, active: waveScattering }));
+  if (new Set(waveScatteringSamples.map(({ active }) => active.sourceEdge)).size !== 4) {
+    throw new Error(`Minute seeds must exercise all cardinal incident-wave directions: ${JSON.stringify(waveScatteringSamples)}`);
+  }
+  console.log("wavescattering", JSON.stringify(waveScatteringSamples));
 
   const drivenWaveRest = await visit("drivenwave", 0, "12:08");
   const drivenWave = await visit("drivenwave", 0.45, "12:08");
@@ -589,6 +680,32 @@ try {
     throw new Error(`Structural loads and supports must remain distributed across solver joints: ${JSON.stringify(structural)}`);
   }
   console.log("structural", JSON.stringify(structural));
+
+  const pressLoaded = await visit("plasticpress", 0.55);
+  const pressReleaseStart = await visit("plasticpress", 0.84);
+  const pressLifting = await visit("plasticpress", 0.92);
+  const pressReleased = await visit("plasticpress", 1);
+  if (pressLoaded.constitutiveModel !== "one-dimensional-bilinear-isotropic-hardening-return-map"
+      || pressLoaded.loadingAxis !== "horizontal-x"
+      || pressLoaded.ramSide !== "left" || pressLoaded.reactionSide !== "right"
+      || pressLoaded.fixtureArrangement !== "ganged-side-platens-per-authored-contour"
+      || pressLoaded.contactNodeCount < 8 || pressLoaded.contactArrowCount < 4
+      || pressLoaded.contactResultantN <= 0 || pressLoaded.reactionResultantN <= 0
+      || Math.abs(pressLoaded.forceBalanceResidualN) > 1e-8
+      || pressLoaded.equivalentPlasticStrain <= 0.05
+      || pressReleaseStart.stressMPa !== 0 || pressReleaseStart.contactResultantN !== 0
+      || pressReleaseStart.ramRetractionFraction !== 0 || pressReleaseStart.apparatus.releasedGap !== 0
+      || pressLifting.stressMPa !== 0 || pressLifting.contactResultantN !== 0
+      || pressLifting.ramRetractionFraction <= 0
+      || pressLifting.ramRetractionFraction >= pressReleased.ramRetractionFraction
+      || pressLifting.apparatus.releasedGap <= 0
+      || pressLifting.apparatus.releasedGap >= pressReleased.apparatus.releasedGap
+      || pressReleased.phase !== "PERMANENT SET" || pressReleased.stressMPa !== 0
+      || pressReleased.contactNodeCount !== 0 || pressReleased.contactResultantN !== 0
+      || pressReleased.residualStrain <= 0.05 || pressReleased.maximumDisplacementPx <= 8) {
+    throw new Error(`The horizontal hydraulic press must distribute balanced side contact, retract continuously, and retain unloaded plastic deformation: ${JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased })}`);
+  }
+  console.log("plasticpress", JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased }));
 
   const electrostaticZero = await visit("electrostatics", 0);
   const electrostaticMid = await visit("electrostatics", 0.35);

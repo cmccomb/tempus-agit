@@ -13,6 +13,7 @@ mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources/web/src" "$app_d
 
 for architecture in arm64 x86_64; do
   swiftc \
+    "$repo_dir/macos/LatestFrameBuffer.swift" \
     "$repo_dir/macos/TempusAgitApp.swift" \
     -o "$native_work/TempusAgit-$architecture" \
     -target "$architecture-apple-macosx13.0" \

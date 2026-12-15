@@ -9,6 +9,9 @@
 - Animated changing digits along a continuous stroke while preserving the original outline weight, tone, and unchanged digits.
 - Synchronized native screen-saver frames with the display and kept playback running in the bridged host.
 - Accelerated Gray–Scott simulations with Rust/WASM, smoothed live foam progression, and corrected applied-force and reaction arrows.
+- Developed cohesive fracture faces continuously before separation, kept mechanics forces on solver nodes, and removed duplicate structural outlines and motion arrows.
+- Randomized seeded cardinal incidence for external waves and flow, and added a horizontal hydraulic-press experiment with balanced nodal contact and permanent plastic set.
+- Buffered native display-link frames with a bounded latest-frame queue and registered every digit transition to its authored outline, including the 18:39 to 18:40 handoff.
 
 ## 0.9.1
 

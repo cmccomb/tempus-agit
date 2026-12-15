@@ -1,4 +1,5 @@
 import Cocoa
+import QuartzCore
 import WebKit
 
 final class TempusAgitWindow: NSWindow {
@@ -17,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var webView: WKWebView?
     private var keyMonitor: Any?
     private var presenterPowerActivity: NSObjectProtocol?
+    private var frameBuffer: LatestFrameBuffer<DisplayFrameTick>?
+    private var stopDisplayLink: (() -> Void)?
+    private var usesNativeDisplayLink = false
     private var nativeFullscreen = true
     private var windowedFrame: NSRect?
     private var presenterMode: Bool {
@@ -34,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
 
         nativeFullscreen = !presenterMode
+        if #available(macOS 14.0, *) {
+            usesNativeDisplayLink = screen.maximumFramesPerSecond > 0
+        }
         if presenterMode {
             presenterPowerActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled],
@@ -46,12 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         let configuration = WKWebViewConfiguration()
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        if #available(macOS 14.0, *), presenterMode {
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         configuration.userContentController.add(self, name: "playback")
         configuration.userContentController.add(self, name: "diagnostics")
         configuration.userContentController.add(self, name: "fullscreen")
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
             window.__tempusNativeFullscreen = \(nativeFullscreen ? "true" : "false");
+            window.__tempusNativeDisplayLink = \(usesNativeDisplayLink ? "true" : "false");
             window.addEventListener('error', (event) => {
               window.webkit.messageHandlers.diagnostics.postMessage({
                 status: 'javascript-error',
@@ -160,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationWillTerminate(_ notification: Notification) {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        stopDisplayLink?()
+        stopDisplayLink = nil
+        frameBuffer?.cancel()
+        frameBuffer = nil
         if let presenterPowerActivity {
             ProcessInfo.processInfo.endActivity(presenterPowerActivity)
         }
@@ -244,11 +259,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishFullscreen()
+        if #available(macOS 14.0, *) {
+            startDisplayLink(for: webView)
+        }
         writePlaybackReceipt([
             "status": "document-loaded",
             "source": "native-lifecycle"
         ])
         verifyPlayback(in: webView, attemptsRemaining: 20)
+    }
+
+    @available(macOS 14.0, *)
+    private func startDisplayLink(for webView: WKWebView) {
+        guard usesNativeDisplayLink, frameBuffer == nil,
+              let screen = window?.screen ?? NSScreen.main,
+              screen.maximumFramesPerSecond > 0 else { return }
+        frameBuffer = LatestFrameBuffer { [weak self, weak webView] tick, completion in
+            guard let self, let webView, self.webView === webView else {
+                completion()
+                return
+            }
+            let timestamp = tick.timestamp * 1_000
+            webView.evaluateJavaScript("window.__tempusAdvanceNativeFrame?.(\(timestamp))") { _, error in
+                if let error {
+                    self.writePlaybackReceipt([
+                        "status": "display-frame-failed",
+                        "error": error.localizedDescription,
+                        "source": "native-display-link"
+                    ])
+                }
+                completion()
+            }
+        }
+        let refreshRate = Float(screen.maximumFramesPerSecond)
+        let link = screen.displayLink(target: self, selector: #selector(displayTick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: refreshRate, maximum: refreshRate, preferred: refreshRate)
+        link.add(to: .main, forMode: .common)
+        stopDisplayLink = { link.invalidate() }
+    }
+
+    @available(macOS 14.0, *)
+    @objc private func displayTick(_ link: CADisplayLink) {
+        frameBuffer?.submit(DisplayFrameTick(timestamp: link.targetTimestamp, source: "display"))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -353,9 +406,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-let launchesInPresenterMode = Bundle.main.object(forInfoDictionaryKey: "TempusPresenterMode") as? Bool == true
-app.setActivationPolicy(launchesInPresenterMode ? .regular : .accessory)
-app.delegate = delegate
-app.run()
+@main
+struct TempusAgitApplication {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        let presenter = Bundle.main.object(forInfoDictionaryKey: "TempusPresenterMode") as? Bool == true
+        app.setActivationPolicy(presenter ? .regular : .accessory)
+        app.delegate = delegate
+        app.run()
+    }
+}

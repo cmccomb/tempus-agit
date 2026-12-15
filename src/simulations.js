@@ -74,6 +74,23 @@
     return Core.random01(Core.hashString(`${seed}:${index}:${salt}`));
   }
 
+  const CARDINAL_ORIENTATIONS = Object.freeze([
+    Object.freeze({ sourceEdge: "top", oppositeEdge: "bottom", direction: "downward", propagationAxis: "vertical", axis: "y", sign: 1,
+      propagationVector: Object.freeze({ x: 0, y: 1 }) }),
+    Object.freeze({ sourceEdge: "right", oppositeEdge: "left", direction: "leftward", propagationAxis: "horizontal", axis: "x", sign: -1,
+      propagationVector: Object.freeze({ x: -1, y: 0 }) }),
+    Object.freeze({ sourceEdge: "bottom", oppositeEdge: "top", direction: "upward", propagationAxis: "vertical", axis: "y", sign: -1,
+      propagationVector: Object.freeze({ x: 0, y: -1 }) }),
+    Object.freeze({ sourceEdge: "left", oppositeEdge: "right", direction: "rightward", propagationAxis: "horizontal", axis: "x", sign: 1,
+      propagationVector: Object.freeze({ x: 1, y: 0 }) })
+  ]);
+
+  function seededCardinalOrientation(seed, salt) {
+    const orientationSelectionSeed = Core.hashString(`${seed}:${salt}`);
+    const directionIndex = Math.floor(Core.random01(orientationSelectionSeed) * CARDINAL_ORIENTATIONS.length);
+    return { ...CARDINAL_ORIENTATIONS[directionIndex], directionIndex, orientationSelectionSeed };
+  }
+
   function line(ctx, x1, y1, x2, y2) {
     ctx.beginPath();
     ctx.moveTo(x1, y1);
@@ -770,6 +787,15 @@
 
   let waveScatteringCache = null;
 
+  function incidentWaveDirection(seed) {
+    const orientation = seededCardinalOrientation(seed, "external-wave-direction");
+    return {
+      ...orientation,
+      incidentDirection: orientation.direction,
+      directionSelectionSeed: orientation.orientationSelectionSeed
+    };
+  }
+
   function createExternalWaveState(mask, w, h, key) {
     const columns = 224;
     const rows = Math.max(112, Math.round(columns * h / w));
@@ -884,17 +910,10 @@
     const farProbeCells = [];
     const openingProbeCells = [];
     const openingProbeMask = new Uint8Array(solid.length);
-    const topProbeCells = [];
-    const lowerProbeCells = [];
-    const topProbeRow = Math.min(rows - 2, 12);
-    const lowerProbeRow = Math.max(1, rows - 14);
     for (let cell = 0; cell < solid.length; cell += 1) {
       if (solid[cell]) continue;
-      const y = Math.floor(cell / columns);
       if (outside[cell] && distanceFromBoundary[cell] <= 2) nearProbeCells.push(cell);
       if (outside[cell] && distanceFromBoundary[cell] >= 18 && distanceFromBoundary[cell] <= 22) farProbeCells.push(cell);
-      if (outside[cell] && y === topProbeRow) topProbeCells.push(cell);
-      if (outside[cell] && y === lowerProbeRow) lowerProbeCells.push(cell);
     }
     for (const component of solidComponents) {
       const insetX = Math.max(2, Math.floor((component.maximumX - component.minimumX) * 0.18));
@@ -930,10 +949,6 @@
       farProbeCells,
       openingProbeCells,
       openingProbeMask,
-      topProbeCells,
-      lowerProbeCells,
-      topProbeRow,
-      lowerProbeRow,
       current: new Float32Array(solid.length),
       previous: new Float32Array(solid.length),
       next: new Float32Array(solid.length),
@@ -947,6 +962,54 @@
     let maximum = 0;
     for (const cell of cells) maximum = Math.max(maximum, Math.abs(field[cell]));
     return maximum;
+  }
+
+  function configureIncidentWave(state, seed) {
+    const direction = incidentWaveDirection(seed);
+    const propagationSpan = direction.axis === "y" ? state.rows : state.columns;
+    const transverseSpan = direction.axis === "y" ? state.columns : state.rows;
+    const sourceDepthCells = 3;
+    const entryProbeDistanceCells = 12;
+    const exitProbeDistanceCells = propagationSpan - 14;
+    const sourceMask = new Uint8Array(state.solid.length);
+    const sourceCells = [];
+    const entryProbeCells = [];
+    const exitProbeCells = [];
+    const inwardDistance = (x, y) => {
+      const coordinate = direction.axis === "y" ? y : x;
+      return direction.sign > 0 ? coordinate : propagationSpan - 1 - coordinate;
+    };
+    const coordinateAt = distance => direction.sign > 0 ? distance : propagationSpan - 1 - distance;
+
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      for (let x = 1; x < state.columns - 1; x += 1) {
+        const cell = y * state.columns + x;
+        if (state.solid[cell]) continue;
+        const distance = inwardDistance(x, y);
+        if (distance <= sourceDepthCells) {
+          sourceMask[cell] = 1;
+          sourceCells.push(cell);
+        }
+        if (!state.outside[cell]) continue;
+        if (distance === entryProbeDistanceCells) entryProbeCells.push(cell);
+        if (distance === exitProbeDistanceCells) exitProbeCells.push(cell);
+      }
+    }
+
+    return {
+      ...direction,
+      propagationSpan,
+      transverseSpan,
+      sourceDepthCells,
+      sourceMask,
+      sourceCells,
+      entryProbeCells,
+      exitProbeCells,
+      entryProbeDistanceCells,
+      exitProbeDistanceCells,
+      entryProbeCoordinate: coordinateAt(entryProbeDistanceCells),
+      exitProbeCoordinate: coordinateAt(exitProbeDistanceCells)
+    };
   }
 
   function stepExternalWave(state, sourceAtCell) {
@@ -1020,27 +1083,29 @@
     if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
       waveScatteringCache = {
         ...createExternalWaveState(mask, w, h, key),
-        topProbeFirstStep: null,
-        lowerProbeFirstStep: null
+        entryProbeFirstStep: null,
+        exitProbeFirstStep: null
       };
+      Object.assign(waveScatteringCache, configureIncidentWave(waveScatteringCache, seed));
     }
     const targetStep = Math.floor(Core.clamp(progress) * waveScatteringCache.totalSteps);
     while (waveScatteringCache.step < targetStep) {
       stepExternalWave(waveScatteringCache, (state, index, x, y, nextStep) => {
-        if (y > 3) return 0;
+        if (!state.sourceMask[index]) return 0;
         const first = (nextStep - 24) / 9;
         const second = (nextStep - 450) / 22;
         const source = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
           + 0.8 * (1 - 2 * second * second) * Math.exp(-second * second));
-        return source * (0.94 + 0.06 * Math.sin(x / state.columns * TAU * 3));
+        const transverse = state.axis === "y" ? x : y;
+        return source * (0.94 + 0.06 * Math.sin(transverse / state.transverseSpan * TAU * 3));
       });
-      if (waveScatteringCache.topProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.topProbeCells) > 0.0005) {
-        waveScatteringCache.topProbeFirstStep = waveScatteringCache.step;
+      if (waveScatteringCache.entryProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.entryProbeCells) > 0.0005) {
+        waveScatteringCache.entryProbeFirstStep = waveScatteringCache.step;
       }
-      if (waveScatteringCache.lowerProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.lowerProbeCells) > 0.0005) {
-        waveScatteringCache.lowerProbeFirstStep = waveScatteringCache.step;
+      if (waveScatteringCache.exitProbeFirstStep == null
+        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.exitProbeCells) > 0.0005) {
+        waveScatteringCache.exitProbeFirstStep = waveScatteringCache.step;
       }
     }
     waveScatteringCache.progress = progress;
@@ -1055,24 +1120,51 @@
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
-    const metrics = drawExternalWaveField(env, state, "Top-down pulses · rigid numeral scatterers", 0.49);
+    const directionLabel = `${state.incidentDirection[0].toUpperCase()}${state.incidentDirection.slice(1)}`;
+    const metrics = drawExternalWaveField(
+      env,
+      state,
+      `${directionLabel} pulses from ${state.sourceEdge} edge · rigid numeral scatterers`,
+      0.49
+    );
     const secondsPerStep = 60 / state.totalSteps;
+    const sourceBoundaryCellCounts = Object.fromEntries(
+      CARDINAL_ORIENTATIONS.map(({ sourceEdge }) => [sourceEdge, sourceEdge === state.sourceEdge ? state.sourceCells.length : 0])
+    );
     simulationTelemetry.wavescattering = {
-      sourceKind: "top-edge-incident-ricker",
-      sourceLocalization: "top-boundary-only",
-      topBoundarySourceCellCount: (state.columns - 2) * 3,
+      sourceKind: "edge-incident-ricker",
+      sourceLocalization: `${state.sourceEdge}-boundary-only`,
+      directionPolicy: "seeded-cardinal-edge-per-minute",
+      directionIndex: state.directionIndex,
+      directionSelectionSeed: state.directionSelectionSeed,
+      incidentDirection: state.incidentDirection,
+      sourceEdge: state.sourceEdge,
+      propagationAxis: state.propagationAxis,
+      propagationVector: state.propagationVector,
+      propagationSpanCells: state.propagationSpan,
+      transverseSpanCells: state.transverseSpan,
+      sourceDepthCells: state.sourceDepthCells,
+      sourceCellCount: state.sourceCells.length,
+      sourceBoundaryCellCounts,
+      topBoundarySourceCellCount: sourceBoundaryCellCounts.top,
       drivenDigitBoundaryCellCount: 0,
-      topProbeRow: state.topProbeRow,
-      lowerProbeRow: state.lowerProbeRow,
-      topProbeFirstArrivalSeconds: state.topProbeFirstStep == null ? null : state.topProbeFirstStep * secondsPerStep,
-      lowerProbeFirstArrivalSeconds: state.lowerProbeFirstStep == null ? null : state.lowerProbeFirstStep * secondsPerStep,
+      entryProbeAxis: state.axis === "y" ? "row" : "column",
+      entryProbeCoordinate: state.entryProbeCoordinate,
+      exitProbeCoordinate: state.exitProbeCoordinate,
+      entryProbeDistanceCells: state.entryProbeDistanceCells,
+      exitProbeDistanceCells: state.exitProbeDistanceCells,
+      entryProbeCellCount: state.entryProbeCells.length,
+      exitProbeCellCount: state.exitProbeCells.length,
+      entryProbeFirstArrivalSeconds: state.entryProbeFirstStep == null ? null : state.entryProbeFirstStep * secondsPerStep,
+      exitProbeFirstArrivalSeconds: state.exitProbeFirstStep == null ? null : state.exitProbeFirstStep * secondsPerStep,
+      sourcePulseSteps: [24, 450],
       solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
       boundaryEdgeCount: state.boundaryEdgeCount,
       filledFontOverlay: false,
       maximumPressure: metrics.maximum,
       energy: metrics.energy
     };
-    return `FDTD ACOUSTIC WAVE SCATTERING · TOP-DOWN INCIDENT RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE SCATTERING · SEEDED ${state.incidentDirection.toUpperCase()} RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let drivenWaveCache = null;
@@ -1954,19 +2046,20 @@
     const minimumMagnitude = 0.002;
     const cellAt = (x, y) => Math.min(state.rows - 1, Math.floor(y / cellHeight)) * state.columns
       + Math.min(state.columns - 1, Math.floor(x / cellWidth));
-    const points = [seed];
+    const segments = [[seed]];
+    let points = segments[0];
     let { x, y } = seed;
     let previousCell = -1;
     for (let step = 0; step < maxSteps; step += 1) {
       const first = sampleVector(x, y);
-      if (!first) return { points, outlet: "unavailable" };
+      if (!first) return { segments, outlet: "unavailable" };
       const magnitude = Math.hypot(first.x, first.y);
-      if (magnitude < minimumMagnitude) return { points, outlet: "slow" };
+      if (magnitude < minimumMagnitude) return { segments, outlet: "slow" };
       const cell = cellAt(x, y);
       if (cell !== previousCell) {
         const direction = Math.abs(first.x) > Math.abs(first.y) ? Number(first.x > 0) : 2 + Number(first.y > 0);
         const index = cell * 4 + direction;
-        if (visits[index] === visitId) return { points, outlet: "recirculation" };
+        if (visits[index] === visitId) return { segments, outlet: "recirculation" };
         visits[index] = visitId;
         previousCell = cell;
       }
@@ -1978,7 +2071,7 @@
         if (state.solid[cellAt(midX, midY)]) continue;
         const velocity = sampleVector(midX, midY) || first;
         const speed = Math.hypot(velocity.x, velocity.y);
-        if (speed < minimumMagnitude) return { points, outlet: "slow" };
+        if (speed < minimumMagnitude) return { segments, outlet: "slow" };
         const dx = length * velocity.x / speed;
         const dy = length * velocity.y / speed;
         const xExit = dx > 0 ? (w - x) / dx : dx < 0 ? -x / dx : Infinity;
@@ -2000,17 +2093,29 @@
           const acrossXFirst = (cornerX - x) / dx < (cornerY - y) / dy;
           if (state.solid[acrossXFirst ? row * state.columns + nextColumn : nextRow * state.columns + column]) continue;
         }
-        const outlet = scale === 1 ? null
+        const edge = scale === 1 ? null
           : xExit < yExit ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top");
-        next = { x: toX, y: toY, outlet };
+        const wraps = (state.periodicX && (edge === "left" || edge === "right"))
+          || (state.periodicY && (edge === "top" || edge === "bottom"));
+        next = { x: toX, y: toY, outlet: wraps ? null : edge, wrapEdge: wraps ? edge : null };
         break;
       }
-      if (!next) return { points, outlet: "wall" };
+      if (!next) return { segments, outlet: "wall" };
       ({ x, y } = next);
       points.push({ x, y });
-      if (next.outlet) return { points, outlet: next.outlet };
+      if (next.outlet) return { segments, outlet: next.outlet };
+      if (next.wrapEdge) {
+        const epsilon = 1e-6 * Math.min(cellWidth, cellHeight);
+        if (next.wrapEdge === "left") x = w - epsilon;
+        if (next.wrapEdge === "right") x = epsilon;
+        if (next.wrapEdge === "top") y = h - epsilon;
+        if (next.wrapEdge === "bottom") y = epsilon;
+        points = [{ x, y }];
+        segments.push(points);
+        previousCell = -1;
+      }
     }
-    return { points, outlet: "budget" };
+    return { segments, outlet: "budget" };
   }
 
   let aeroCache = null;
@@ -2065,10 +2170,14 @@
         if (!options.isFluid(cell)) continue;
         for (let direction = 0; direction < 9; direction += 1) {
           let nextX = x + LBM_EX[direction];
-          const nextY = y + LBM_EY[direction];
+          let nextY = y + LBM_EY[direction];
           if (options.periodicX) {
             if (nextX < 0) nextX = state.columns - 1;
             if (nextX >= state.columns) nextX = 0;
+          }
+          if (options.periodicY) {
+            if (nextY < 0) nextY = state.rows - 1;
+            if (nextY >= state.rows) nextY = 0;
           }
           const outside = nextX < 0 || nextX >= state.columns || nextY < 0 || nextY >= state.rows;
           if (outside && options.openBoundary?.(x, y, direction)) continue;
@@ -2090,7 +2199,7 @@
     state.populations = next;
   }
 
-  function sampleLbmVelocity(state, x, y, w, h, isFluid, periodicX = false) {
+  function sampleLbmVelocity(state, x, y, w, h, isFluid, periodicX = false, periodicY = false) {
     const gx = x / w * state.columns - 0.5;
     const gy = y / h * state.rows - 0.5;
     const x0 = Math.floor(gx);
@@ -2103,14 +2212,19 @@
     for (let oy = 0; oy <= 1; oy += 1) {
       for (let ox = 0; ox <= 1; ox += 1) {
         let sx = x0 + ox;
-        const sy = y0 + oy;
+        let sy = y0 + oy;
         if (periodicX) {
           if (sx < 0) sx = state.columns - 1;
           if (sx >= state.columns) sx = 0;
         } else if (sx < 0 || sx >= state.columns) {
           continue;
         }
-        if (sy < 0 || sy >= state.rows) continue;
+        if (periodicY) {
+          if (sy < 0) sy = state.rows - 1;
+          if (sy >= state.rows) sy = 0;
+        } else if (sy < 0 || sy >= state.rows) {
+          continue;
+        }
         const cell = sy * state.columns + sx;
         if (!isFluid(cell)) continue;
         const weight = (ox ? tx : 1 - tx) * (oy ? ty : 1 - ty);
@@ -2138,6 +2252,33 @@
     }
   }
 
+  function edgeCell(edge, offset, inset, columns, rows) {
+    if (edge === "top") return inset * columns + offset;
+    if (edge === "bottom") return (rows - 1 - inset) * columns + offset;
+    if (edge === "left") return offset * columns + inset;
+    return offset * columns + columns - 1 - inset;
+  }
+
+  function cellIsOnEdge(x, y, edge, columns, rows) {
+    if (edge === "top") return y === 0;
+    if (edge === "bottom") return y === rows - 1;
+    if (edge === "left") return x === 0;
+    return x === columns - 1;
+  }
+
+  function aerodynamicInletVelocity(state, x, y, ramp, speed) {
+    const transverse = state.axis === "y" ? x / state.columns : y / state.rows;
+    const perturbation = ramp * (
+      0.0045 * Math.sin(transverse * TAU * 3 + state.step * 0.035)
+        + 0.002 * Math.sin(transverse * TAU * 7 - state.step * 0.019)
+    );
+    const tangent = { x: state.propagationVector.y, y: -state.propagationVector.x };
+    return {
+      x: state.propagationVector.x * speed + tangent.x * perturbation,
+      y: state.propagationVector.y * speed + tangent.y * perturbation
+    };
+  }
+
   function aerodynamicsState(mask, w, h, seed, progress) {
     const columns = 128;
     const rows = Math.max(54, Math.round(columns * h / w));
@@ -2145,6 +2286,12 @@
     if (!aeroCache || aeroCache.key !== key || progress < aeroCache.progress) {
       const cellCount = columns * rows;
       const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
+      const orientation = seededCardinalOrientation(seed, "external-flow-direction");
+      const transverseSpan = orientation.axis === "y" ? columns : rows;
+      const inletCells = Array.from({ length: transverseSpan }, (_, offset) =>
+        edgeCell(orientation.sourceEdge, offset, 0, columns, rows));
+      const outletCells = Array.from({ length: transverseSpan }, (_, offset) =>
+        edgeCell(orientation.oppositeEdge, offset, 0, columns, rows));
       const populations = new Float32Array(cellCount * 9);
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
@@ -2160,6 +2307,15 @@
         rows,
         solid,
         mesh,
+        ...orientation,
+        inletEdge: orientation.sourceEdge,
+        outletEdge: orientation.oppositeEdge,
+        flowDirection: orientation.direction,
+        transverseSpan,
+        periodicX: orientation.axis === "y",
+        periodicY: orientation.axis === "x",
+        inletCells,
+        outletCells,
         streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
         nextPopulations: new Float32Array(populations.length),
@@ -2182,28 +2338,32 @@
       advanceLbm(aeroCache, {
         relaxationTime,
         isFluid: (cell) => !aeroCache.solid[cell],
-        periodicX: true,
-        openBoundary: (_x, y) => y === 0 || y === aeroCache.rows - 1,
-        velocityOverride: (x, y) => y === 0 ? {
-          x: ramp * (
-            0.0045 * Math.sin(x / aeroCache.columns * TAU * 3 + aeroCache.step * 0.035)
-              + 0.002 * Math.sin(x / aeroCache.columns * TAU * 7 - aeroCache.step * 0.019)
-          ),
-          y: inletVelocity,
-          density: 1
-        } : null,
+        periodicX: aeroCache.periodicX,
+        periodicY: aeroCache.periodicY,
+        openBoundary: (x, y) => cellIsOnEdge(
+          x, y, aeroCache.inletEdge, aeroCache.columns, aeroCache.rows
+        ) || cellIsOnEdge(x, y, aeroCache.outletEdge, aeroCache.columns, aeroCache.rows),
+        velocityOverride: (x, y) => {
+          if (!cellIsOnEdge(x, y, aeroCache.inletEdge, aeroCache.columns, aeroCache.rows)) return null;
+          return { ...aerodynamicInletVelocity(aeroCache, x, y, ramp, inletVelocity), density: 1 };
+        },
         applyBoundaries: (next) => {
-          for (let x = 0; x < aeroCache.columns; x += 1) {
-            const inletCell = x;
-            const inletX = ramp * (
-              0.0045 * Math.sin(x / aeroCache.columns * TAU * 3 + aeroCache.step * 0.035)
-                + 0.002 * Math.sin(x / aeroCache.columns * TAU * 7 - aeroCache.step * 0.019)
+          for (let offset = 0; offset < aeroCache.transverseSpan; offset += 1) {
+            const inletCell = edgeCell(
+              aeroCache.inletEdge, offset, 0, aeroCache.columns, aeroCache.rows
             );
+            const inletX = inletCell % aeroCache.columns;
+            const inletY = Math.floor(inletCell / aeroCache.columns);
+            const velocity = aerodynamicInletVelocity(aeroCache, inletX, inletY, ramp, inletVelocity);
             for (let direction = 0; direction < 9; direction += 1) {
-              next[inletCell * 9 + direction] = lbmEquilibrium(direction, 1, inletX, inletVelocity);
+              next[inletCell * 9 + direction] = lbmEquilibrium(direction, 1, velocity.x, velocity.y);
             }
-            const outletCell = (aeroCache.rows - 1) * aeroCache.columns + x;
-            const sourceCell = (aeroCache.rows - 2) * aeroCache.columns + x;
+            const outletCell = edgeCell(
+              aeroCache.outletEdge, offset, 0, aeroCache.columns, aeroCache.rows
+            );
+            const sourceCell = edgeCell(
+              aeroCache.outletEdge, offset, 1, aeroCache.columns, aeroCache.rows
+            );
             for (let direction = 0; direction < 9; direction += 1) {
               next[outletCell * 9 + direction] = next[sourceCell * 9 + direction];
             }
@@ -2232,7 +2392,7 @@
     const swirlLimit = 0.035;
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
       [[0, rgba(COLORS.rampLow, 0.5)], [0.5, rgba(COLORS.rampNeutral, 0.05)], [1, rgba(COLORS.rampHigh, 0.54)]],
-      "Speed also brightens the field");
+      `${state.inletEdge.toUpperCase()} → ${state.outletEdge.toUpperCase()} flow · Speed also brightens the field`);
     prepareScene(env, "aerodynamics");
 
     const neutral = rgbChannels(COLORS.rampNeutral);
@@ -2240,15 +2400,19 @@
     const negative = rgbChannels(COLORS.rampLow);
     const { canvas: fieldCanvas, context: fieldContext, image } = lbmRaster(state);
     ctx.save();
-    for (let y = 1; y < state.rows - 1; y += 1) {
+    const firstRow = state.periodicY ? 0 : 1;
+    const lastRow = state.periodicY ? state.rows : state.rows - 1;
+    const firstColumn = state.periodicX ? 0 : 1;
+    const lastColumn = state.periodicX ? state.columns : state.columns - 1;
+    for (let y = firstRow; y < lastRow; y += 1) {
       const row = y * state.columns;
-      for (let x = 0; x < state.columns; x += 1) {
+      for (let x = firstColumn; x < lastColumn; x += 1) {
         const cell = row + x;
         if (state.solid[cell]) continue;
-        const west = row + (x + state.columns - 1) % state.columns;
-        const east = row + (x + 1) % state.columns;
-        const north = cell - state.columns;
-        const south = cell + state.columns;
+        const west = row + (state.periodicX ? (x + state.columns - 1) % state.columns : x - 1);
+        const east = row + (state.periodicX ? (x + 1) % state.columns : x + 1);
+        const north = (state.periodicY ? (y + state.rows - 1) % state.rows : y - 1) * state.columns + x;
+        const south = (state.periodicY ? (y + 1) % state.rows : y + 1) * state.columns + x;
         const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
           - (state.velocityX[south] - state.velocityX[north]));
         maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
@@ -2267,28 +2431,65 @@
     if (!env.sharedRim && !env.edgeContinuity) {
       strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.38));
     }
-    const streamlineSeeds = Array.from({ length: 27 }, (_, index) => ({
-      x: (index + 0.5) / 27 * w,
-      y: 2
-    }));
-    const sampleVelocity = (x, y) => sampleLbmVelocity(state, x, y, w, h, (cell) => !state.solid[cell], true);
+    const streamlineSeeds = Array.from({ length: 27 }, (_, index) => {
+      const transverse = (index + 0.5) / 27;
+      if (state.inletEdge === "top") return { x: transverse * w, y: 2 };
+      if (state.inletEdge === "bottom") return { x: transverse * w, y: h - 2 };
+      if (state.inletEdge === "left") return { x: 2, y: transverse * h };
+      return { x: w - 2, y: transverse * h };
+    });
+    const sampleVelocity = (x, y) => sampleLbmVelocity(
+      state, x, y, w, h, (cell) => !state.solid[cell], state.periodicX, state.periodicY
+    );
     const endings = { bottom: 0, top: 0, left: 0, right: 0, wall: 0, slow: 0, recirculation: 0, unavailable: 0, budget: 0 };
     state.streamlineVisits.fill(0);
     NumeralGeometry.trace(ctx, mask.contours, w, h, true);
     ctx.clip("evenodd");
-    drawIntegralCurves(ctx, streamlineSeeds, sampleVelocity, {
-      trace: (start, index) => {
-        const result = traceAerodynamicStreamline(start, state, sampleVelocity,
-          { w, h, cellWidth, cellHeight }, state.streamlineVisits, index + 1);
-        endings[result.outlet] += 1;
-        return result.points;
-      },
-      lineWidth: 0.8,
-      strokeStyle: (index) => index % 6 === 0 ? rgba(COLORS.rampNeutral, 0.42) : rgba(COLORS.paper, 0.16)
-    });
-    simulationTelemetry.aerodynamics = { streamlineSeedCount: streamlineSeeds.length, streamlineEndings: endings };
+    ctx.lineWidth = 0.8;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (let index = 0; index < streamlineSeeds.length; index += 1) {
+      const result = traceAerodynamicStreamline(streamlineSeeds[index], state, sampleVelocity,
+        { w, h, cellWidth, cellHeight }, state.streamlineVisits, index + 1);
+      endings[result.outlet] += 1;
+      ctx.strokeStyle = index % 6 === 0 ? rgba(COLORS.rampNeutral, 0.42) : rgba(COLORS.paper, 0.16);
+      for (const segment of result.segments) {
+        if (segment.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(segment[0].x, segment[0].y);
+        for (let point = 1; point < segment.length - 1; point += 1) {
+          const midpointX = (segment[point].x + segment[point + 1].x) * 0.5;
+          const midpointY = (segment[point].y + segment[point + 1].y) * 0.5;
+          ctx.quadraticCurveTo(segment[point].x, segment[point].y, midpointX, midpointY);
+        }
+        const last = segment[segment.length - 1];
+        ctx.lineTo(last.x, last.y);
+        ctx.stroke();
+      }
+    }
+    const meanNormalVelocity = (cells) => cells.reduce((sum, cell) => sum
+      + state.velocityX[cell] * state.propagationVector.x
+      + state.velocityY[cell] * state.propagationVector.y, 0) / Math.max(1, cells.length);
+    simulationTelemetry.aerodynamics = {
+      directionPolicy: "seeded-cardinal-edge-per-minute",
+      directionIndex: state.directionIndex,
+      directionSelectionSeed: state.orientationSelectionSeed,
+      flowDirection: state.flowDirection,
+      inletEdge: state.inletEdge,
+      outletEdge: state.outletEdge,
+      propagationAxis: state.propagationAxis,
+      propagationVector: state.propagationVector,
+      periodicAxes: { x: state.periodicX, y: state.periodicY },
+      inletProbeCellCount: state.inletCells.length,
+      outletProbeCellCount: state.outletCells.length,
+      inletMeanNormalVelocity: meanNormalVelocity(state.inletCells),
+      outletMeanNormalVelocity: meanNormalVelocity(state.outletCells),
+      streamlineSeedCount: streamlineSeeds.length,
+      streamlineEndings: endings,
+      maximumVorticity
+    };
     ctx.restore();
-    return `D2Q9 LATTICE–BOLTZMANN · TOP → BOTTOM · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
+    return `D2Q9 LATTICE–BOLTZMANN · ${state.inletEdge.toUpperCase()} → ${state.outletEdge.toUpperCase()} · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
   function manifoldWalls(active, columns, rows, cellWidth, cellHeight) {
@@ -5883,6 +6084,14 @@
     });
   }
 
+  function drawPlasticPress(env) {
+    prepareScene(env, "plasticpress");
+    const { values, readout, legend } = globalThis.PlasticPress.draw(env, COLORS);
+    env.legend = legend;
+    simulationTelemetry.plasticpress = values;
+    return readout;
+  }
+
   const DRAWERS = Object.freeze({
     thermal: drawThermal,
     thermalfield: drawThermalField,
@@ -5915,7 +6124,8 @@
     softseismic: drawShakeTable,
     granular: drawGranular,
     granularflow: drawGranularFlow,
-    electrostatics: drawElectrostatics
+    electrostatics: drawElectrostatics,
+    plasticpress: drawPlasticPress
   });
 
   const missingDrawers = MODES.filter(mode => typeof DRAWERS[mode] !== "function");
