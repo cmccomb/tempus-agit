@@ -5966,6 +5966,14 @@
     });
   }
 
+  function drawPlasticPress(env) {
+    prepareScene(env, "plasticpress");
+    const { values, readout, legend } = globalThis.PlasticPress.draw(env, COLORS);
+    env.legend = legend;
+    simulationTelemetry.plasticpress = values;
+    return readout;
+  }
+
   const DRAWERS = Object.freeze({
     thermal: drawThermal,
     thermalfield: drawThermalField,
@@ -5998,7 +6006,8 @@
     softseismic: drawShakeTable,
     granular: drawGranular,
     granularflow: drawGranularFlow,
-    electrostatics: drawElectrostatics
+    electrostatics: drawElectrostatics,
+    plasticpress: drawPlasticPress
   });
 
   const missingDrawers = MODES.filter(mode => typeof DRAWERS[mode] !== "function");

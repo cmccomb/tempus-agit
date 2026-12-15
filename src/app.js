@@ -774,6 +774,13 @@
       label = "OPEN INTERFACE";
       measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
     }
+    const press = mode === "plasticpress" ? Simulations.getTelemetry(mode) : null;
+    if (press) {
+      label = press.phase === "LOADING" ? "SIDE-RAM LOAD"
+        : press.phase === "ELASTIC UNLOADING" ? "SIDE-RAM RELEASE" : "HORIZONTAL SET";
+      measuredPercent = press.phase === "PERMANENT SET"
+        ? press.permanentShorteningPercent : press.loadFraction * 100;
+    }
     phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
     elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
     technicalReadout.hidden = !technical;

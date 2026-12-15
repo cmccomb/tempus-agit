@@ -626,6 +626,32 @@ try {
   }
   console.log("structural", JSON.stringify(structural));
 
+  const pressLoaded = await visit("plasticpress", 0.55);
+  const pressReleaseStart = await visit("plasticpress", 0.84);
+  const pressLifting = await visit("plasticpress", 0.92);
+  const pressReleased = await visit("plasticpress", 1);
+  if (pressLoaded.constitutiveModel !== "one-dimensional-bilinear-isotropic-hardening-return-map"
+      || pressLoaded.loadingAxis !== "horizontal-x"
+      || pressLoaded.ramSide !== "left" || pressLoaded.reactionSide !== "right"
+      || pressLoaded.fixtureArrangement !== "ganged-side-platens-per-authored-contour"
+      || pressLoaded.contactNodeCount < 8 || pressLoaded.contactArrowCount < 4
+      || pressLoaded.contactResultantN <= 0 || pressLoaded.reactionResultantN <= 0
+      || Math.abs(pressLoaded.forceBalanceResidualN) > 1e-8
+      || pressLoaded.equivalentPlasticStrain <= 0.05
+      || pressReleaseStart.stressMPa !== 0 || pressReleaseStart.contactResultantN !== 0
+      || pressReleaseStart.ramRetractionFraction !== 0 || pressReleaseStart.apparatus.releasedGap !== 0
+      || pressLifting.stressMPa !== 0 || pressLifting.contactResultantN !== 0
+      || pressLifting.ramRetractionFraction <= 0
+      || pressLifting.ramRetractionFraction >= pressReleased.ramRetractionFraction
+      || pressLifting.apparatus.releasedGap <= 0
+      || pressLifting.apparatus.releasedGap >= pressReleased.apparatus.releasedGap
+      || pressReleased.phase !== "PERMANENT SET" || pressReleased.stressMPa !== 0
+      || pressReleased.contactNodeCount !== 0 || pressReleased.contactResultantN !== 0
+      || pressReleased.residualStrain <= 0.05 || pressReleased.maximumDisplacementPx <= 8) {
+    throw new Error(`The horizontal hydraulic press must distribute balanced side contact, retract continuously, and retain unloaded plastic deformation: ${JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased })}`);
+  }
+  console.log("plasticpress", JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased }));
+
   const electrostaticZero = await visit("electrostatics", 0);
   const electrostaticMid = await visit("electrostatics", 0.35);
   const electrostaticLate = await visit("electrostatics", 0.9);
