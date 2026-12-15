@@ -54,25 +54,80 @@ try {
     return telemetry;
   };
 
-  for (const [width, height, clock, phase, minimumBottom, sideExits] of [
-    [2240, 1260, "17:03", 1, 22, 0],
-    [1280, 720, "14:48", 1, 22, 0],
-    [640, 380, "08:08", 1, 25, 0],
-    [640, 380, "17:03", 0.6, 25, 0]
-  ]) {
-    await page.setViewportSize({ width, height });
-    const { streamlineSeedCount, streamlineEndings, meshRendering } = await visit("aerodynamics", phase, clock);
-    if (meshRendering !== "single-pass-conforming-volume-union") {
-      throw new Error("Aerodynamic colors must be interpolated across the lattice, then clipped to the conforming domain");
-    }
-    if (streamlineSeedCount !== 27 || streamlineEndings.bottom < minimumBottom
-        || streamlineEndings.left + streamlineEndings.right !== sideExits || streamlineEndings.budget !== 0
-        || Object.values(streamlineEndings).reduce((sum, count) => sum + count, 0) !== streamlineSeedCount) {
-      throw new Error(`Aerodynamic streamlines failed to follow visible outlets at ${width} × ${height}`);
-    }
-    console.log(`aerodynamics ${width} × ${height}, ${clock}: ${JSON.stringify(streamlineEndings)}`);
-  }
+  const aerodynamicDirectionFixtures = [
+    { clock: "00:00", inlet: "bottom", outlet: "top", direction: "upward", vector: { x: 0, y: -1 } },
+    { clock: "00:01", inlet: "right", outlet: "left", direction: "leftward", vector: { x: -1, y: 0 } },
+    { clock: "00:04", inlet: "left", outlet: "right", direction: "rightward", vector: { x: 1, y: 0 } },
+    { clock: "00:07", inlet: "top", outlet: "bottom", direction: "downward", vector: { x: 0, y: 1 } }
+  ];
+  const aerodynamicInlets = new Set();
   await page.setViewportSize({ width: 1280, height: 720 });
+  for (const fixture of aerodynamicDirectionFixtures) {
+    const active = await visit("aerodynamics", 1, fixture.clock);
+    aerodynamicInlets.add(active.inletEdge);
+    const edgeEndings = ["top", "right", "bottom", "left"];
+    const wrongEdgeEndings = edgeEndings.filter(edge => edge !== fixture.outlet)
+      .reduce((sum, edge) => sum + active.streamlineEndings[edge], 0);
+    const endingCount = Object.values(active.streamlineEndings).reduce((sum, count) => sum + count, 0);
+    const expectsPeriodicX = fixture.vector.y !== 0;
+    if (active.meshRendering !== "single-pass-conforming-volume-union"
+      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
+      || active.inletEdge !== fixture.inlet
+      || active.outletEdge !== fixture.outlet
+      || active.flowDirection !== fixture.direction
+      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
+      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
+      || active.periodicAxes.x !== expectsPeriodicX
+      || active.periodicAxes.y === expectsPeriodicX
+      || active.inletProbeCellCount <= 0
+      || active.inletProbeCellCount !== active.outletProbeCellCount
+      || active.inletMeanNormalVelocity < 0.06
+      || active.outletMeanNormalVelocity < 0.04
+      || active.maximumVorticity <= 0
+      || active.streamlineSeedCount !== 27
+      || active.streamlineEndings[fixture.outlet] < 25
+      || wrongEdgeEndings !== 0
+      || active.streamlineEndings.budget !== 0
+      || active.streamlineEndings.unavailable !== 0
+      || endingCount !== active.streamlineSeedCount) {
+      throw new Error(`Aerodynamic ${fixture.direction} flow is incoherent: ${JSON.stringify(active)}`);
+    }
+    console.log(`aerodynamics ${fixture.inlet} → ${fixture.outlet}: ${JSON.stringify(active.streamlineEndings)}`);
+  }
+  if (aerodynamicInlets.size !== 4) throw new Error("Aerodynamics must exercise every seeded cardinal inlet");
+
+  const aerodynamicReplayStart = Date.parse("2026-01-01T00:04:00-05:00");
+  const replayStart = encodeURIComponent(new Date(aerodynamicReplayStart).toISOString());
+  await page.goto(
+    `http://127.0.0.1:${port}/?mode=aerodynamics&start=${replayStart}&rate=0.000001&view=technical&ui=0`,
+    { waitUntil: "networkidle", timeout: 180_000 }
+  );
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 180_000 });
+  const captureAerodynamics = async seconds => {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), aerodynamicReplayStart + seconds * 1000);
+    return page.evaluate(() => window.ChronoSimulations.getTelemetry("aerodynamics"));
+  };
+  const firstForward = await captureAerodynamics(54);
+  const backward = await captureAerodynamics(12);
+  const replayedForward = await captureAerodynamics(54);
+  const aerodynamicReplaySnapshot = telemetry => JSON.stringify({
+    directionSelectionSeed: telemetry.directionSelectionSeed,
+    flowDirection: telemetry.flowDirection,
+    inletEdge: telemetry.inletEdge,
+    outletEdge: telemetry.outletEdge,
+    propagationVector: telemetry.propagationVector,
+    periodicAxes: telemetry.periodicAxes,
+    inletMeanNormalVelocity: telemetry.inletMeanNormalVelocity,
+    outletMeanNormalVelocity: telemetry.outletMeanNormalVelocity,
+    maximumVorticity: telemetry.maximumVorticity,
+    streamlineEndings: telemetry.streamlineEndings
+  });
+  if (backward.inletEdge !== firstForward.inletEdge
+    || backward.inletMeanNormalVelocity >= firstForward.inletMeanNormalVelocity
+    || aerodynamicReplaySnapshot(replayedForward) !== aerodynamicReplaySnapshot(firstForward)) {
+    throw new Error("Aerodynamics must replay identically after a backward seek");
+  }
+  console.log("aerodynamics backward seek replays the seeded flow field");
 
   for (const [width, height] of [[640, 380], [1280, 720], [2560, 720]]) {
     await page.setViewportSize({ width, height });
