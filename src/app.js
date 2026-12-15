@@ -108,8 +108,8 @@
   }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
-    if (window.__tempusNativeScreenSaver) {
-      window.__tempusAdvanceScreenSaver = (displayTimeMs) => {
+    if (window.__tempusNativeDisplayLink || window.__tempusNativeScreenSaver) {
+      const advanceNativeFrame = (displayTimeMs) => {
         const displayTick = Number(displayTimeMs);
         let frameTime = performance.now();
         if (Number.isFinite(displayTick)) {
@@ -119,6 +119,8 @@
         frame(frameTime);
         return renderedFrames;
       };
+      window.__tempusAdvanceNativeFrame = advanceNativeFrame;
+      if (window.__tempusNativeScreenSaver) window.__tempusAdvanceScreenSaver = advanceNativeFrame;
       return;
     }
     requestAnimationFrame(animate);

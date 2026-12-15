@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 require("../src/numeral-curves.js");
+require("../src/numeral-geometry.js");
 const snake = require("../src/numeral-snake.js");
 require("../src/core.js");
 const transitions = require("../src/transitions.js");
@@ -68,6 +69,57 @@ test("fractional arc-length playback advances the snake head without sample-step
     const head = snake.poseAt(plan, 0.2 + frame / 120 * 0.6).head;
     assert.ok(Math.hypot(head.x - previous.x, head.y - previous.y) < 14);
     previous = head;
+  }
+});
+
+test("18:39 to 18:40 reaches the four's exact steady slot before the terminal handoff", () => {
+  const size = 360;
+  const baseline = 620;
+  const advance = 825 * size / ChronoNumeralCurves.unitsPerEm;
+  const gap = 180 * size / ChronoNumeralCurves.unitsPerEm;
+  const slots = text => {
+    let left = 100;
+    let index = 0;
+    return Array.from(text, char => {
+      const width = char === " " ? gap : advance;
+      const slot = { char, left, right: left + width, index: char === " " ? null : index++ };
+      left += width;
+      return slot;
+    });
+  };
+  const source = { text: "18 39", fontSize: size, baseline, slots: slots("18 39") };
+  const target = { text: "18 40", fontSize: size, baseline, slots: slots("18 40") };
+  const plan = snake.planDigits(source, target).find(item => item.fromChar === "3" && item.toChar === "4");
+  assert.ok(plan);
+  const pose = snake.poseAt(plan, 1 - 1e-9);
+  const contour = NumeralGeometry.contours([plan.targetSlot], size, baseline).flat();
+  const centerX = points => {
+    const xs = points.map(point => point.x);
+    return (Math.min(...xs) + Math.max(...xs)) / 2;
+  };
+
+  assert.ok(Math.abs(centerX(pose.body) - centerX(contour)) < 0.01,
+    `terminal four was offset by ${centerX(pose.body) - centerX(contour)} px`);
+});
+
+test("every snake endpoint uses its authored numeral's horizontal registration", () => {
+  const size = ChronoNumeralCurves.unitsPerEm;
+  const baseline = 920;
+  const bounds = points => {
+    const xs = points.map(point => point.x);
+    return { left: Math.min(...xs), right: Math.max(...xs) };
+  };
+  for (let digit = 0; digit < 10; digit++) {
+    const from = String((digit + 9) % 10);
+    const to = String(digit);
+    const slot = char => ({ char, left: 100, right: 925, index: 0 });
+    const source = { fontSize: size, baseline, slots: [slot(from)] };
+    const target = { fontSize: size, baseline, slots: [slot(to)] };
+    const pose = snake.poseAt(snake.planDigits(source, target)[0], 1 - 1e-9);
+    const poseBounds = bounds([...pose.body, ...(pose.branch || [])]);
+    const contourBounds = bounds(NumeralGeometry.contours(target.slots, size, baseline).flat());
+    assert.ok(Math.abs((poseBounds.left + poseBounds.right)
+      - (contourBounds.left + contourBounds.right)) < 0.11, `digit ${to} endpoint drifted`);
   }
 });
 

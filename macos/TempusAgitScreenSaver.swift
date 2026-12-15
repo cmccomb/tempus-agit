@@ -9,7 +9,7 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
     private let logger = Logger(subsystem: "com.mccomb.tempusagit.saver", category: "playback")
     private var webView: WKWebView?
     private var nextProbe = TimeInterval.zero
-    private var frameInFlight = false
+    private var frameBuffer: LatestFrameBuffer<DisplayFrameTick>?
     private var lastDisplayTick = -TimeInterval.infinity
     private var stopDisplayLink: (() -> Void)?
     private var setDisplayLinkRate: ((Bool) -> Void)?
@@ -69,6 +69,13 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
         view.underPageBackgroundColor = .clear
         addSubview(view)
         webView = view
+        frameBuffer = LatestFrameBuffer { [weak self, weak view] tick, completion in
+            guard let self, let view, self.webView === view else {
+                completion()
+                return
+            }
+            self.renderFrame(tick, in: view, completion: completion)
+        }
         nextProbe = ProcessInfo.processInfo.systemUptime + 2
         logger.notice("started preview=\(self.isPreview, privacy: .public)")
         view.loadFileURL(pageURL, allowingReadAccessTo: webRoot)
@@ -106,13 +113,21 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
     }
 
     private func advanceFrame(at now: TimeInterval, source: String = "timer") {
-        guard !frameInFlight, let view = webView else { return }
-        let sample = now >= nextProbe
-        if sample { nextProbe = now + 15 }
+        frameBuffer?.submit(DisplayFrameTick(timestamp: now, source: source))
+    }
+
+    private func renderFrame(
+        _ tick: DisplayFrameTick,
+        in view: WKWebView,
+        completion: @escaping () -> Void
+    ) {
+        let sample = tick.timestamp >= nextProbe
+        if sample { nextProbe = tick.timestamp + 15 }
         // The legacy view bridge can throttle WebKit's display-link callbacks
-        // even while ScreenSaverEngine is calling us at its normal cadence.
-        // Keep only one frame in flight so an expensive render cannot queue stale work.
-        let timestamp = now * 1_000
+        // even while ScreenSaverEngine is calling us at its normal cadence. A
+        // one-entry latest-tick buffer fills the avoidable gap after a slow
+        // frame without ever building a stale queue.
+        let timestamp = tick.timestamp * 1_000
         let script = sample ? """
             (() => {
               const frames = window.__tempusAdvanceScreenSaver?.(\(timestamp));
@@ -123,10 +138,9 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
                        digitTransition: data?.digitTransition === 'snake' };
             })();
             """ : "(() => { window.__tempusAdvanceScreenSaver?.(\(timestamp)); return document.body?.dataset?.digitTransition === 'snake'; })()"
-        frameInFlight = true
         view.evaluateJavaScript(script) { [weak self, weak view] result, error in
+            defer { completion() }
             guard let self, let view, self.webView === view else { return }
-            self.frameInFlight = false
             let digitTransition = (result as? Bool)
                 ?? ((result as? [String: Any])?["digitTransition"] as? Bool)
                 ?? false
@@ -139,7 +153,7 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
                 let width = frame["width"] as? Int ?? 0
                 let height = frame["height"] as? Int ?? 0
                 let frames = frame["frames"] as? Int ?? 0
-                self.logger.notice("frame clock=\(clock, privacy: .public) mode=\(mode, privacy: .public) stamp=\(stamp, privacy: .public) canvas=\(width, privacy: .public)x\(height, privacy: .public) frames=\(frames, privacy: .public) source=\(source, privacy: .public)")
+                self.logger.notice("frame clock=\(clock, privacy: .public) mode=\(mode, privacy: .public) stamp=\(stamp, privacy: .public) canvas=\(width, privacy: .public)x\(height, privacy: .public) frames=\(frames, privacy: .public) source=\(tick.source, privacy: .public)")
             } else if let error {
                 self.logger.error("frame probe failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -150,13 +164,14 @@ public final class TempusAgitScreenSaverView: ScreenSaverView, WKNavigationDeleg
         stopDisplayLink?()
         stopDisplayLink = nil
         setDisplayLinkRate = nil
+        frameBuffer?.cancel()
+        frameBuffer = nil
         lastDisplayTick = -.infinity
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "playback")
         webView?.navigationDelegate = nil
         webView?.stopLoading()
         webView?.removeFromSuperview()
         webView = nil
-        frameInFlight = false
         super.stopAnimation()
     }
 

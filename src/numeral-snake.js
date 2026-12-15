@@ -6,12 +6,12 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Curves) {
   "use strict";
 
-  const { centerlines, strokeWidth, unitsPerEm } = Curves;
-  const FONT_X = 35;
+  const { centerlines, digits, strokeWidth, unitsPerEm } = Curves;
   const FONT_ASCENT = 920;
   const SPACING = 7;
   const prototypeCache = new Map();
   const pathCache = new Map();
+  const registrationCache = new Map();
   const mix = (a, b, t) => a + (b - a) * t;
   const clamp = value => Math.max(0, Math.min(1, value));
   const smooth = value => { const x = clamp(value); return x * x * (3 - 2 * x); };
@@ -80,6 +80,25 @@
   function pathsFor(char) {
     if (!pathCache.has(char)) pathCache.set(char, centerlines[char].map(sample));
     return pathCache.get(char);
+  }
+
+  function horizontalRegistration(char) {
+    if (registrationCache.has(char)) return registrationCache.get(char);
+    const centerline = pathsFor(char).flat();
+    const outline = digits[char].flatMap(sample);
+    const extent = points => points.reduce((bounds, point) => ({
+      left: Math.min(bounds.left, point.x),
+      right: Math.max(bounds.right, point.x)
+    }), { left: Infinity, right: -Infinity });
+    const pathBounds = extent(centerline);
+    const outlineBounds = extent(outline);
+    // The centerlines and authored outlines have digit-specific side bearings.
+    // Register their horizontal centers so the final moving stroke already
+    // occupies the exact steady slot before the outline representation takes over.
+    const registration = (outlineBounds.left + outlineBounds.right
+      - pathBounds.left - pathBounds.right) / 2;
+    registrationCache.set(char, registration);
+    return registration;
   }
 
   function stitch(a, b) {
@@ -186,10 +205,10 @@
     });
   }
 
-  function mapPoints(points, left, size, baseline) {
+  function mapPoints(points, left, size, baseline, registration) {
     const scale = size / unitsPerEm;
     return points.map(point => ({
-      x: left + (point.x + FONT_X) * scale,
+      x: left + (point.x + registration) * scale,
       y: baseline - (FONT_ASCENT - point.y) * scale
     }));
   }
@@ -199,6 +218,8 @@
       fromChar, toChar, sourceSlot, targetSlot,
       sourceSize: source.fontSize, targetSize: target.fontSize,
       sourceBaseline: source.baseline, targetBaseline: target.baseline,
+      sourceRegistration: horizontalRegistration(fromChar),
+      targetRegistration: horizontalRegistration(toChar),
       prototype: fromChar === toChar ? null : prototypePlan(fromChar, toChar)
     };
   }
@@ -208,6 +229,7 @@
     const left = mix(plan.sourceSlot.left, plan.targetSlot.left, p);
     const size = mix(plan.sourceSize, plan.targetSize, p);
     const baseline = mix(plan.sourceBaseline, plan.targetBaseline, p);
+    const registration = mix(plan.sourceRegistration, plan.targetRegistration, p);
     let body;
     if (!plan.prototype) body = mainPath(plan.fromChar);
     else {
@@ -224,10 +246,10 @@
       const count = Math.round(amount * authored.length);
       if (count > 1) branch = authored.slice(0, count);
     }
-    const mapped = mapPoints(body, left, size, baseline);
+    const mapped = mapPoints(body, left, size, baseline, registration);
     return {
       body: mapped,
-      branch: branch ? mapPoints(branch, left, size, baseline) : null,
+      branch: branch ? mapPoints(branch, left, size, baseline, registration) : null,
       head: plan.prototype ? mapped.at(-1) : null,
       strokeWidth: strokeWidth * size / unitsPerEm
     };
@@ -259,5 +281,6 @@
     else if (typeof setTimeout === "function") setTimeout(() => run(null), 20);
   }
 
-  return { branchPath, collisionCost, mainPath, planDigits, poseAt, prewarm, prototypePlan, resample, stitch };
+  return { branchPath, collisionCost, horizontalRegistration, mainPath, planDigits, poseAt, prewarm,
+    prototypePlan, resample, stitch };
 });

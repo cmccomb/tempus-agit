@@ -14,7 +14,8 @@ mkdir -p "$bundle/Contents/MacOS" "$resources/fonts/tempus-round" "$resources/sr
 for architecture in arm64 x86_64; do
   xcrun swiftc -target "$architecture-apple-macosx13.0" -parse-as-library -emit-library \
     -Xlinker -bundle -framework ScreenSaver -framework WebKit \
-    -o "$stage/TempusAgitScreenSaver-$architecture" "$repo/macos/TempusAgitScreenSaver.swift"
+    -o "$stage/TempusAgitScreenSaver-$architecture" \
+    "$repo/macos/LatestFrameBuffer.swift" "$repo/macos/TempusAgitScreenSaver.swift"
 done
 lipo -create "$stage"/TempusAgitScreenSaver-* -output "$bundle/Contents/MacOS/TempusAgitScreenSaver"
 cp "$repo/macos/ScreenSaver-Info.plist" "$bundle/Contents/Info.plist"
