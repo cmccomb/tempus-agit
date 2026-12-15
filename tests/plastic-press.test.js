@@ -9,7 +9,7 @@ test("bilinear return mapping yields and retains plastic strain after elastic un
   assert.equal(elastic.plasticStrain, 0);
   assert.equal(elastic.stressMPa, 11);
 
-  const peak = Press.materialResponse(0.58);
+  const peak = Press.materialResponse(Press.LOAD_END);
   const released = Press.materialResponse(1);
   assert.equal(peak.yielded, true);
   assert.ok(peak.stressMPa > Press.MATERIAL.yieldStressMPa);
@@ -22,8 +22,8 @@ test("bilinear return mapping yields and retains plastic strain after elastic un
 });
 
 test("unloading follows the elastic modulus without changing accumulated plastic strain", () => {
-  const peak = Press.materialResponse(0.58);
-  const unloading = Press.materialResponse(0.71);
+  const peak = Press.materialResponse(Press.LOAD_END);
+  const unloading = Press.materialResponse(0.73);
   assert.equal(unloading.phase, "ELASTIC UNLOADING");
   assert.equal(unloading.plasticStrain, peak.plasticStrain);
   assert.ok(unloading.stressMPa > 0 && unloading.stressMPa < peak.stressMPa);
@@ -34,7 +34,7 @@ test("unloading follows the elastic modulus without changing accumulated plastic
 });
 
 test("the unloaded ram retracts continuously while contact force remains zero", () => {
-  const release = Press.materialResponse(0.84);
+  const release = Press.materialResponse(Press.RELEASE_END);
   const lifting = Press.materialResponse(0.92);
   const clear = Press.materialResponse(1);
   assert.equal(release.stressMPa, 0);
@@ -43,6 +43,43 @@ test("the unloaded ram retracts continuously while contact force remains zero", 
   assert.equal(release.ramRetractionFraction, 0);
   assert.ok(lifting.ramRetractionFraction > 0 && lifting.ramRetractionFraction < 1);
   assert.equal(clear.ramRetractionFraction, 1);
+});
+
+test("the platens close the row gaps before material compression begins", () => {
+  const initial = Press.materialResponse(0);
+  const sliding = Press.materialResponse(Press.ASSEMBLY_END * 0.5);
+  const packed = Press.materialResponse(Press.ASSEMBLY_END);
+  const compressing = Press.materialResponse((Press.ASSEMBLY_END + Press.LOAD_END) * 0.5);
+  assert.equal(initial.phase, "ROW ASSEMBLY");
+  assert.equal(initial.assemblyFraction, 0);
+  assert.equal(initial.totalStrain, 0);
+  assert.ok(sliding.assemblyFraction > 0 && sliding.assemblyFraction < 1);
+  assert.equal(sliding.totalStrain, 0);
+  assert.equal(packed.assemblyFraction, 1);
+  assert.equal(packed.totalStrain, 0);
+  assert.equal(compressing.phase, "ROW COMPRESSION");
+  assert.equal(compressing.assemblyFraction, 1);
+  assert.ok(compressing.totalStrain > 0);
+});
+
+test("packing layout preserves one row center while closing every inter-numeral gap", () => {
+  const regions = [
+    { left: 0, right: 20, top: 0, bottom: 50 },
+    { left: 32, right: 52, top: 2, bottom: 52 },
+    { left: 65, right: 90, top: -1, bottom: 49 },
+    { left: 104, right: 126, top: 1, bottom: 51 }
+  ];
+  const row = Press.packingLayout(regions, 5);
+  assert.equal(row.regions.length, 4);
+  assert.deepEqual(row.initialGaps, [12, 13, 14]);
+  assert.ok(row.targetGap < Math.min(...row.initialGaps));
+  assert.ok(row.packedWidth < row.initialWidth);
+  assert.ok(Math.abs((row.regions[0].targetLeft + row.regions.at(-1).targetRight) * 0.5
+    - row.centerX) < 1e-12);
+  for (let index = 1; index < row.regions.length; index++) {
+    assert.ok(Math.abs(row.regions[index].targetLeft
+      - row.regions[index - 1].targetRight - row.targetGap) < 1e-12);
+  }
 });
 
 test("vertical tributary-width contact forces are distributed across side nodes and balance the anvil", () => {
@@ -75,11 +112,14 @@ test("vertical tributary-width contact forces are distributed across side nodes 
 test("released material keeps its horizontal shortening and transverse barreling", () => {
   const response = Press.materialResponse(1);
   const region = { left: 0, right: 200, top: 0, bottom: 100 };
-  const left = Press.deformation(region, response, 0, 50);
-  const middle = Press.deformation(region, response, 100, 100);
-  const right = Press.deformation(region, response, 200, 50);
-  assert.ok(left.dx > 12);
+  const entry = { region, packDx: 0 };
+  const row = { centerX: 100, packedWidth: 200, top: 0, bottom: 100 };
+  const left = Press.deformation(entry, row, response, 0, 50);
+  const middle = Press.deformation(entry, row, response, 100, 100);
+  const right = Press.deformation(entry, row, response, 200, 50);
+  assert.ok(left.dx > 6);
   assert.ok(middle.dy > 2);
-  assert.equal(right.dx, 0);
+  assert.ok(right.dx < -6);
+  assert.ok(Math.abs(left.dx + right.dx) < 1e-12);
   assert.equal(response.stressMPa, 0);
 });

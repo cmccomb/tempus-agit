@@ -47,7 +47,7 @@ const solverSignatures = {
   granular: "2D HARD-DISK DEM",
   granularflow: "EXTERNAL 2D HARD-DISK DEM",
   electrostatics: "DIRICHLET LAPLACE FIELD",
-  plasticpress: "BILINEAR ELASTOPLASTIC HORIZONTAL HYDRAULIC PRESS"
+  plasticpress: "OPPOSED-PLATEN HORIZONTAL HYDRAULIC PRESS"
 };
 const errors = [];
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
