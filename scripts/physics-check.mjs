@@ -562,8 +562,13 @@ try {
       const samples = await saverPage.evaluate(mode => {
         const start = new Date(2026, 0, 1, 8, 8, 30).getTime();
         const monotonicStart = performance.now();
-        const displayTimes = [0, 16.625, 33.25, 66.5, 83.125];
-        const deliveryTimes = [0, 25, 32, 81, 84];
+        Date.now = () => start;
+        performance.now = () => monotonicStart;
+        window.__tempusAdvanceScreenSaver(0);
+        const runningStart = window.ChronoTransitions.startupDurationMs + 100;
+        const displayTimes = [0, 16.625, 33.25, 66.5, 83.125].map(offset => runningStart + offset);
+        const deliveryTimes = [runningStart, runningStart + 25, runningStart + 32,
+          runningStart + 81, runningStart + 84];
         return displayTimes.map((displayMs, i) => {
           Date.now = () => start + deliveryTimes[i];
           performance.now = () => monotonicStart + deliveryTimes[i];
@@ -572,7 +577,8 @@ try {
         });
       }, mode);
       if (samples.some(({ displayMs, sampledSeconds }) =>
-        !close(sampledSeconds - samples[0].sampledSeconds, displayMs / 1000, 1e-6))) {
+        !close(sampledSeconds - samples[0].sampledSeconds,
+          (displayMs - samples[0].displayMs) / 1000, 1e-6))) {
         throw new Error(`${mode} pose must follow fractional display timestamps through uneven callbacks: ${JSON.stringify(samples)}`);
       }
     }
@@ -581,12 +587,12 @@ try {
   }
 
   // Exercise a real rotating clock and spy on the outline path, not a synthetic morph.
-  const transitionAt = Date.parse("2026-01-01T08:09:55.300-05:00");
+  const transitionBoundary = Date.parse("2026-01-01T08:10:00-05:00");
   for (const closedCounter of [false, true]) {
-    await page.goto(`http://127.0.0.1:${port}/?ui=0&rate=0.000001&start=${new Date(transitionAt - 57_000).toISOString()}`,
+    await page.goto(`http://127.0.0.1:${port}/?ui=0&rate=0.000001&start=${new Date(transitionBoundary - 60_000).toISOString()}`,
       { waitUntil: "networkidle" });
     await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
-    const handoff = await page.evaluate(async ({ start, closedCounter }) => {
+    const handoff = await page.evaluate(async ({ boundary, closedCounter }) => {
       for (const option of document.querySelectorAll('input[name="enabled-mode"]')) {
         option.checked = ["seismic", "optics"].includes(option.value);
       }
@@ -613,8 +619,9 @@ try {
             { x: x + radius, y: y + 4 }, { x: x + radius, y: y - 4 }], ...loops.slice(1)];
         };
       }
-      await window.__chronoCaptureFrame(start - 1);
       const api = window.ChronoTransitions;
+      const start = boundary - api.revealMs;
+      await window.__chronoCaptureFrame(start - 1);
       const paint = api.paint;
       const frames = [];
       api.paint = (ctx, state, elapsed, ...args) => {
@@ -631,13 +638,13 @@ try {
         }
       };
       try {
-        await window.__chronoCaptureFrame(start);
-        await window.__chronoCaptureFrame(start + 2380);
+        await window.__chronoCaptureFrame(start + api.freezeMs + 1);
+        await window.__chronoCaptureFrame(start + api.freezeMs + 2380);
         return [frames.find(frame => frame.phase === "withdraw"), frames.find(frame => frame.phase === "recover")];
       } finally {
         api.paint = paint;
       }
-    }, { start: transitionAt, closedCounter });
+    }, { boundary: transitionBoundary, closedCounter });
     for (const [i, frame] of handoff.entries()) {
       const source = frame?.source;
       if (frame?.from !== "seismic" || frame?.to !== "optics" || !source?.continuum || source.cells
@@ -681,15 +688,37 @@ try {
   }
   console.log("structural", JSON.stringify(structural));
 
-  const pressLoaded = await visit("plasticpress", 0.55);
+  const pressInitial = await visit("plasticpress", 0);
+  const pressSliding = await visit("plasticpress", 0.14);
+  const pressPacked = await visit("plasticpress", 0.28);
+  const pressLoaded = await visit("plasticpress", 0.62);
   const pressReleaseStart = await visit("plasticpress", 0.84);
   const pressLifting = await visit("plasticpress", 0.92);
   const pressReleased = await visit("plasticpress", 1);
   if (pressLoaded.constitutiveModel !== "one-dimensional-bilinear-isotropic-hardening-return-map"
       || pressLoaded.loadingAxis !== "horizontal-x"
       || pressLoaded.ramSide !== "left" || pressLoaded.reactionSide !== "right"
-      || pressLoaded.fixtureArrangement !== "ganged-side-platens-per-authored-contour"
-      || pressLoaded.contactNodeCount < 8 || pressLoaded.contactArrowCount < 4
+      || pressLoaded.fixtureArrangement !== "single-opposed-platen-pair-around-four-numeral-row"
+      || pressLoaded.deformationCoupling !== "rigid-gap-closure-then-row-global-compression"
+      || pressLoaded.numeralCount !== 4 || pressLoaded.fixtures !== 1
+      || pressLoaded.apparatus.platenCount !== 2 || pressLoaded.apparatus.platenPairCount !== 1
+      || pressInitial.phase !== "ROW ASSEMBLY" || pressInitial.assemblyFraction !== 0
+      || pressInitial.stressMPa !== 0 || pressInitial.contactNodeCount !== 0
+      || pressSliding.phase !== "ROW ASSEMBLY"
+      || !(pressSliding.assemblyFraction > 0 && pressSliding.assemblyFraction < 1)
+      || pressSliding.stressMPa !== 0 || pressSliding.contactNodeCount !== 0
+      || pressPacked.assemblyFraction !== 1 || pressPacked.stressMPa !== 0
+      || pressPacked.contactNodeCount !== 0
+      || pressLoaded.packedRowWidthPx >= pressLoaded.initialRowWidthPx
+      || pressLoaded.initialInterDigitGapsPx.length !== 3
+      || !pressLoaded.initialInterDigitGapsPx.every(gap => gap > pressLoaded.packedInterDigitGapPx)
+      || !(pressSliding.apparatus.rightContact - pressSliding.apparatus.leftContact
+        < pressInitial.apparatus.rightContact - pressInitial.apparatus.leftContact)
+      || !(pressPacked.apparatus.rightContact - pressPacked.apparatus.leftContact
+        < pressSliding.apparatus.rightContact - pressSliding.apparatus.leftContact)
+      || !(pressLoaded.apparatus.rightContact - pressLoaded.apparatus.leftContact
+        < pressPacked.apparatus.rightContact - pressPacked.apparatus.leftContact)
+      || pressLoaded.contactNodeCount < 3 || pressLoaded.contactArrowCount < 2
       || pressLoaded.contactResultantN <= 0 || pressLoaded.reactionResultantN <= 0
       || Math.abs(pressLoaded.forceBalanceResidualN) > 1e-8
       || pressLoaded.equivalentPlasticStrain <= 0.05
@@ -703,9 +732,9 @@ try {
       || pressReleased.phase !== "PERMANENT SET" || pressReleased.stressMPa !== 0
       || pressReleased.contactNodeCount !== 0 || pressReleased.contactResultantN !== 0
       || pressReleased.residualStrain <= 0.05 || pressReleased.maximumDisplacementPx <= 8) {
-    throw new Error(`The horizontal hydraulic press must distribute balanced side contact, retract continuously, and retain unloaded plastic deformation: ${JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased })}`);
+    throw new Error(`The horizontal hydraulic press must close the four-numeral row, compress it between one opposed platen pair, distribute balanced outer-face contact, retract continuously, and retain unloaded plastic deformation: ${JSON.stringify({ pressInitial, pressSliding, pressPacked, pressLoaded, pressReleaseStart, pressLifting, pressReleased })}`);
   }
-  console.log("plasticpress", JSON.stringify({ pressLoaded, pressReleaseStart, pressLifting, pressReleased }));
+  console.log("plasticpress", JSON.stringify({ pressInitial, pressSliding, pressPacked, pressLoaded, pressReleaseStart, pressLifting, pressReleased }));
 
   const electrostaticZero = await visit("electrostatics", 0);
   const electrostaticMid = await visit("electrostatics", 0.35);

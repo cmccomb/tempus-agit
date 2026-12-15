@@ -6,16 +6,20 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Smooth, Snake) {
   "use strict";
 
-  // Times are elapsed display milliseconds at a selection boundary.
-  const revealMs = 4700;
-  const durationMs = 6700;
+  // Times are elapsed display milliseconds from the first frozen frame.
+  // Keep that frame fully visible long enough for the stopped state to read
+  // before any apparatus or numeral begins to withdraw.
+  const freezeMs = 650;
+  const startupDurationMs = freezeMs + 1350;
+  const revealMs = freezeMs + 4700;
+  const durationMs = freezeMs + 6700;
   // Digit changes are deliberately unhurried: first remove the active
   // apparatus, then let the single outline finish its snake motion, and only
   // then cross-fade to the next simulation's motionless initial condition.
-  const digitMorphMs = 5200;
-  const modelWithdrawalMs = 1150;
-  const digitWithdrawalMs = 700;
-  const digitDurationMs = 6800;
+  const digitMorphMs = freezeMs + 5200;
+  const modelWithdrawalMs = freezeMs + 1150;
+  const digitWithdrawalMs = freezeMs + 700;
+  const digitDurationMs = freezeMs + 6800;
   const mix = (a, b, t) => a + (b - a) * t;
   const rimWidth = 1.4;
   // The ink underlay separates the fine boundary from moving field pixels.
@@ -624,7 +628,7 @@
     const leadIn = state.boundaryMs - state.startMs;
     const numeralEnd = leadIn || 3350;
     const numeralStart = numeralEnd - (leadIn ? 2300 : 1700);
-    state.revealMs = leadIn ? 5700 : 5000;
+    state.revealMs = freezeMs + (leadIn ? 5700 : 5000);
     state.representation = "cross-domain";
     state.cross = {
       sourceFamily, targetFamily, bridge, numerals, conversion,
@@ -941,8 +945,8 @@
   function paint(ctx, state, elapsed, w, h, colors) {
     const local = state.digits;
     const withdrawal = withdrawalEnd(state);
-    const depart = Core.smoothstep(0, withdrawal, elapsed);
-    const morphStart = local ? digitWithdrawalMs : state.cross ? state.cross.numeralStart : 2350;
+    const depart = Core.smoothstep(freezeMs, withdrawal, elapsed);
+    const morphStart = local ? digitWithdrawalMs : state.cross ? state.cross.numeralStart : freezeMs + 2350;
     const morphEnd = state.revealMs ?? (local ? digitMorphMs : revealMs);
     const recover = local ? depart : Core.smoothstep(withdrawal, morphStart, elapsed);
     const morph = Core.smoothstep(morphStart, morphEnd, elapsed);
@@ -963,7 +967,7 @@
       ctx.drawImage(state.snapshot, 0, 0, w, h);
     }
     ctx.restore();
-    return elapsed < withdrawal ? "withdraw" : elapsed < morphStart ? "recover"
+    return elapsed < freezeMs ? "hold" : elapsed < withdrawal ? "withdraw" : elapsed < morphStart ? "recover"
       : elapsed < morphEnd ? "morph" : "reveal";
   }
 
@@ -1004,5 +1008,5 @@
 
   return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
     prepareSteadyEdge, paintSteadyEdge, recolorOutline, withdrawalEnd,
-    revealMs, durationMs, digitMorphMs, digitDurationMs };
+    freezeMs, startupDurationMs, revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

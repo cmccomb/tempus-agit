@@ -18,7 +18,8 @@
     modelLengthScaleMmPerPx: 1,
     peakCompressiveStrain: 0.105
   });
-  const LOAD_END = 0.58;
+  const ASSEMBLY_END = 0.28;
+  const LOAD_END = 0.62;
   const RELEASE_END = 0.84;
   const scenes = new WeakMap();
 
@@ -42,10 +43,14 @@
   function materialResponse(progress, material = MATERIAL) {
     const p = Core.clamp(progress);
     const peak = monotonicResponse(material.peakCompressiveStrain, material);
+    if (p <= ASSEMBLY_END) {
+      return { ...monotonicResponse(0, material), phase: "ROW ASSEMBLY", loadFraction: 0,
+        assemblyFraction: Core.smoothstep(0, ASSEMBLY_END, p), ramRetractionFraction: 0 };
+    }
     if (p <= LOAD_END) {
-      const loadFraction = Core.smoothstep(0, LOAD_END, p);
+      const loadFraction = Core.smoothstep(ASSEMBLY_END, LOAD_END, p);
       return { ...monotonicResponse(material.peakCompressiveStrain * loadFraction, material),
-        phase: "LOADING", loadFraction, ramRetractionFraction: 0 };
+        phase: "ROW COMPRESSION", loadFraction, assemblyFraction: 1, ramRetractionFraction: 0 };
     }
     if (p < RELEASE_END) {
       const released = Core.smoothstep(LOAD_END, RELEASE_END, p);
@@ -60,6 +65,7 @@
         yielded: true,
         phase: "ELASTIC UNLOADING",
         loadFraction: stressMPa / peak.stressMPa,
+        assemblyFraction: 1,
         ramRetractionFraction: 0
       };
     }
@@ -72,6 +78,7 @@
       yielded: true,
       phase: "PERMANENT SET",
       loadFraction: 0,
+      assemblyFraction: 1,
       ramRetractionFraction: Core.smoothstep(RELEASE_END, 1, p)
     };
   }
@@ -99,41 +106,75 @@
     return { appliedLoads, reactionLoads, appliedHeight, reactionHeight, resultantN, residualN };
   }
 
+  function packingLayout(regions, spacing) {
+    const ordered = [...regions].sort((a, b) => a.left - b.left);
+    const left = ordered[0]?.left ?? 0;
+    const right = ordered.at(-1)?.right ?? left;
+    const centerX = (left + right) * 0.5;
+    const targetGap = Math.max(0.55, spacing * 0.11);
+    const totalMaterialWidth = ordered.reduce((sum, region) => sum + region.right - region.left, 0);
+    const packedWidth = totalMaterialWidth + targetGap * Math.max(0, ordered.length - 1);
+    let cursor = centerX - packedWidth * 0.5;
+    const packedRegions = ordered.map((region, index) => {
+      const targetLeft = cursor;
+      const targetRight = targetLeft + region.right - region.left;
+      cursor = targetRight + targetGap;
+      return { region, index, packDx: targetLeft - region.left, targetLeft, targetRight };
+    });
+    const initialGaps = ordered.slice(1).map((region, index) => region.left - ordered[index].right);
+    return {
+      regions: packedRegions,
+      left,
+      right,
+      centerX,
+      top: Math.min(...ordered.map(region => region.top)),
+      bottom: Math.max(...ordered.map(region => region.bottom)),
+      initialWidth: right - left,
+      packedWidth,
+      targetGap,
+      initialGaps,
+      totalGapClosure: initialGaps.reduce((sum, gap) => sum + Math.max(0, gap - targetGap), 0)
+    };
+  }
+
   function create(mask, spacing) {
     const mesh = SoftStructures.create(mask, spacing);
-    const fixtures = mesh.fixtures.map(({ region }) => {
-      const left = region.ids.filter(id => mesh.nodes[id].x <= region.left + spacing * 0.18);
-      const right = region.ids.filter(id => mesh.nodes[id].x >= region.right - spacing * 0.18);
-      return { region, left, right };
-    }).filter(fixture => fixture.left.length && fixture.right.length)
-      .sort((a, b) => a.region.left - b.region.left);
-    return { ...mesh, fixtures, pressRegions: fixtures.map(fixture => fixture.region) };
+    const row = packingLayout(mesh.fixtures.map(fixture => fixture.region), spacing);
+    const leftRegion = row.regions[0]?.region;
+    const rightRegion = row.regions.at(-1)?.region;
+    const left = leftRegion?.ids.filter(id => mesh.nodes[id].x <= leftRegion.left + spacing * 0.18) ?? [];
+    const right = rightRegion?.ids.filter(id => mesh.nodes[id].x >= rightRegion.right - spacing * 0.18) ?? [];
+    const rowFixture = { region: { ids: row.regions.flatMap(entry => entry.region.ids),
+      left: row.left, right: row.right, top: row.top, bottom: row.bottom }, left, right };
+    return { ...mesh, fixtures: left.length && right.length ? [rowFixture] : [], row,
+      pressRegions: row.regions };
   }
 
   function regionForPoint(state, x, y) {
-    const within = state.pressRegions.find(region => x >= region.left - state.spacing
-      && x <= region.right + state.spacing && y >= region.top - state.spacing
-      && y <= region.bottom + state.spacing);
+    const within = state.pressRegions.find(entry => x >= entry.region.left - state.spacing
+      && x <= entry.region.right + state.spacing && y >= entry.region.top - state.spacing
+      && y <= entry.region.bottom + state.spacing);
     if (within) return within;
-    return state.pressRegions.reduce((best, region) => {
-      const distance = Math.abs(x - (region.left + region.right) * 0.5);
-      return !best || distance < best.distance ? { region, distance } : best;
-    }, null)?.region;
+    return state.pressRegions.reduce((best, entry) => {
+      const distance = Math.abs(x - (entry.region.left + entry.region.right) * 0.5);
+      return !best || distance < best.distance ? { entry, distance } : best;
+    }, null)?.entry;
   }
 
-  function deformation(region, response, x, y, material = MATERIAL) {
-    if (!region) return { dx: 0, dy: 0 };
-    const width = Math.max(1, region.right - region.left);
-    const z = Core.clamp((x - region.left) / width);
-    // Partial slip leaves some transverse plastic flow at the platens while
-    // the stronger end constraint makes the middle flow farther outward.
+  function deformation(entry, row, response, x, y, material = MATERIAL) {
+    if (!entry) return { dx: 0, dy: 0 };
+    const packedX = x + entry.packDx * response.assemblyFraction;
+    const z = Core.clamp((packedX - (row.centerX - row.packedWidth * 0.5))
+      / Math.max(1, row.packedWidth));
+    // The packed four-numeral workpiece shortens as one row. Partial slip at
+    // the two platens produces the strongest transverse flow near midspan.
     const barreling = 0.3 + 0.7 * Math.sin(Math.PI * z) ** 2;
     const plasticLateral = response.plasticStrain / Math.max(0.5, 1 - response.plasticStrain);
     const lateralStrain = material.elasticPoisson * response.elasticStrain
       + plasticLateral * barreling;
-    const center = (region.top + region.bottom) * 0.5;
+    const center = (row.top + row.bottom) * 0.5;
     return {
-      dx: (region.right - x) * response.totalStrain,
+      dx: packedX - x - (packedX - row.centerX) * response.totalStrain,
       dy: (y - center) * lateralStrain * barreling
     };
   }
@@ -157,8 +198,10 @@
   function paintMaterial(ctx, state, response, pose, colors, peakPlasticStrain) {
     for (const { ids } of state.elements) {
       const z = ids.reduce((sum, id) => {
-        const region = regionForPoint(state, state.nodes[id].x, state.nodes[id].y);
-        return sum + (state.nodes[id].x - region.left) / Math.max(1, region.right - region.left);
+        const entry = regionForPoint(state, state.nodes[id].x, state.nodes[id].y);
+        const packedX = state.nodes[id].x + entry.packDx * response.assemblyFraction;
+        return sum + (packedX - (state.row.centerX - state.row.packedWidth * 0.5))
+          / Math.max(1, state.row.packedWidth);
       }, 0) / ids.length;
       const localPlastic = response.plasticStrain * (0.78 + 0.22 * Math.sin(Math.PI * z) ** 2);
       ctx.beginPath();
@@ -192,59 +235,57 @@
   }
 
   function paintPress(ctx, state, response, pose, colors) {
-    const releasedGap = response.ramRetractionFraction * Math.min(18, state.spacing * 2.5);
-    const platens = state.fixtures.map(fixture => {
-      const ids = fixture.region.ids;
-      const leftContact = Math.min(...fixture.left.map(id => pose.x[id]));
-      const rightContact = Math.max(...fixture.right.map(id => pose.x[id]));
-      const top = Math.min(...ids.map(id => pose.y[id])) - 5;
-      const bottom = Math.max(...ids.map(id => pose.y[id])) + 5;
-      return {
-        leftContact,
-        rightContact,
-        ramX: leftContact - 5 - releasedGap,
-        anvilX: rightContact + 5,
-        top,
-        bottom
-      };
-    });
-    const top = Math.min(...platens.map(platen => platen.top)) - 10;
-    const bottom = Math.max(...platens.map(platen => platen.bottom)) + 10;
-    const ramBack = Math.min(...platens.map(platen => platen.ramX)) - 19;
-    const reactionBack = Math.max(...platens.map(platen => platen.anvilX)) + 19;
+    const fixture = state.fixtures[0];
+    const platenRetractionPx = response.ramRetractionFraction * Math.min(18, state.spacing * 2.5);
+    const leftContact = Math.min(...fixture.left.map(id => pose.x[id]));
+    const rightContact = Math.max(...fixture.right.map(id => pose.x[id]));
+    const workpieceIds = fixture.region.ids;
+    const contactTop = Math.min(...workpieceIds.map(id => pose.y[id])) - 5;
+    const contactBottom = Math.max(...workpieceIds.map(id => pose.y[id])) + 5;
+    const leftPlatenX = leftContact - 5 - platenRetractionPx;
+    const rightPlatenX = rightContact + 5 + platenRetractionPx;
+    const top = contactTop - 10;
+    const bottom = contactBottom + 10;
+    const leftCylinderX = leftPlatenX - 19;
+    const rightCylinderX = rightPlatenX + 19;
     const center = (top + bottom) * 0.5;
     ctx.save();
     ctx.fillStyle = mixColor(colors.ink, colors.paper, 0.50, 0.78);
     ctx.strokeStyle = colors.paper;
     ctx.globalAlpha = 0.72;
     ctx.lineWidth = 0.85;
-    for (const platen of platens) {
-      ctx.fillRect(ramBack + 3.5, platen.top + 1,
-        Math.max(0, platen.ramX - ramBack - 7), 3);
-      ctx.fillRect(platen.ramX - 3.5, platen.top, 7, platen.bottom - platen.top);
-      ctx.strokeRect(platen.ramX - 3.5, platen.top, 7, platen.bottom - platen.top);
-      ctx.fillRect(platen.anvilX - 3.5, platen.top, 7, platen.bottom - platen.top);
-      ctx.strokeRect(platen.anvilX - 3.5, platen.top, 7, platen.bottom - platen.top);
-      ctx.fillRect(platen.anvilX + 3.5, platen.bottom - 4,
-        Math.max(0, reactionBack - platen.anvilX - 7), 3);
-    }
-    ctx.fillRect(ramBack - 3.5, top, 7, bottom - top);
-    ctx.strokeRect(ramBack - 3.5, top, 7, bottom - top);
-    ctx.fillRect(ramBack - 38, center - 24, 34.5, 48);
-    ctx.strokeRect(ramBack - 38, center - 24, 34.5, 48);
-    ctx.fillRect(reactionBack - 3.5, top, 7, bottom - top);
-    ctx.strokeRect(reactionBack - 3.5, top, 7, bottom - top);
+    ctx.fillRect(leftCylinderX + 3.5, contactTop + 1,
+      Math.max(0, leftPlatenX - leftCylinderX - 7), 3);
+    ctx.fillRect(leftPlatenX - 3.5, contactTop, 7, contactBottom - contactTop);
+    ctx.strokeRect(leftPlatenX - 3.5, contactTop, 7, contactBottom - contactTop);
+    ctx.fillRect(rightPlatenX - 3.5, contactTop, 7, contactBottom - contactTop);
+    ctx.strokeRect(rightPlatenX - 3.5, contactTop, 7, contactBottom - contactTop);
+    ctx.fillRect(rightPlatenX + 3.5, contactBottom - 4,
+      Math.max(0, rightCylinderX - rightPlatenX - 7), 3);
+    ctx.fillRect(leftCylinderX - 3.5, top, 7, bottom - top);
+    ctx.strokeRect(leftCylinderX - 3.5, top, 7, bottom - top);
+    ctx.fillRect(leftCylinderX - 38, center - 24, 34.5, 48);
+    ctx.strokeRect(leftCylinderX - 38, center - 24, 34.5, 48);
+    ctx.fillRect(rightCylinderX - 3.5, top, 7, bottom - top);
+    ctx.strokeRect(rightCylinderX - 3.5, top, 7, bottom - top);
+    ctx.fillRect(rightCylinderX + 3.5, center - 24, 34.5, 48);
+    ctx.strokeRect(rightCylinderX + 3.5, center - 24, 34.5, 48);
     ctx.restore();
     return {
       ramSide: "left",
       reactionSide: "right",
-      ramBack,
-      reactionBack,
+      leftCylinderX,
+      rightCylinderX,
       top,
       bottom,
-      releasedGap,
-      platenCount: platens.length,
-      platens
+      leftContact,
+      rightContact,
+      leftPlatenX,
+      rightPlatenX,
+      platenRetractionPx,
+      releasedGap: platenRetractionPx * 2,
+      platenCount: 2,
+      platenPairCount: 1
     };
   }
 
@@ -252,7 +293,9 @@
     const ordered = [...loads].sort((a, b) => pose.y[a.id] - pose.y[b.id]);
     if (!ordered.length) return [];
     const span = pose.y[ordered.at(-1).id] - pose.y[ordered[0].id];
-    const spacing = Math.max(17, span / 20);
+    // Sparse outer faces should expose every solver-node load. Denser faces
+    // retain a readable sampling while preserving the individual nodal force.
+    const spacing = ordered.length <= 4 ? 0 : Math.max(17, span / 20);
     const arrows = [];
     let previousY = -Infinity;
     for (const load of ordered) {
@@ -281,7 +324,8 @@
     let maximumDisplacementPx = 0;
     for (let id = 0; id < state.nodes.length; id++) {
       const node = state.nodes[id];
-      const offset = deformation(regionForPoint(state, node.x, node.y), response, node.x, node.y);
+      const offset = deformation(regionForPoint(state, node.x, node.y), state.row,
+        response, node.x, node.y);
       pose.x[id] = node.x + offset.dx;
       pose.y[id] = node.y + offset.dy;
       maximumDisplacementPx = Math.max(maximumDisplacementPx, Math.hypot(offset.dx, offset.dy));
@@ -310,19 +354,28 @@
     if (geometry) Object.assign(geometry, {
       continuum: true,
       contourLoops: mask.contours,
-      plateDisplacement: (_, x, y) => deformation(regionForPoint(state, x, y), response, x, y)
+      plateDisplacement: (_, x, y) => deformation(regionForPoint(state, x, y), state.row,
+        response, x, y)
     });
 
     const residualStrain = peak.plasticStrain;
     const values = {
       constitutiveModel: "one-dimensional-bilinear-isotropic-hardening-return-map",
-      boundaryControl: "horizontal-flat-platen-displacement-with-vertical-tributary-width-nodal-contact",
-      loadPath: "monotonic-compression-elastic-unloading-residual-hold",
+      boundaryControl: "opposed-full-row-flat-platens-with-outer-face-tributary-width-nodal-contact",
+      loadPath: "gap-closure-row-compression-elastic-unloading-residual-hold",
       loadingAxis: "horizontal-x",
-      fixtureArrangement: "ganged-side-platens-per-authored-contour",
+      fixtureArrangement: "single-opposed-platen-pair-around-four-numeral-row",
+      deformationCoupling: "rigid-gap-closure-then-row-global-compression",
       ramSide: "left",
       reactionSide: "right",
       phase: response.phase,
+      assemblyFraction: response.assemblyFraction,
+      numeralCount: state.row.regions.length,
+      initialRowWidthPx: state.row.initialWidth,
+      packedRowWidthPx: state.row.packedWidth,
+      initialInterDigitGapsPx: state.row.initialGaps,
+      packedInterDigitGapPx: state.row.targetGap,
+      totalGapClosurePx: state.row.totalGapClosure,
       loadFraction: response.loadFraction,
       ramRetractionFraction: response.ramRetractionFraction,
       stressMPa: response.stressMPa,
@@ -357,14 +410,14 @@
       stops: [[0, plasticColor(colors, 0, 0.82)], [0.5, plasticColor(colors, 0.5, 0.82)],
         [1, plasticColor(colors, 1, 0.90)]],
       ticks: ["0", `${(50 * residualStrain).toFixed(1)}%`, `≥ ${(100 * residualStrain).toFixed(1)}%`],
-      note: "Plastic strain persists after ram release"
-    }, colors, "Applied force · left-ram nodal contact · N", "Reaction force · right-anvil nodal contact · N");
-    const readout = `BILINEAR ELASTOPLASTIC HORIZONTAL HYDRAULIC PRESS · E ${(MATERIAL.elasticModulusMPa / 1000).toFixed(2)} GPa · σY ${MATERIAL.yieldStressMPa.toFixed(1)} MPa · H ${MATERIAL.hardeningModulusMPa.toFixed(0)} MPa\n`
-      + `${response.phase} · X-AXIS σ ${response.stressMPa.toFixed(1)} MPa · εP ${(100 * response.plasticStrain).toFixed(2)} % · HORIZONTAL PERMANENT SET ${(100 * residualStrain).toFixed(2)} %\n`
-      + `LEFT-RAM NODAL CONTACT ${values.contactNodeCount}/${values.contactBoundaryNodeCount} · RIGHT REACTION · RESULTANT ${(contact.resultantN / 1000).toFixed(1)} kN · BALANCE ${Math.abs(contact.residualN).toExponential(1)} N`;
+      note: "The row packs before plastic compression"
+    }, colors, "Applied force · left-platen outer nodes · N", "Reaction force · right-platen outer nodes · N");
+    const readout = `OPPOSED-PLATEN HORIZONTAL HYDRAULIC PRESS · FOUR-NUMERAL ROW · E ${(MATERIAL.elasticModulusMPa / 1000).toFixed(2)} GPa · σY ${MATERIAL.yieldStressMPa.toFixed(1)} MPa · H ${MATERIAL.hardeningModulusMPa.toFixed(0)} MPa\n`
+      + `${response.phase} · GAP CLOSURE ${(100 * response.assemblyFraction).toFixed(0)}% · X-AXIS σ ${response.stressMPa.toFixed(1)} MPa · εP ${(100 * response.plasticStrain).toFixed(2)} % · PERMANENT SET ${(100 * residualStrain).toFixed(2)} %\n`
+      + `OUTER-FACE NODAL CONTACT ${values.contactNodeCount}/${values.contactBoundaryNodeCount} · SINGLE PLATEN PAIR · RESULTANT ${(contact.resultantN / 1000).toFixed(1)} kN · BALANCE ${Math.abs(contact.residualN).toExponential(1)} N`;
     return { values, legend, readout };
   }
 
-  return { MATERIAL, monotonicResponse, materialResponse, faceNodes, distributedContact,
-    create, deformation, horizontalLoadArrows, draw };
+  return { MATERIAL, ASSEMBLY_END, LOAD_END, RELEASE_END, monotonicResponse, materialResponse,
+    faceNodes, distributedContact, packingLayout, create, deformation, horizontalLoadArrows, draw };
 });

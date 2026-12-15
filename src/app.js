@@ -67,7 +67,8 @@
   let plannedSelection = null;
   let nativeFrameOffsetMs = null;
   let wallClockOffsetMs = null;
-  let digitExperimentClock = null;
+  let experimentClock = null;
+  let startupEnvelope = null;
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -77,6 +78,7 @@
   const progressOverride = params.has("p") && Number.isFinite(suppliedProgress)
     ? Core.clamp(suppliedProgress)
     : null;
+  if (!params.has("start") && progressOverride === null) startupEnvelope = { startFrameTime: null };
 
   window.__chronoCaptureFrame = (nextNowMs) => new Promise((resolve) => {
     manualNowMs = Number.isFinite(Number(nextNowMs)) ? Number(nextNowMs) : null;
@@ -416,7 +418,7 @@
 
   function invalidateScene() {
     endTransition();
-    digitExperimentClock = null;
+    experimentClock = null;
     plannedSelection = null;
     lastScene = null;
     steadyEdge = null;
@@ -460,6 +462,8 @@
     document.body.classList.toggle("is-clock-only", clockOnly);
     telemetry.hidden = clockOnly;
     if (clockOnly) {
+      startupEnvelope = null;
+      stage.style.opacity = "";
       selectedMode = "";
       legend(null, null);
       technicalReadout.hidden = true;
@@ -483,6 +487,22 @@
 
     const minute = Math.floor(nowMs / 60_000) * 60_000;
     const upcoming = minute + 60_000;
+    let startupActive = false;
+    if (startupEnvelope) {
+      if (startupEnvelope.startFrameTime === null) startupEnvelope.startFrameTime = frameTime;
+      const startupElapsed = Math.max(0, frameTime - startupEnvelope.startFrameTime);
+      if (startupElapsed < Transitions.startupDurationMs) {
+        startupActive = true;
+        const opacity = Core.smoothstep(Transitions.freezeMs, Transitions.startupDurationMs, startupElapsed);
+        stage.style.opacity = String(opacity);
+        document.body.dataset.startupPhase = startupElapsed < Transitions.freezeMs ? "hold" : "reveal";
+      } else {
+        experimentClock = { minute, startMs: nowMs };
+        startupEnvelope = null;
+        stage.style.opacity = "";
+        delete document.body.dataset.startupPhase;
+      }
+    }
     if (transitionState && (nowMs < transitionState.startMs
       || nowMs >= transitionState.startMs + transitionState.durationMs)) endTransition();
     if (lastScene && !transitionState && !forcedMode
@@ -518,16 +538,17 @@
     const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
     if (steadyEdge?.mode !== mode) steadyEdge = null;
-    // A digit change owns the clock until every visual fade is complete. The
-    // incoming solver is allowed to render its motionless initial condition
-    // beneath the reveal, but its experiment time begins only afterward.
-    const delayedDigitTime = digitExperimentClock?.minute === minute
-      ? minute + Math.max(0, nowMs - digitExperimentClock.startMs)
+    // A transition owns the experiment clock until every visual fade is
+    // complete. The incoming solver renders its motionless initial condition
+    // beneath the reveal and begins advancing afterward.
+    const delayedExperimentTime = experimentClock?.minute === minute
+      ? minute + Math.max(0, nowMs - experimentClock.startMs)
       : nowMs;
     // Capture mode-change domains at their actual initial condition. During
     // pickup the solver otherwise advances on the same source clock as steady playback.
-    const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
-      ? transitionState.boundaryMs : delayedDigitTime;
+    const sceneTime = startupActive ? minute
+      : isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
+        ? transitionState.boundaryMs : delayedExperimentTime;
     const experiment = Core.experimentState(sceneTime, progressOverride);
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
@@ -542,7 +563,8 @@
       renderTransition(lastScene, elapsed);
       const entrance = Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed);
       transitionCanvas.style.opacity = transitionOpacity(entrance);
-      const withdrawing = 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed);
+      const withdrawing = 1 - Core.smoothstep(
+        Transitions.freezeMs, Transitions.withdrawalEnd(transitionState), elapsed);
       const apparatusOpacity = withdrawing + entrance;
       stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
       const quiet = apparatusOpacity === 0;
@@ -607,7 +629,7 @@
     }
 
     const withdrawing = transitionState
-      ? 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
+      ? 1 - Core.smoothstep(Transitions.freezeMs, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
     const apparatusOpacity = transitionState ? withdrawing + entrance : 1;
     const quiet = Boolean(transitionState && apparatusOpacity === 0);
     stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
@@ -667,12 +689,10 @@
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
       sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
     };
-    if (digits) {
-      digitExperimentClock = {
-        minute: boundaryMs,
-        startMs: startMs + Transitions.digitDurationMs
-      };
-    }
+    experimentClock = {
+      minute: boundaryMs,
+      startMs: startMs + transitionState.durationMs
+    };
     if (!digits) {
       document.body.classList.add("is-transitioning");
       document.body.dataset.transitionFrom = outgoing.mode;

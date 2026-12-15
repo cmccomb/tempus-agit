@@ -1,7 +1,9 @@
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("./core.js"));
-  else root.SoftStructures = factory(root.ChronoCore);
-})(globalThis, function (Core) {
+  if (typeof module === "object" && module.exports) module.exports = factory(
+    require("./core.js"), require("./gray-scott-kernel.js")
+  );
+  else root.SoftStructures = factory(root.ChronoCore, root.ChronoGrayScottKernel);
+})(globalThis, function (Core, Kernels) {
   "use strict";
 
   const poisson = 0.44;
@@ -12,6 +14,8 @@
   const tensionStrain = 0.055;
   const planeStressLimit = 0.08;
   const scenes = new WeakMap();
+  const solverFinalizer = typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry(solver => solver.dispose()) : null;
 
   function sampleMesh(mask, spacing, seam) {
     const { left, right, top, bottom } = mask.bounds;
@@ -252,6 +256,18 @@
   }
 
   function* equilibriumIterations(state, load) {
+    if (state.rustSolver) {
+      const iterations = state.faceLoad ? 1800 : 380;
+      for (let index = 0; index < state.links.length; index++) {
+        state.linkDamage[index] = state.links[index].damage;
+      }
+      state.rustSolver.begin(state.u, state.linkDamage, load, iterations);
+      while (!state.rustSolver.iterate(16)) yield;
+      const result = state.rustSolver.result();
+      state.iterations = result.iterations;
+      state.residualNorm = result.residualNorm;
+      return;
+    }
     const { u, dofs, prescribed, residual, direction, inverse, product } = state;
     for (let i = 0; i < u.length; i++) if (dofs[i]) u[i] = prescribed[i] * load;
     inverse.set(state.stiffness.diagonal);
@@ -391,6 +407,11 @@
       u: new Float64Array(size), residual: new Float64Array(size), direction: new Float64Array(size),
       inverse: new Float64Array(size), product: new Float64Array(size),
       levels: [], residualNorm: 0, failures: [], previousLoad: 0 };
+    state.rustSolver = Kernels?.createSoftSolver?.(
+      state.stiffness, state.links, state.dofs, state.prescribed, state.force
+    ) ?? null;
+    state.linkDamage = state.rustSolver ? new Float64Array(state.links.length) : null;
+    if (state.rustSolver) solverFinalizer?.register(state, state.rustSolver, state);
     if (fracture) state.levels.push({ u: state.u.slice(), damage: new Float32Array(split.links.length) });
     else {
       for (const _ of equilibriumIterations(state, 1)) { /* Finish a single elastic solve. */ }
@@ -812,6 +833,14 @@
     const modeKey = fracture ? `fracture:${seed}` : "elastic";
     let state = modes.get(modeKey);
     if (!state) {
+      if (fracture) {
+        for (const [key, previous] of modes) {
+          if (!key.startsWith("fracture:")) continue;
+          solverFinalizer?.unregister(previous);
+          previous.rustSolver?.dispose?.();
+          modes.delete(key);
+        }
+      }
       const spacing = Math.max(3.5, mask.bounds.height / (fracture ? (mask.negativeSpace ? 24 : 27) : 32));
       state = create(mask, spacing, fracture, seed);
       state.displayScale = state.faceLoad ? compressionDisplayScale(state) : fracture ? 2 : 2.4;
@@ -878,7 +907,7 @@
         face ? "Face load · N/px"
           : fracture ? "Applied force / grip reaction · relative"
             : "Applied force / support reaction · relative"),
-      values: { ...measurements, ...forces, stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, fractureVariant: state.fractureVariant, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
+      values: { ...measurements, ...forces, solverBackend: state.rustSolver?.backend ?? "javascript", stressQuantity: "vonMisesOverE", stressLimit: planeStressLimit, deformationScale: scale, maxOpening, openLength, seamLength, failures, fractureVariant: state.fractureVariant, solvedThrough: fracture ? (state.levels.length - 1) / fractureSteps : 1, load: response.load, strain: delta,
         elements: state.elements.length, fixtures: state.fixtures.length },
       readout: fracture
         ? `COHESIVE PLANE-STRESS CONTINUUM${description} · Δ/H ${(100 * delta).toFixed(2)} % · DEFORMATION ×${scale}\nOPEN INTERFACE ${(seamLength ? 100 * openLength / seamLength : 0).toFixed(1)} % · FAILED SITES ${failures.length}\n${stressSummary}`

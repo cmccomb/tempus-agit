@@ -135,6 +135,8 @@
   }
 
   const externalMagnets = new WeakMap();
+  const magneticFinalizer = typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry(solver => solver.dispose()) : null;
   const responseStep = 1 / 15;
   const responseTime = 0.18;
   const responseHistory = 1.5;
@@ -197,7 +199,7 @@
     const layer = document.createElement("canvas");
     layer.width = columns;
     layer.height = rows;
-    return {
+    const field = {
       columns,
       rows,
       count,
@@ -227,10 +229,24 @@
       appliedFieldRatio: 0.08,
       tint: ""
     };
+    field.rustSolver = root.ChronoGrayScottKernel?.createMagneticSolver?.(
+      materialIndex, solid, magnetGrid.cells.length
+    ) ?? null;
+    return field;
   }
 
   function solveExternalField(field, magnet) {
     const { columns, rows, count, solid, materialIndex } = field;
+    const iterations = 280;
+    if (field.rustSolver) {
+      field.rustSolver.solve(magnet.spins, field, 1.82, iterations);
+      measureStrayField(field);
+      field.iterations = iterations;
+      field.solvedChanges = magnet.changed;
+      field.solvedTime = magnet.time;
+      field.tint = "";
+      return;
+    }
     const mx = field.magnetizationX;
     for (let index = 0; index < count; index++) {
       const material = materialIndex[index];
@@ -251,7 +267,6 @@
 
     const potential = field.potential;
     const omega = 1.82;
-    const iterations = 280;
     for (let iteration = 0; iteration < iterations; iteration++) {
       for (let row = 1; row < rows - 1; row++) {
         for (let column = 1; column < columns - 1; column++) {
@@ -274,6 +289,15 @@
   }
 
   function measureStrayField(field) {
+    if (field.rustSolver) {
+      const metrics = field.rustSolver.measure(field);
+      if (!field.referencePotential) {
+        field.referencePotential = metrics.maximumPotential;
+        field.referenceField = metrics.maximumField;
+      }
+      Object.assign(field, metrics);
+      return;
+    }
     const { columns, rows, solid, potential } = field;
     let netSource = 0;
     let sourceMomentX = 0;
@@ -561,6 +585,10 @@
     const geo = root.CoupledMotion.glyphGeometry(mask);
     let state = externalMagnets.get(mask);
     if (!state || state.seed !== seed || state.width !== w || state.height !== h) {
+      if (state?.equilibrium?.rustSolver) {
+        magneticFinalizer?.unregister(state.equilibrium);
+        state.equilibrium.rustSolver.dispose();
+      }
       const grid = materialGrid(mask, geo.pitch, 34);
       const slots = grid.cells.map(({ x }) => mask.slotAt(x));
       const magnet = newMagnet(grid, seed, slots.map(slot => digitPinning[slot] ?? 0));
@@ -571,6 +599,9 @@
         seed, width: w, height: h, slots, magnet, equilibrium, seeds: fieldSeeds(equilibrium, geo),
         response: prepareResponse(magnet, equilibrium), tints: null, palette: ""
       };
+      if (equilibrium.rustSolver) {
+        magneticFinalizer?.register(equilibrium, equilibrium.rustSolver, equilibrium);
+      }
       externalMagnets.set(mask, state);
     }
     const targetTime = progress * 60;
@@ -678,6 +709,7 @@
         equilibriumSolveCount: state.response.solveCount,
         flips: state.magnet.changed,
         solver: "magnetic-scalar-potential-poisson",
+        solverBackend: field.rustSolver?.backend ?? "javascript",
         solverIterations: field.iterations,
         netMagneticCharge: field.netSource,
         sourceMomentX: field.sourceMomentX,

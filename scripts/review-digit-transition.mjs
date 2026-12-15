@@ -15,13 +15,14 @@ const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Conte
 const boundary = Date.parse("2026-01-01T12:35:00-05:00");
 const samples = [
   [-100, "outgoing simulation"],
-  [350, "apparatus fading out"],
-  [700, "outline-only departure"],
-  [2950, "snake midpoint"],
-  [5200, "digit settled"],
-  [6000, "initial condition fading in"],
-  [6800, "fade complete · simulation t = 0"],
-  [7400, "simulation running · t = 0.6 s"]
+  [350, "frozen final condition"],
+  [1000, "apparatus fading out"],
+  [1350, "outline-only departure"],
+  [3600, "snake midpoint"],
+  [5850, "digit settled"],
+  [6650, "initial condition fading in"],
+  [7450, "fade complete · simulation t = 0"],
+  [8050, "simulation running · t = 0.6 s"]
 ];
 
 await rm(work, { recursive: true, force: true });
