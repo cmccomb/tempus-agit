@@ -4493,10 +4493,9 @@
     }
   }
 
-  function renderFracturePositions(state, magnification, width, height, reset) {
+  function renderFracturePositions(state, magnification, width, height) {
     const renderX = new Float64Array(state.x.length);
     const renderY = new Float64Array(state.x.length);
-    const attachedMagnification = magnification * (1 - reset);
     const physicalTime = state.shownProgress * 60;
     const gravity = height * 0.10;
     const fragmentPoses = state.detachedFragments.map(fragment => {
@@ -4521,16 +4520,16 @@
         const localX = restX - fragment.restX, localY = restY - fragment.restY;
         const dx = localX + (state.fragmentLocalX[index] - localX) * magnification;
         const dy = localY + (state.fragmentLocalY[index] - localY) * magnification;
-        renderX[index] = lerp(fragment.x + fragment.cos * dx - fragment.sin * dy, restX, reset);
-        renderY[index] = lerp(fragment.y + fragment.sin * dx + fragment.cos * dy, restY, reset);
+        renderX[index] = fragment.x + fragment.cos * dx - fragment.sin * dy;
+        renderY[index] = fragment.y + fragment.sin * dx + fragment.cos * dy;
         const bounds = fragmentBounds[fragmentIndex];
         bounds.left = Math.min(bounds.left, renderX[index]);
         bounds.right = Math.max(bounds.right, renderX[index]);
         bounds.top = Math.min(bounds.top, renderY[index]);
         bounds.bottom = Math.max(bounds.bottom, renderY[index]);
       } else {
-        renderX[index] = restX + (lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - restX) * attachedMagnification;
-        renderY[index] = restY + (lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - restY) * attachedMagnification;
+        renderX[index] = restX + (lerp(state.previousEquilibriumX[index], state.x[index], state.renderFraction) - restX) * magnification;
+        renderY[index] = restY + (lerp(state.previousEquilibriumY[index], state.y[index], state.renderFraction) - restY) * magnification;
         fixtureExtent.top = Math.min(fixtureExtent.top, renderY[index]);
         fixtureExtent.bottom = Math.max(fixtureExtent.bottom, renderY[index]);
       }
@@ -4563,7 +4562,7 @@
     return Core.smoothstep(0, 6, age);
   }
 
-  function eraseFailedCohesiveOpenings(ctx, state, connectivity, renderX, renderY, reset) {
+  function eraseFailedCohesiveOpenings(ctx, state, connectivity, renderX, renderY) {
     let maximumOpening = 0;
     let maximumDevelopingOpening = 0;
     const renderedBonds = new Set();
@@ -4586,10 +4585,10 @@
         + (currentDY - restDY) * restDY / restLength);
       const opening = failed
         ? Math.min(state.gridStep * 1.6, Math.max(
-          state.gridStep * 0.34 * failedBondSeparationProgress(state, bond) * (1 - reset), solvedOpening
+          state.gridStep * 0.34 * failedBondSeparationProgress(state, bond), solvedOpening
         ))
         : Math.min(state.gridStep * 0.32, Math.max(
-          state.gridStep * 0.22 * development * (1 - reset), solvedOpening * development
+          state.gridStep * 0.22 * development, solvedOpening * development
         ));
       if (opening <= 0) continue;
       const tangentX = -restDY / restLength;
@@ -4815,11 +4814,10 @@
     const { ctx, fg, w, h, progress, mask, seed } = env;
     const fixtureCtx = fg || ctx;
     const bounds = mask.bounds;
-    const reset = env.fractureReset ?? 0;
-    const state = mechanicalState(mask, bounds, seed, w, h, reset === 1 ? 0 : progress, "fracture", env.seek === false);
+    const state = mechanicalState(mask, bounds, seed, w, h, progress, "fracture", env.seek === false);
     const deformationScale = 2;
     const memberWidth = (mask.negativeSpace ? 0.7 : 0.88) + meshStrokeIncrement;
-    const { renderX, renderY, fixtureExtent } = renderFracturePositions(state, deformationScale, w, h, reset);
+    const { renderX, renderY, fixtureExtent } = renderFracturePositions(state, deformationScale, w, h);
     const contourMask = mask.negativeSpace ? mask.voidMask : mask;
     const curvedContours = mask.negativeSpace
       ? deformedStructuralContours(contourMask, state, renderX, renderY, state.voidBoundaryIndices)
@@ -4836,6 +4834,22 @@
     prepareScene(env, "fracture");
 
     const connectivity = state.fracturePartition ?? fractureConnectivity(state);
+    if (env.geometry) {
+      env.geometry.fracturePose = () => ({
+        spacing: state.gridStep,
+        // In the plate, follow the material around each aperture. Its
+        // counter islands are not separate pieces of the numeral.
+        sites: state.mesh.points.flatMap(({ component }, index) => {
+          if (mask.negativeSpace && component !== state.primaryComponent) return [];
+          const x = state.restX[index], y = state.restY[index];
+          const attached = state.fragmentOfNode[index] < 0;
+          const piece = state.loaded.has(component.index)
+            ? connectivity.nodeRoots[index] : state.x.length + component.index;
+          return [{ x, y, piece: attached ? piece : null,
+            dx: attached ? renderX(index) - x : 0, dy: attached ? renderY(index) - y : 0 }];
+        })
+      });
+    }
     const failedFaces = new Set();
     const failedPerimeterBonds = new Set();
     for (const bond of state.bonds) {
@@ -4884,14 +4898,13 @@
       clipDeformedVoidPlate(material, mask.bounds, curvedContours);
       material.fillStyle = rgba(COLORS.rampNeutral, 0.22);
       material.fillRect(mask.bounds.left, mask.bounds.top, mask.bounds.width, mask.bounds.height);
-      material.globalAlpha *= 1 - reset;
       paintVoidPlateStrain(material, state, mask.bounds, renderX, renderY);
       material.restore();
       if (!connectivity.gripConnected) {
         const fragmentSeparation = connectivity.failedBonds.reduce((maximum, bond) =>
           Math.max(maximum, failedBondSeparationProgress(state, bond)), 0);
         material.save();
-        material.globalAlpha *= fragmentSeparation * (1 - reset);
+        material.globalAlpha *= fragmentSeparation;
         for (const face of state.faces) {
           if (!face.indices.some(index => state.fragmentOfNode[index] >= 0)) continue;
           const intactBonds = face.bonds.filter(bond => bond.damage < 0.985);
@@ -4904,7 +4917,7 @@
         material.restore();
       }
       if (plate) {
-        const erased = eraseFailedCohesiveOpenings(material, state, connectivity, renderX, renderY, reset);
+        const erased = eraseFailedCohesiveOpenings(material, state, connectivity, renderX, renderY);
         renderedCrackBonds = erased.renderedBonds;
         maximumRenderedCrackOpening = erased.maximumOpening;
         developingCohesiveBonds = erased.developingBonds;
@@ -4927,15 +4940,14 @@
       }
       loadedBonds += 1;
       damageSum += bond.damage;
-      const failed = bond.damage >= 0.985;
-      if (failed && (mask.negativeSpace || reset <= 0)) {
+      if (bond.damage >= 0.985) {
         continue;
       }
       if (mask.negativeSpace && !bond.strut) {
         continue;
       }
       const strainLevel = Core.clamp(Math.max(0, bond.strain) / Math.max(0.01, bond.failure));
-      const intensity = Math.max(bond.damage, strainLevel * 0.62) * (1 - reset);
+      const intensity = Math.max(bond.damage, strainLevel * 0.62);
       if (mask.negativeSpace) {
         // The filled faces carry the plate. Only a real island-support strut
         // remains explicit; ordinary solver bonds never become a crack mark.
@@ -4946,12 +4958,10 @@
           ? mixColor(COLORS.paper, COLORS.rampHigh, intensity, 0.28 + intensity * 0.48)
           : mixColor(COLORS.rampLow, COLORS.rampHigh, intensity, 0.24 + intensity * 0.58);
         ctx.lineWidth = bond.strut
-          ? 0.68 + meshStrokeIncrement + bond.damage * (1 - reset) * 0.5
-          : memberWidth + bond.damage * (1 - reset) * 0.8;
+          ? 0.68 + meshStrokeIncrement + bond.damage * 0.5
+          : memberWidth + bond.damage * 0.8;
       }
-      if (failed) ctx.globalAlpha = reset;
       line(ctx, renderX(bond.ia), renderY(bond.ia), renderX(bond.ib), renderY(bond.ib));
-      if (failed) ctx.globalAlpha = 1;
     }
     ctx.restore();
 
@@ -4971,7 +4981,7 @@
       const rail = y + side * 9;
       line(fixtureCtx, component.left - 3, rail, component.right + 3, rail);
       loads.push(...Forces.nodeLoads(nodes, renderX, () => rail,
-        node => -state.telemetryForceY[node] * (1 - reset), {
+        node => -state.telemetryForceY[node], {
         side, reference: reference / nodes.length,
         color: COLORS.forceApplied, ink: COLORS.ink
       }));

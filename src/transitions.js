@@ -226,9 +226,87 @@
     return { points, x, y, slot: slotAt(x), hole: twiceArea < 0, area: Math.abs(twiceArea / 2) };
   }
 
-  function capture(env) {
-    if (env.rimShape) return env.rimShape;
-    const { mask, w, h, geometry } = env;
+  function fragmentOutlines(mask, { sites, spacing }) {
+    if (!sites.length) return [];
+    const buckets = new Map();
+    for (const site of sites) {
+      const column = Math.floor(site.x / spacing), row = Math.floor(site.y / spacing);
+      if (!buckets.has(row)) buckets.set(row, []);
+      const cells = buckets.get(row);
+      (cells[column] ??= []).push(site);
+    }
+    function nearest(x, y) {
+      const column = Math.floor(x / spacing), row = Math.floor(y / spacing);
+      let best, squared = Infinity;
+      for (let ring = 0; ; ring++) {
+        for (let dy = -ring; dy <= ring; dy++) {
+          const cells = buckets.get(row + dy);
+          if (!cells) continue;
+          for (let dx = -ring; dx <= ring; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+            const bucket = cells[column + dx];
+            if (!bucket) continue;
+            for (const site of bucket) {
+              const d = (x - site.x) ** 2 + (y - site.y) ** 2;
+              if (d < squared) { squared = d; best = site; }
+            }
+          }
+        }
+        // No unsearched bucket can hold a closer site than this boundary.
+        const nextRing = Math.min(x - (column - ring) * spacing, (column + ring + 1) * spacing - x,
+          y - (row - ring) * spacing, (row + ring + 1) * spacing - y);
+        if (squared <= nextRing ** 2) return best;
+      }
+    }
+
+    const { left, top, width, height } = mask.bounds;
+    const pitch = Math.max(1, height / 120);
+    const originX = left - pitch, originY = top - pitch;
+    const columns = Math.ceil(width / pitch) + 2, rows = Math.ceil(height / pitch) + 2;
+    const samples = new Array(columns * rows);
+    const pieces = new Set();
+    for (let row = 0; row < rows; row++) {
+      const y = originY + (row + 0.5) * pitch;
+      const crossings = [];
+      for (const loop of mask.contours) for (let i = 0; i < loop.length; i++) {
+        const a = loop[i], b = loop[(i + 1) % loop.length];
+        if ((a.y > y) !== (b.y > y)) crossings.push(mix(a.x, b.x, (y - a.y) / (b.y - a.y)));
+      }
+      crossings.sort((a, b) => a - b);
+      // Walk alternating spans so the counters keep their authored shape.
+      for (let i = 0; i + 1 < crossings.length; i += 2) {
+        const first = Math.ceil((crossings[i] - originX) / pitch - 0.5);
+        const end = Math.ceil((crossings[i + 1] - originX) / pitch - 0.5);
+        for (let column = first; column < end; column++) {
+          const site = nearest(originX + (column + 0.5) * pitch, y);
+          samples[row * columns + column] = site;
+          // Detached sites reserve their portion of the glyph without
+          // contributing their pose to any of the visible outlines.
+          if (site.piece != null) pieces.add(site.piece);
+        }
+      }
+    }
+
+    return [...pieces].flatMap(piece => {
+      const active = Uint8Array.from(samples, site => Number(site?.piece === piece));
+      const vertex = (gx, gy, adjacent) => {
+        const x = originX + gx * pitch, y = originY + gy * pitch;
+        const material = adjacent.filter(index => active[index]).map(index => samples[index]);
+        const boundary = adjacent.some(index => !samples[index])
+          ? globalThis.NumeralGeometry.proximity(x, y, mask.contours, pitch) : null;
+        return { x: boundary?.x ?? x, y: boundary?.y ?? y,
+          dx: material.reduce((sum, site) => sum + site.dx, 0) / material.length,
+          dy: material.reduce((sum, site) => sum + site.dy, 0) / material.length };
+      };
+      return gridLoops({ active, columns, rows, cellWidth: pitch, cellHeight: pitch, vertex })
+        .map(points => describe(points, mask.slotAt)).filter(loop => loop.slot != null && loop.area > 0);
+    });
+  }
+
+  function capture(env, { rest = false } = {}) {
+    if (env.rimShape && !rest) return env.rimShape;
+    const { mask, w, h } = env;
+    const geometry = rest ? { rim: true } : env.geometry;
     let grid, lattice, cells;
     const rounded = geometry.domainMesh?.contours || geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
       && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
@@ -805,6 +883,51 @@
     ctx.restore();
   }
 
+  function captureFracture(scene) {
+    return {
+      shape: capture(scene, { rest: true }),
+      fragments: { loops: fragmentOutlines(scene.mask, scene.geometry.fracturePose()) }
+    };
+  }
+
+  function paintOutline(ctx, shape, w, h, colors, displacement = 0) {
+    ctx.fillStyle = colors.ink;
+    ctx.fillRect(0, 0, w, h);
+    drawEdge(ctx, shape, rimTones(colors), rimWidth, rgb(colors.ink), displacement);
+  }
+
+  function paintFracture(ctx, recovery, progress, w, h, colors) {
+    const returnStart = 0.23, returnEnd = 0.76;
+    const opacity = Core.smoothstep(0, returnStart, progress);
+    const connection = Core.smoothstep(returnEnd, 1, progress);
+    if (connection === 1) {
+      paintOutline(ctx, recovery.shape, w, h, colors);
+      return opacity;
+    }
+    const displacement = 1 - Core.smoothstep(returnStart, returnEnd, progress);
+    paintOutline(ctx, recovery.fragments, w, h, colors, displacement);
+    if (connection > 0) {
+      // Cross-fade two opaque outline frames to keep a single rim at the
+      // coincident edges while the cut edges disappear at rest.
+      const palette = colors.ink + colors.outline;
+      if (recovery.palette !== palette) {
+        const layer = document.createElement("canvas");
+        layer.width = ctx.canvas.width;
+        layer.height = ctx.canvas.height;
+        const joined = layer.getContext("2d", { alpha: false });
+        joined.setTransform(ctx.getTransform());
+        paintOutline(joined, recovery.shape, w, h, colors);
+        recovery.joined = layer;
+        recovery.palette = palette;
+      }
+      ctx.save();
+      ctx.globalAlpha = connection;
+      ctx.drawImage(recovery.joined, 0, 0, w, h);
+      ctx.restore();
+    }
+    return opacity;
+  }
+
   // Raster coverage of the real strokes, including thin subpixel walls at
   // the current display scale. Use the middle of each native edge segment
   // so brighter joins do not set the entire numeral's exposure.
@@ -1006,7 +1129,7 @@
     }
   }
 
-  return { capture, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
+  return { capture, captureFracture, paintFracture, paintOutline, cellMorph, correspond, sampleBoundaryColors, prepare, plan, paint,
     prepareSteadyEdge, paintSteadyEdge, recolorOutline, withdrawalEnd,
     freezeMs, startupDurationMs, revealMs, durationMs, digitMorphMs, digitDurationMs };
 });

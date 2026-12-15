@@ -209,46 +209,95 @@ try {
   console.log(`void plate aperture: ${voidPlate.jumps} sharp changes across ${voidPlate.samples} material samples`);
 
   for (const mode of ["fracture", "voidfracture", "softfracture", "softvoidfracture"]) {
-    const minute = "2026-01-01T17:08:00Z";
+    const minute = mode === "fracture" ? "2026-01-01T19:48:00Z" : "2026-01-01T17:08:00Z";
     await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&ui=0&start=${minute}`);
     await page.waitForFunction(() => typeof window.__tempusAdvanceScreenSaver === "function");
     const sequence = await page.evaluate(start => {
       const draw = ChronoSimulations.draw;
-      let sample;
+      const { captureFracture, paintFracture } = ChronoTransitions;
+      let values, captured, drawn;
       ChronoSimulations.draw = (activeMode, scene) => {
         const readout = draw(activeMode, scene);
-        const values = ChronoSimulations.getTelemetry(activeMode);
-        const mesh = scene.geometry.mesh;
-        let motion = values.maxOpening;
-        if (mesh) {
-          motion = mesh.state.restX.reduce((maximum, rest, node) => Math.max(maximum,
-            Math.hypot(mesh.renderX(node) - rest, mesh.renderY(node) - mesh.state.restY[node])), 0);
-        }
-        sample = { reset: scene.fractureReset, motion, progress: scene.progress, gripResultants: values.gripResultants };
+        values = { progress: scene.progress, ...ChronoSimulations.getTelemetry(activeMode) };
         return readout;
       };
+      ChronoTransitions.captureFracture = scene => {
+        const pose = scene.geometry.fracturePose();
+        const recovery = captureFracture(scene);
+        const outlines = recovery.fragments.loops.map(loop => loop.points);
+        captured = {
+          detached: pose.sites.filter(site => site.piece == null).length,
+          maxTravel: pose.sites.reduce((largest, site) => Math.max(largest, Math.hypot(site.dx, site.dy)), 0),
+          omitted: pose.sites.filter(site => site.piece == null && scene.mask.contains(site.x, site.y)
+            && !NumeralGeometry.contains(site.x, site.y, outlines)).length,
+          loops: recovery.fragments.loops.length,
+          captures: (captured?.captures ?? 0) + 1
+        };
+        return recovery;
+      };
+      ChronoTransitions.paintFracture = (ctx, recovery, progress, ...args) => {
+        const lineTo = ctx.lineTo;
+        const points = [];
+        ctx.lineTo = function (x, y) {
+          points.push([x, y]);
+          return lineTo.call(this, x, y);
+        };
+        try {
+          const opacity = paintFracture(ctx, recovery, progress, ...args);
+          const pointsAtRest = recovery.fragments.loops.slice().sort((a, b) => a.slot - b.slot)
+            .flatMap(({ points }) => [...points.slice(1), points[0]]);
+          const travel = points.length === pointsAtRest.length ? points.reduce((maximum, [x, y], i) =>
+            Math.max(maximum, Math.hypot(x - pointsAtRest[i].x, y - pointsAtRest[i].y)), 0) : null;
+          drawn = { opacity, travel };
+          return opacity;
+        } finally {
+          ctx.lineTo = lineTo;
+        }
+      };
+      const canvas = document.getElementById("transition");
+      const ctx = canvas.getContext("2d");
+      const resetFrame = offset => {
+        drawn = null;
+        void __chronoCaptureFrame(start + offset);
+        __tempusAdvanceScreenSaver(performance.now());
+      };
       try {
-        return [15_000, 56_400, 58_000, 59_900, 60_850].map(offset => {
-          void __chronoCaptureFrame(start + offset);
-          __tempusAdvanceScreenSaver(performance.now());
-          return { ...sample, timer: document.querySelector("#elapsed-label").textContent,
+        let intactPixels;
+        const frames = [15_000, 56_650, 57_200, 58_000, 59_300, 59_900, 60_150, 62_150].map(offset => {
+          resetFrame(offset);
+          if (offset === 59_900) intactPixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const sameOutline = offset === 60_150
+            ? ctx.getImageData(0, 0, canvas.width, canvas.height).data.every((value, i) => value === intactPixels[i])
+            : null;
+          return { ...drawn, progress: values.progress, gripResultants: values.gripResultants,
+            sameOutline, timer: document.querySelector("#elapsed-label").textContent,
             transition: document.body.dataset.digitTransition ?? null };
         });
+        return { frames, ...captured };
       } finally {
         ChronoSimulations.draw = draw;
+        ChronoTransitions.captureFracture = captureFracture;
+        ChronoTransitions.paintFracture = paintFracture;
       }
     }, Date.parse(minute));
-    const [loaded, open, recovering, intact, handoff] = sequence;
-    assert(open.motion > 0.5 && recovering.motion < open.motion && recovering.motion > 0,
-      `${mode}: the opened specimen must visibly come back together`);
-    assert.deepEqual([intact.motion, intact.reset, intact.timer, intact.transition], [0, 1, "56 s / 56 s", null]);
+    const [loaded, reoutline, open, recovering, connecting, intact, handoff, snake] = sequence.frames;
+    assert.equal(sequence.captures, 1, `${mode}: capture the fractured pose once`);
+    assert(sequence.loops >= 4, `${mode}: each numeral needs an outline`);
+    if (mode === "fracture") assert(sequence.detached > 0 && sequence.omitted > 0, "Dropped material must be absent from the piece outlines");
+    assert(reoutline.opacity > 0 && reoutline.opacity < 1 && Math.abs(reoutline.travel - open.travel) < 0.05,
+      `${mode}: reoutline before moving the pieces: ${JSON.stringify(sequence)}`);
+    assert(open.travel > 0.5 && open.travel <= sequence.maxTravel + 1e-6
+      && recovering.travel < open.travel && recovering.travel > 0 && connecting.travel === 0,
+      `${mode}: the supported outlines must travel back to rest before connecting: ${JSON.stringify(sequence)}`);
+    assert.deepEqual([intact.opacity, intact.timer, intact.transition], [1, "56 s / 56 s", null]);
+    assert.equal(handoff.sameOutline, true, `${mode}: the outgoing connected outline must match the next frame`);
     assert.deepEqual([handoff.progress, handoff.transition], [0, "snake"]);
+    assert.deepEqual([snake.progress, snake.transition], [0, "snake"]);
     if (mode.startsWith("soft")) {
       assert(loaded.gripResultants.every(({ top, bottom }) => top < 0 && bottom > 0
         && Math.abs(top + bottom) < 0.03 * Math.max(-top, bottom)), JSON.stringify(loaded.gripResultants));
-      assert(intact.gripResultants.every(({ top, bottom }) => top === 0 && bottom === 0));
     }
-    console.log(`fracture reassembly and timer before handoff: ${mode}`);
+    console.log(`fracture reassembly and timer: ${mode}, ${sequence.loops} outlines, ${sequence.detached} detached sites omitted`);
   }
 
   // Check actual composited pixels, including shared triangle/cell edges and

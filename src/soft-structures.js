@@ -93,7 +93,7 @@
     return { nodes, triangles };
   }
 
-  function topology(nodes, triangles) {
+  function topology(nodes, triangles, connections = []) {
     const parent = nodes.map((_, i) => i);
     function root(i) {
       while (parent[i] !== i) {
@@ -113,6 +113,7 @@
         else edges.set(key, { from, to, shared: false });
       }
     }
+    for (const [a, b] of connections) parent[root(b)] = root(a);
     const groups = new Map();
     const regionForNode = new Int32Array(nodes.length);
     for (let i = 0; i < nodes.length; i++) {
@@ -861,10 +862,7 @@
       modes.set(modeKey, state);
     }
     const scale = state.displayScale;
-    const reset = fracture ? env.fractureReset ?? 0 : 0;
-    const response = sample(state, reset === 1 ? 0 : progress, env.seek);
-    response.factor *= 1 - reset;
-    response.load *= 1 - reset;
+    const response = sample(state, progress, env.seek);
     const pose = positions(state, response, scale);
     const { stress, ...measurements } = measure(state, response, pose, mask.voidMask);
     const damage = new Map(state.links.map((link, i) => [link, response.damaged(i)]));
@@ -881,6 +879,18 @@
     }
     if (geometry) {
       geometry.pitch = Math.max(2, state.spacing * 0.35);
+      if (fracture) geometry.fracturePose = () => {
+        const links = state.seamEdges.flatMap(({ a, b }, index) =>
+          opened[index] ? [] : [[a.upper, a.lower], [b.upper, b.lower]]);
+        const { regionForNode } = topology(state.nodes, state.triangles, links);
+        // Duplicate seam nodes share their rest vertex. Keep both banks of
+        // the loaded plate, and leave the material islands in the counters out.
+        const plate = mask.negativeSpace && new Set(state.fixtures[0]?.region.ids.map(i => state.nodes[i]));
+        const sites = state.nodes.flatMap((node, i) => plate && !plate.has(node) ? [] : [{
+          x: node.x, y: node.y, dx: pose.x[i] - node.x, dy: pose.y[i] - node.y, piece: regionForNode[i]
+        }]);
+        return { sites, spacing: state.spacing };
+      };
       geometry.plateDisplacement = (_, x, y) => {
         let nearest = -1, distance = Infinity;
         for (const [i] of state.boundary) {
