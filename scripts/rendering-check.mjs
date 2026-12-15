@@ -63,7 +63,8 @@ try {
       assert.equal(outgoingStrokes, 0, "The outgoing lattice must not be overlaid with digit outlines");
     }
     let previousHead;
-    for (const at of [900, 2000, 3200, 4900]) {
+    const freezeMs = await page.evaluate(() => ChronoTransitions.freezeMs);
+    for (const at of [900, 2000, 3200, 4900].map(time => time + freezeMs)) {
       await page.evaluate(time => __chronoCaptureFrame(time), rollover + at);
       const motion = await page.evaluate(() => ({
         representation: document.body.dataset.digitTransition,
@@ -84,7 +85,7 @@ try {
       previousHead = head;
     }
     if (mode === "structural") {
-      await page.evaluate(time => __chronoCaptureFrame(time), rollover + 5900);
+      await page.evaluate(time => __chronoCaptureFrame(time), rollover + freezeMs + 5900);
       const reveal = await page.evaluate(() => ({
         ...window.structuralGeometry, overlay: document.getElementById("transition").style.opacity
       }));

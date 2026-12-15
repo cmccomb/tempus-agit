@@ -125,7 +125,9 @@ test("every snake endpoint uses its authored numeral's horizontal registration",
 
 test("digit timing fully withdraws, moves, settles, and reveals in sequence", () => {
   const state = { digits: true };
-  assert.ok(transitions.withdrawalEnd(state) >= 600);
+  assert.ok(transitions.freezeMs >= 500);
+  assert.ok(transitions.startupDurationMs - transitions.freezeMs >= 1200);
+  assert.ok(transitions.withdrawalEnd(state) - transitions.freezeMs >= 600);
   assert.ok(transitions.digitMorphMs - transitions.withdrawalEnd(state) >= 4000);
   assert.ok(transitions.digitDurationMs - transitions.digitMorphMs >= 1400);
 });
@@ -149,7 +151,7 @@ test("the moving digit and its arrival keep an opaque rim at the outgoing weight
   };
   for (const digits of [true, false]) {
     const state = transitions.plan({
-      digits, source, target, startMs: 0, boundaryMs: 4700,
+      digits, source, target, startMs: 0, boundaryMs: transitions.revealMs,
       sourceColors: new Map([[0, [52, 68, 84]]]), targetColors: new Map([[0, [250, 250, 250]]])
     }, () => shape("8", source.edgeWidth));
     const start = digits ? transitions.withdrawalEnd(state) : state.cross.numeralStart;

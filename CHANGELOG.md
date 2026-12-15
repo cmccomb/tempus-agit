@@ -10,8 +10,10 @@
 - Synchronized native screen-saver frames with the display and kept playback running in the bridged host.
 - Accelerated Gray–Scott simulations with Rust/WASM, smoothed live foam progression, and corrected applied-force and reaction arrows.
 - Developed cohesive fracture faces continuously before separation, kept mechanics forces on solver nodes, and removed duplicate structural outlines and motion arrows.
-- Randomized seeded cardinal incidence for external waves and flow, and added a horizontal hydraulic-press experiment with balanced nodal contact and permanent plastic set.
+- Randomized seeded cardinal incidence for external waves and flow, and redesigned the hydraulic press around one opposed platen pair that closes the full numeral row before global compression.
 - Buffered native display-link frames with a bounded latest-frame queue and registered every digit transition to its authored outline, including the 18:39 to 18:40 handoff.
+- Held every completed simulation motionless before withdrawal, revealed each incoming solver at its stable initial condition, and delayed solver motion until the fade finishes, including a stable launch fade.
+- Migrated soft-continuum equilibrium and fracture, external and internal D2Q9 flow, and magnetostatic solve and recovery kernels into the optimized Rust/WebAssembly module with deterministic JavaScript fallbacks and parity checks.
 
 ## 0.9.1
 

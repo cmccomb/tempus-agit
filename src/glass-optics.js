@@ -273,7 +273,9 @@
     const angle = Math.atan(slope);
     const dx = Math.sin(angle),
       dy = Math.cos(angle);
-    const light = Math.min(1, progress * 17, (1 - progress) * 17);
+    // Visibility is controlled by the shared transition while the ray field is
+    // held at a stable endpoint.
+    const light = 1;
     const sourceLeft = Math.max(0, Math.min(w - span, center - slope * bounds.cy - span / 2));
     let crossings = 0,
       reflections = 0;

@@ -1,6 +1,6 @@
 (function (root, factory) {
-  root.ChronoSimulations = factory(root.ChronoCore, root.ChronoModes);
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Catalog) {
+  root.ChronoSimulations = factory(root.ChronoCore, root.ChronoModes, root.ChronoGrayScottKernel);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Catalog, Kernels) {
   "use strict";
 
   const TAU = Math.PI * 2;
@@ -2266,6 +2266,8 @@
     return x === columns - 1;
   }
 
+  const edgeCode = edge => ({ top: 0, right: 1, bottom: 2, left: 3 })[edge];
+
   function aerodynamicInletVelocity(state, x, y, ramp, speed) {
     const transverse = state.axis === "y" ? x / state.columns : y / state.rows;
     const perturbation = ramp * (
@@ -2284,6 +2286,7 @@
     const rows = Math.max(54, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!aeroCache || aeroCache.key !== key || progress < aeroCache.progress) {
+      aeroCache?.rustLbm?.dispose?.();
       const cellCount = columns * rows;
       const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
       const orientation = seededCardinalOrientation(seed, "external-flow-direction");
@@ -2327,11 +2330,27 @@
         progress: 0,
         inletVelocity: 0
       };
+      aeroCache.rustLbm = Kernels?.createExternalLbm?.(populations, solid) ?? null;
     }
 
     const targetStep = Math.floor(Core.clamp(progress) * 900);
     const relaxationTime = 0.518;
-    while (aeroCache.step < targetStep) {
+    if (aeroCache.rustLbm && aeroCache.step < targetStep) {
+      const steps = targetStep - aeroCache.step;
+      aeroCache.rustLbm.advance({
+        columns, rows, startStep: aeroCache.step, steps, relaxationTime,
+        maximumInletVelocity: 0.07,
+        inletEdge: edgeCode(aeroCache.inletEdge), outletEdge: edgeCode(aeroCache.outletEdge),
+        propagationX: aeroCache.propagationVector.x, propagationY: aeroCache.propagationVector.y,
+        periodicX: aeroCache.periodicX, periodicY: aeroCache.periodicY
+      });
+      aeroCache.velocityX = aeroCache.rustLbm.velocityX;
+      aeroCache.velocityY = aeroCache.rustLbm.velocityY;
+      aeroCache.density = aeroCache.rustLbm.density;
+      aeroCache.step = targetStep;
+      aeroCache.inletVelocity = 0.07 * Core.smoothstep(0, 650, Math.max(0, targetStep - 1));
+    }
+    while (!aeroCache.rustLbm && aeroCache.step < targetStep) {
       const ramp = Core.smoothstep(0, 650, aeroCache.step);
       const inletVelocity = 0.07 * ramp;
       aeroCache.inletVelocity = inletVelocity;
@@ -2486,7 +2505,8 @@
       outletMeanNormalVelocity: meanNormalVelocity(state.outletCells),
       streamlineSeedCount: streamlineSeeds.length,
       streamlineEndings: endings,
-      maximumVorticity
+      maximumVorticity,
+      solverBackend: state.rustLbm?.backend ?? "javascript"
     };
     ctx.restore();
     return `D2Q9 LATTICE–BOLTZMANN · ${state.inletEdge.toUpperCase()} → ${state.outletEdge.toUpperCase()} · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
@@ -2557,6 +2577,7 @@
     const rows = Math.max(72, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!internalFlowCache || internalFlowCache.key !== key || progress < internalFlowCache.progress) {
+      internalFlowCache?.rustLbm?.dispose?.();
       const grid = buildMaskGrid(mask, w, h, columns, rows);
       grid.active = grid.active.slice();
       const numeralCells = grid.active.slice();
@@ -2815,11 +2836,26 @@
         progress: 0,
         inletVelocity: 0
       };
+      internalFlowCache.rustLbm = Kernels?.createInternalLbm?.(
+        populations, grid.active, inlet, outlet
+      ) ?? null;
     }
 
     const targetStep = Math.floor(Core.clamp(progress) * 900);
     const relaxationTime = 0.535;
-    while (internalFlowCache.step < targetStep) {
+    if (internalFlowCache.rustLbm && internalFlowCache.step < targetStep) {
+      const steps = targetStep - internalFlowCache.step;
+      internalFlowCache.rustLbm.advance({
+        columns, rows, startStep: internalFlowCache.step, steps, relaxationTime,
+        maximumInletVelocity: 0.064
+      });
+      internalFlowCache.velocityX = internalFlowCache.rustLbm.velocityX;
+      internalFlowCache.velocityY = internalFlowCache.rustLbm.velocityY;
+      internalFlowCache.density = internalFlowCache.rustLbm.density;
+      internalFlowCache.step = targetStep;
+      internalFlowCache.inletVelocity = 0.064 * Core.smoothstep(0, 600, Math.max(0, targetStep - 1));
+    }
+    while (!internalFlowCache.rustLbm && internalFlowCache.step < targetStep) {
       const ramp = Core.smoothstep(0, 600, internalFlowCache.step);
       const inletVelocity = 0.064 * ramp;
       internalFlowCache.inletVelocity = inletVelocity;
@@ -3134,7 +3170,8 @@
       boundaryScheme: "halfway-bounce-back",
       punctuationCellCount,
       punctuationFluidOverlap,
-      separatorRendered: false
+      separatorRendered: false,
+      solverBackend: state.rustLbm?.backend ?? "javascript"
     };
     return `D2Q9 LATTICE–BOLTZMANN · SINGLE SUPPLY → FOUR DISTAL NUMERAL PATHS → SINGLE RETURN · BLANK SEPARATOR\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · ΣṁBRANCH ${branchInletMassFluxSum.toFixed(3)} · ṁTRUNK ${supplySection.massFlux.toFixed(3)} · |ω|max ${maximumVorticity.toFixed(3)}`;
   }

@@ -14,6 +14,11 @@ const start = Date.parse("2026-01-01T12:34:00-05:00");
 const requestedModes = (process.env.TEMPUS_PERFORMANCE_MODES || "")
   .split(",").map(value => value.trim()).filter(value => Catalog.MODES.includes(value));
 const performanceModes = requestedModes.length ? requestedModes : Catalog.MODES;
+const rustBackendModes = new Set([
+  "turing", "turingfield",
+  "softvoidcompression", "softstructural", "softvoidfracture", "softfracture",
+  "aerodynamics", "internalflow", "magneticfield"
+]);
 const plans = Object.freeze({
   granular: { progress: 0.03, reverse: 0.01, seekBudgetMs: 5000 },
   granularflow: { progress: 0.03, reverse: 0.01, seekBudgetMs: 5000 },
@@ -88,7 +93,7 @@ try {
       if (seekMs > row.seekBudgetMs) failures.push(`${mode} seek ${seekMs.toFixed(1)} ms > ${row.seekBudgetMs} ms`);
       if (reverseMs > row.seekBudgetMs) failures.push(`${mode} reverse seek ${reverseMs.toFixed(1)} ms > ${row.seekBudgetMs} ms`);
       if (steadyMs > steadyBudgetMs) failures.push(`${mode} steady frame ${steadyMs.toFixed(1)} ms > ${steadyBudgetMs} ms`);
-      if ((mode === "turing" || mode === "turingfield") && row.solverBackend !== "rust-wasm") {
+      if (rustBackendModes.has(mode) && row.solverBackend !== "rust-wasm") {
         failures.push(`${mode} did not use the Rust/WASM backend`);
       }
       console.log(`${mode.padEnd(22)} seek ${seekMs.toFixed(1).padStart(7)} ms · reverse ${reverseMs.toFixed(1).padStart(7)} ms · steady ${steadyMs.toFixed(1).padStart(6)} ms`);

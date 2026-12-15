@@ -1,0 +1,285 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+require("../src/gray-scott-wasm.js");
+const Kernels = require("../src/gray-scott-kernel.js");
+
+const EX = [0, 1, 0, -1, 0, 1, -1, -1, 1];
+const EY = [0, 0, 1, 0, -1, 1, 1, -1, -1];
+const WEIGHT = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36];
+const OPPOSITE = [0, 3, 4, 1, 2, 7, 8, 5, 6];
+
+function equilibrium(direction, density, velocityX, velocityY) {
+  const eu = EX[direction] * velocityX + EY[direction] * velocityY;
+  const velocity2 = velocityX * velocityX + velocityY * velocityY;
+  return WEIGHT[direction] * density * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * velocity2);
+}
+
+function initialPopulations(active) {
+  const populations = new Float32Array(active.length * 9);
+  for (let cell = 0; cell < active.length; cell += 1) {
+    if (!active[cell]) continue;
+    for (let direction = 0; direction < 9; direction += 1) {
+      populations[cell * 9 + direction] = equilibrium(direction, 1, 0, 0);
+    }
+  }
+  return populations;
+}
+
+function smoothstep(start, end, value) {
+  const amount = Math.max(0, Math.min(1, (value - start) / (end - start)));
+  return amount * amount * (3 - 2 * amount);
+}
+
+function referenceLbm(state, options) {
+  const post = new Float32Array(state.populations.length);
+  const next = new Float32Array(state.populations.length);
+  for (let y = 0; y < state.rows; y += 1) {
+    for (let x = 0; x < state.columns; x += 1) {
+      const cell = y * state.columns + x;
+      if (!state.active[cell]) continue;
+      let density = 0;
+      let momentumX = 0;
+      let momentumY = 0;
+      for (let direction = 0; direction < 9; direction += 1) {
+        const population = state.populations[cell * 9 + direction];
+        density += population;
+        momentumX += population * EX[direction];
+        momentumY += population * EY[direction];
+      }
+      density = Math.max(0.25, density);
+      let velocityX = momentumX / density;
+      let velocityY = momentumY / density;
+      const imposed = options.velocity(x, y, cell);
+      if (imposed) {
+        velocityX = imposed.x;
+        velocityY = imposed.y;
+        density = 1;
+      }
+      state.density[cell] = density;
+      state.velocityX[cell] = velocityX;
+      state.velocityY[cell] = velocityY;
+      for (let direction = 0; direction < 9; direction += 1) {
+        const index = cell * 9 + direction;
+        const target = equilibrium(direction, density, velocityX, velocityY);
+        post[index] = state.populations[index]
+          - (state.populations[index] - target) / options.relaxationTime;
+      }
+    }
+  }
+  for (let y = 0; y < state.rows; y += 1) {
+    for (let x = 0; x < state.columns; x += 1) {
+      const cell = y * state.columns + x;
+      if (!state.active[cell]) continue;
+      for (let direction = 0; direction < 9; direction += 1) {
+        let nextX = x + EX[direction];
+        let nextY = y + EY[direction];
+        if (options.periodicX) nextX = (nextX + state.columns) % state.columns;
+        if (options.periodicY) nextY = (nextY + state.rows) % state.rows;
+        const outside = nextX < 0 || nextX >= state.columns || nextY < 0 || nextY >= state.rows;
+        if (outside && options.open[cell]) continue;
+        if (outside) {
+          next[cell * 9 + OPPOSITE[direction]] += post[cell * 9 + direction];
+          continue;
+        }
+        const neighbor = nextY * state.columns + nextX;
+        if (!state.active[neighbor]) next[cell * 9 + OPPOSITE[direction]] += post[cell * 9 + direction];
+        else next[neighbor * 9 + direction] += post[cell * 9 + direction];
+      }
+    }
+  }
+  options.boundaries(next);
+  state.populations = next;
+}
+
+function maximumDifference(left, right) {
+  let maximum = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    maximum = Math.max(maximum, Math.abs(left[index] - right[index]));
+  }
+  return maximum;
+}
+
+test("the Rust/WASM sparse solver matches a known soft-structure equilibrium", () => {
+  assert.equal(Kernels.physicsAvailable, true, Kernels.initializationError);
+  const stiffness = {
+    offsets: Uint32Array.from([0, 2, 4]),
+    columns: Uint32Array.from([0, 1, 0, 1]),
+    values: Float64Array.from([4, -1, -1, 3]),
+    diagonal: Float64Array.from([4, 3])
+  };
+  const displacement = new Float64Array(2);
+  const before = Kernels.counters.softSolves;
+  const solver = Kernels.createSoftSolver(
+    stiffness, [], new Uint8Array(2), new Float64Array(2), Float64Array.from([1, 2])
+  );
+  solver.begin(displacement, new Float64Array(0), 1, 100);
+  while (!solver.iterate(1)) { /* Exercise resumable iteration chunks. */ }
+  const result = solver.result();
+  solver.dispose();
+  assert.ok(Math.abs(displacement[0] - 5 / 11) < 1e-13);
+  assert.ok(Math.abs(displacement[1] - 9 / 11) < 1e-13);
+  assert.ok(result.residualNorm < 1e-12);
+  assert.equal(Kernels.counters.softSolves, before + 1);
+});
+
+test("the Rust/WASM external D2Q9 kernel matches the prior seeded-boundary algorithm", () => {
+  const columns = 12;
+  const rows = 8;
+  const solid = new Uint8Array(columns * rows);
+  for (let y = 3; y <= 4; y += 1) for (let x = 5; x <= 6; x += 1) solid[y * columns + x] = 1;
+  const active = Uint8Array.from(solid, value => Number(!value));
+  const initial = initialPopulations(active);
+  const reference = {
+    columns, rows, active, populations: initial.slice(),
+    velocityX: new Float32Array(active.length), velocityY: new Float32Array(active.length),
+    density: new Float32Array(active.length)
+  };
+  const open = new Uint8Array(active.length);
+  for (let y = 0; y < rows; y += 1) open[y * columns] = open[y * columns + columns - 1] = 1;
+  const imposedAt = (step, x, y) => {
+    if (x !== 0) return null;
+    const ramp = smoothstep(0, 650, step);
+    const speed = 0.07 * ramp;
+    const transverse = y / rows;
+    const perturbation = ramp * (0.0045 * Math.sin(transverse * Math.PI * 6 + step * 0.035)
+      + 0.002 * Math.sin(transverse * Math.PI * 14 - step * 0.019));
+    return { x: speed, y: -perturbation };
+  };
+  for (let step = 0; step < 18; step += 1) {
+    referenceLbm(reference, {
+      relaxationTime: 0.518, periodicX: false, periodicY: true, open,
+      velocity: (x, y) => imposedAt(step, x, y),
+      boundaries: next => {
+        for (let y = 0; y < rows; y += 1) {
+          const inlet = y * columns;
+          const velocity = imposedAt(step, 0, y);
+          for (let direction = 0; direction < 9; direction += 1) {
+            next[inlet * 9 + direction] = equilibrium(direction, 1, velocity.x, velocity.y);
+            next[(y * columns + columns - 1) * 9 + direction]
+              = next[(y * columns + columns - 2) * 9 + direction];
+          }
+        }
+      }
+    });
+  }
+  const solver = Kernels.createExternalLbm(initial, solid);
+  const before = Kernels.counters.externalFlowSteps;
+  solver.advance({ columns, rows, startStep: 0, steps: 18, relaxationTime: 0.518,
+    maximumInletVelocity: 0.07, inletEdge: 3, outletEdge: 1,
+    propagationX: 1, propagationY: 0, periodicX: false, periodicY: true,
+    snapshotPopulations: true });
+  assert.ok(maximumDifference(solver.populations, reference.populations) < 2e-5);
+  assert.ok(maximumDifference(solver.velocityX, reference.velocityX) < 2e-5);
+  assert.ok(maximumDifference(solver.velocityY, reference.velocityY) < 2e-5);
+  assert.equal(Kernels.counters.externalFlowSteps, before + 18);
+  solver.dispose();
+});
+
+test("the Rust/WASM internal D2Q9 kernel matches the prior manifold algorithm", () => {
+  const columns = 11;
+  const rows = 10;
+  const active = new Uint8Array(columns * rows);
+  const inlet = new Uint8Array(active.length);
+  const outlet = new Uint8Array(active.length);
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 3; x <= 7; x += 1) active[y * columns + x] = 1;
+  }
+  for (let x = 3; x <= 7; x += 1) {
+    inlet[x] = 1;
+    outlet[(rows - 1) * columns + x] = 1;
+  }
+  const initial = initialPopulations(active);
+  const reference = {
+    columns, rows, active, populations: initial.slice(),
+    velocityX: new Float32Array(active.length), velocityY: new Float32Array(active.length),
+    density: new Float32Array(active.length)
+  };
+  const open = Uint8Array.from(active, (_, cell) => Number(inlet[cell] || outlet[cell]));
+  for (let step = 0; step < 20; step += 1) {
+    const speed = 0.064 * smoothstep(0, 600, step);
+    referenceLbm(reference, {
+      relaxationTime: 0.535, periodicX: false, periodicY: false, open,
+      velocity: (_x, _y, cell) => inlet[cell] ? { x: 0, y: speed } : null,
+      boundaries: next => {
+        for (let cell = 0; cell < active.length; cell += 1) {
+          if (inlet[cell]) {
+            for (let direction = 0; direction < 9; direction += 1) {
+              next[cell * 9 + direction] = equilibrium(direction, 1, 0, speed);
+            }
+          } else if (outlet[cell]) {
+            for (let direction = 0; direction < 9; direction += 1) {
+              next[cell * 9 + direction] = next[(cell - columns) * 9 + direction];
+            }
+          }
+        }
+      }
+    });
+  }
+  const solver = Kernels.createInternalLbm(initial, active, inlet, outlet);
+  const before = Kernels.counters.internalFlowSteps;
+  solver.advance({ columns, rows, startStep: 0, steps: 20, relaxationTime: 0.535,
+    maximumInletVelocity: 0.064, snapshotPopulations: true });
+  assert.ok(maximumDifference(solver.populations, reference.populations) < 2e-5);
+  assert.ok(maximumDifference(solver.velocityY, reference.velocityY) < 2e-5);
+  assert.equal(Kernels.counters.internalFlowSteps, before + 20);
+  solver.dispose();
+});
+
+test("the Rust/WASM magnetic kernel matches the prior SOR and field recovery", () => {
+  const columns = 10;
+  const rows = 8;
+  const count = columns * rows;
+  const solid = new Uint8Array(count);
+  const materialIndex = new Int32Array(count).fill(-1);
+  const spins = Int8Array.from([-1, 1, 1, -1]);
+  let material = 0;
+  for (let y = 2; y <= 5; y += 1) {
+    for (let x = 3; x <= 6; x += 1) {
+      const index = y * columns + x;
+      solid[index] = 1;
+      materialIndex[index] = material++ % spins.length;
+    }
+  }
+  const expected = {
+    columns, rows, solid, materialIndex,
+    magnetizationX: new Float64Array(count), source: new Float64Array(count),
+    potential: new Float64Array(count), fieldX: new Float64Array(count), fieldY: new Float64Array(count)
+  };
+  for (let index = 0; index < count; index += 1) {
+    expected.magnetizationX[index] = materialIndex[index] >= 0 ? spins[materialIndex[index]] : 0;
+  }
+  for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
+    const index = y * columns + x;
+    expected.source[index] = 0.5 * (expected.magnetizationX[index + 1] - expected.magnetizationX[index - 1]);
+  }
+  for (let iteration = 0; iteration < 64; iteration += 1) {
+    for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
+      const index = y * columns + x;
+      const relaxed = 0.25 * (expected.potential[index - 1] + expected.potential[index + 1]
+        + expected.potential[index - columns] + expected.potential[index + columns] - expected.source[index]);
+      expected.potential[index] += 1.82 * (relaxed - expected.potential[index]);
+    }
+  }
+  for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
+    const index = y * columns + x;
+    expected.fieldX[index] = solid[index] ? 0 : -0.5 * (expected.potential[index + 1] - expected.potential[index - 1]);
+    expected.fieldY[index] = solid[index] ? 0 : -0.5 * (expected.potential[index + columns] - expected.potential[index - columns]);
+  }
+  const actual = {
+    columns, rows, solid, materialIndex,
+    magnetizationX: new Float64Array(count), source: new Float64Array(count),
+    potential: new Float64Array(count), fieldX: new Float64Array(count), fieldY: new Float64Array(count)
+  };
+  const solver = Kernels.createMagneticSolver(materialIndex, solid, spins.length);
+  const beforeSolve = Kernels.counters.magneticSolves;
+  const beforeMeasure = Kernels.counters.magneticMeasures;
+  solver.solve(spins, actual, 1.82, 64);
+  solver.measure(actual);
+  assert.ok(maximumDifference(actual.potential, expected.potential) < 1e-12);
+  assert.ok(maximumDifference(actual.fieldX, expected.fieldX) < 1e-12);
+  assert.ok(maximumDifference(actual.fieldY, expected.fieldY) < 1e-12);
+  assert.equal(Kernels.counters.magneticSolves, beforeSolve + 1);
+  assert.equal(Kernels.counters.magneticMeasures, beforeMeasure + 1);
+  solver.dispose();
+});
