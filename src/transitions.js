@@ -890,22 +890,25 @@
     };
   }
 
-  function paintOutline(ctx, shape, w, h, colors, displacement = 0) {
+  function paintOutline(ctx, shape, colors, displacement = 0) {
+    ctx.save();
+    ctx.resetTransform();
     ctx.fillStyle = colors.ink;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.restore();
     drawEdge(ctx, shape, rimTones(colors), rimWidth, rgb(colors.ink), displacement);
   }
 
-  function paintFracture(ctx, recovery, progress, w, h, colors) {
+  function paintFracture(ctx, recovery, progress, colors) {
     const returnStart = 0.23, returnEnd = 0.76;
     const opacity = Core.smoothstep(0, returnStart, progress);
     const connection = Core.smoothstep(returnEnd, 1, progress);
     if (connection === 1) {
-      paintOutline(ctx, recovery.shape, w, h, colors);
+      paintOutline(ctx, recovery.shape, colors);
       return opacity;
     }
     const displacement = 1 - Core.smoothstep(returnStart, returnEnd, progress);
-    paintOutline(ctx, recovery.fragments, w, h, colors, displacement);
+    paintOutline(ctx, recovery.fragments, colors, displacement);
     if (connection > 0) {
       // Cross-fade two opaque outline frames to keep a single rim at the
       // coincident edges while the cut edges disappear at rest.
@@ -916,13 +919,14 @@
         layer.height = ctx.canvas.height;
         const joined = layer.getContext("2d", { alpha: false });
         joined.setTransform(ctx.getTransform());
-        paintOutline(joined, recovery.shape, w, h, colors);
+        paintOutline(joined, recovery.shape, colors);
         recovery.joined = layer;
         recovery.palette = palette;
       }
       ctx.save();
       ctx.globalAlpha = connection;
-      ctx.drawImage(recovery.joined, 0, 0, w, h);
+      ctx.resetTransform();
+      ctx.drawImage(recovery.joined, 0, 0);
       ctx.restore();
     }
     return opacity;
@@ -1086,7 +1090,10 @@
     }
     if (depart < 1) {
       ctx.globalAlpha = holdLattice ? 1 : 1 - depart;
-      ctx.drawImage(state.snapshot, 0, 0, w, h);
+      // These layers share a backing size. Copy in device pixels so a
+      // fractional display scale cannot resample the stationary outline.
+      ctx.resetTransform();
+      ctx.drawImage(state.snapshot, 0, 0);
     }
     ctx.restore();
     return elapsed < freezeMs ? "hold" : elapsed < withdrawal ? "withdraw" : elapsed < morphStart ? "recover"

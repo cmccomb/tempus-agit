@@ -300,6 +300,28 @@ try {
     console.log(`fracture reassembly and timer: ${mode}, ${sequence.loops} outlines, ${sequence.detached} detached sites omitted`);
   }
 
+  const retina = await browser.newPage({
+    viewport: { width: 1366, height: 768 }, deviceScaleFactor: 2, timezoneId: "America/New_York"
+  });
+  try {
+    const start = Date.parse("2026-01-01T19:48:00Z");
+    await retina.goto(`http://127.0.0.1:${port}/?mode=fracture&start=${new Date(start).toISOString()}&rate=0.000001&ui=0`);
+    await retina.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const unchanged = await retina.evaluate(async start => {
+      const layer = document.getElementById("transition");
+      const ctx = layer.getContext("2d");
+      const pixels = () => ctx.getImageData(0, 0, layer.width, layer.height).data;
+      await __chronoCaptureFrame(start + 59_900);
+      const connected = pixels();
+      await __chronoCaptureFrame(start + 60_150);
+      return document.body.dataset.digitTransition === "snake"
+        && pixels().every((value, i) => value === connected[i]);
+    }, start);
+    assert(unchanged, "The completed outline must survive the fractional device-scale handoff pixel for pixel");
+  } finally {
+    await retina.close();
+  }
+
   // Check actual composited pixels, including shared triangle/cell edges and
   // overlapping manifold ports. Metadata alone cannot detect coverage seams.
   const coverage = await page.evaluate(() => {

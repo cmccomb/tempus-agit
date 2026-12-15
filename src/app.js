@@ -689,7 +689,7 @@
 
   function renderFractureRecovery(progress, experiment) {
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const opacity = Transitions.paintFracture(transitionCtx, fractureRecovery, progress, width, height, Simulations.COLORS);
+    const opacity = Transitions.paintFracture(transitionCtx, fractureRecovery, progress, Simulations.COLORS);
     transitionCanvas.style.opacity = String(opacity);
     if (opacity === 1) legend(null, null);
     updateTelemetry(lastScene.mode, experiment, lastScene.readout, true);
@@ -707,7 +707,7 @@
       // A skipped display tick still starts the handoff from the same
       // canonical outline that ends the reassembly.
       layer.setTransform(dpr, 0, 0, dpr, 0, 0);
-      Transitions.paintOutline(layer, source, width, height, Simulations.COLORS);
+      Transitions.paintOutline(layer, source, Simulations.COLORS);
     } else {
       layer.drawImage(canvas, 0, 0);
       layer.drawImage(foreground, 0, 0);
