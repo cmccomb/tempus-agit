@@ -2,6 +2,7 @@
   "use strict";
   const index = 1.5;
   const caches = new WeakMap();
+  const opaqueCaches = new WeakMap();
 
   function contourField(mask) {
     const unit = (x, y) => { const length = Math.hypot(x, y); return { x: x / length, y: y / length }; };
@@ -59,12 +60,21 @@
 
   // The ray intersects the authored boundary directly. Interpolating its
   // adjacent normals removes the grid-normal jumps of a raster distance map.
-  function traceContours(field, x, y, dx, dy, screen, { maxHits, interfaces }) {
+  function traceContours(field, x, y, dx, dy, screen, { maxHits, interfaces, exteriorGlass, opaque }) {
     const points = [[x, y]];
-    let inside = field.contains(x, y), hits = 0, reflections = 0;
+    let inside = field.contains(x, y) !== exteriorGlass, hits = 0, reflections = 0;
     while (hits < maxHits) {
       const crossing = field.intersect(x, y, dx, dy);
       const extent = interval(x, y, dx, dy, screen);
+      const stop = opaque?.intersect(x, y, dx, dy);
+      if (stop) {
+        const distance = Math.hypot(stop.x - x, stop.y - y);
+        if (distance < Math.min(extent?.[1] ?? Infinity,
+          crossing ? Math.hypot(crossing.x - x, crossing.y - y) : Infinity)) {
+          points.push([stop.x, stop.y]);
+          return { points, hits, reflections, blocked: true };
+        }
+      }
       if (!crossing || (extent && Math.hypot(crossing.x - x, crossing.y - y) > extent[1])) {
         if (extent) points.push([x + extent[1] * dx, y + extent[1] * dy]);
         break;
@@ -190,8 +200,9 @@
     return length < 1e-7 ? null : { x: gx / length, y: gy / length };
   }
 
-  function trace(field, originX, originY, dx, dy, screen, { maxHits = 12, interfaces = null } = {}) {
-    if (field.intersect) return traceContours(field, originX, originY, dx, dy, screen, { maxHits, interfaces });
+  function trace(field, originX, originY, dx, dy, screen,
+    { maxHits = 12, interfaces = null, exteriorGlass = false, opaque = null } = {}) {
+    if (field.intersect) return traceContours(field, originX, originY, dx, dy, screen, { maxHits, interfaces, exteriorGlass, opaque });
     let x = originX,
       y = originY,
       hits = 0,
@@ -221,7 +232,7 @@
             points.push([x, y]);
             const normal = surfaceNormal(field, x, y);
             if (!normal) return { points, hits, reflections };
-            const inside = f < 0;
+            const inside = (f < 0) !== exteriorGlass;
             const nx = normal.x,
               ny = normal.y;
             const dir = refract(dx, dy, nx, ny, inside ? index : 1 / index);
@@ -255,38 +266,85 @@
     return { points, hits, reflections };
   }
 
-  function draw({ ctx, mask, progress, w, h, geometry, sharedRim }, colors) {
+  function spotlight(geo, screen, progress, seed, exteriorGlass) {
+    const { ChronoCore: Core } = root;
+    const { pitch, bounds } = geo;
+    const orientation = Core.seededOrientation(seed, "optical-source");
+    // One eased traverse per experiment, at half the former sweep speed.
+    const fraction = 0.5 - 0.5 * Math.cos(Math.PI * progress);
+    const travel = Core.random01(Core.hashString(`${seed}:optical-sweep`)) < 0.5 ? fraction : 1 - fraction;
+    const { right: w, bottom: h } = screen;
+    const center = geo.glyphs[0].cx + travel * (geo.glyphs[3].cx - geo.glyphs[0].cx);
+    if (exteriorGlass) {
+      const { x: dx, y: dy } = orientation.vector;
+      const transverse = Math.abs(dy) * bounds.width + Math.abs(dx) * bounds.height;
+      const sweepOffset = (travel - 0.5) * transverse * 0.72;
+      const span = Math.min(pitch * 1.05, (Math.abs(dy) * w + Math.abs(dx) * h) * 0.35);
+      const back = Math.hypot(w, h);
+      return {
+        dx, dy, angle: orientation.angle, travel, sweepOffset,
+        start(fraction) {
+          const offset = sweepOffset + (fraction - 0.5) * span;
+          const x = bounds.cx - dy * offset - dx * back;
+          const y = bounds.cy + dx * offset - dy * back;
+          const entry = interval(x, y, dx, dy, screen)?.[0];
+          return entry == null ? null : [Core.clamp(x + dx * entry, 0, w), Core.clamp(y + dy * entry, 0, h)];
+        }
+      };
+    }
+
+    const span = Math.min(w, pitch * 1.05);
+    const desiredSlope = Math.tan(0.24 * Math.sin(orientation.angle)
+      + 0.11 * Math.sin(orientation.angle + Math.PI * progress));
+    // Keep the full beam on the top edge, including on narrow screens.
+    const slope = Core.clamp(desiredSlope, (center - w + span / 2) / bounds.cy,
+      (center - span / 2) / bounds.cy);
+    const angle = Math.atan(slope);
+    const sourceLeft = Core.clamp(center - slope * bounds.cy - span / 2, 0, w - span);
+    return { dx: Math.sin(angle), dy: Math.cos(angle), angle, travel, sweepOffset: center - bounds.cx,
+      start: fraction => [sourceLeft + span * fraction, screen.top] };
+  }
+
+  function draw({ ctx, mask, progress, seed, w, h, geometry, sharedRim, legendObstacle }, colors, exteriorGlass = false) {
     if (geometry && sharedRim) geometry.rim = colors.outline;
+    if (geometry?.plate && exteriorGlass) geometry.plate.filled = false;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     if (!caches.has(mask)) caches.set(mask, glassField(mask, geo.pitch));
-    const field = caches.get(mask),
-      { pitch, bounds } = geo;
+    const field = caches.get(mask);
+    const { pitch } = geo;
     const screen = { left: 0, right: w, top: 0, bottom: h };
-    const span = Math.min(w, pitch * 1.05);
-    const travel = 0.5 - 0.5 * Math.cos(2 * Math.PI * progress);
-    const center = geo.glyphs[0].cx + travel * (geo.glyphs[3].cx - geo.glyphs[0].cx);
-    const desiredSlope = Math.tan(0.5 * Math.sin(2 * Math.PI * (progress - 0.12)));
-    // Aim at the sweeping lens position while keeping the entire beam on the
-    // top edge, including on tall screens with little horizontal clearance.
-    const slope = Math.max((center - w + span / 2) / bounds.cy,
-      Math.min((center - span / 2) / bounds.cy, desiredSlope));
-    const angle = Math.atan(slope);
-    const dx = Math.sin(angle),
-      dy = Math.cos(angle);
-    // Visibility is controlled by the shared transition while the ray field is
-    // held at a stable endpoint.
-    const light = 1;
-    const sourceLeft = Math.max(0, Math.min(w - span, center - slope * bounds.cy - span / 2));
-    let crossings = 0,
-      reflections = 0;
+    const { dx, dy, angle, travel, sweepOffset, start } = spotlight(geo, screen, progress, seed, exteriorGlass);
+    if (legendObstacle && !opaqueCaches.has(legendObstacle)) {
+      opaqueCaches.set(legendObstacle, contourField({ contours: [legendObstacle.contour] }));
+    }
+    const rayOptions = { exteriorGlass, opaque: opaqueCaches.get(legendObstacle) };
+    let crossings = 0, reflections = 0, beamRayCount = 0, blockedByLegend = 0;
     ctx.save();
-    for (const g of geo.glyphs) root.CoupledMotion.plate(ctx, geo, g, colors, light * 0.28, !sharedRim);
-    for (let i = 0; i < 45 && light > 0; i++) {
-      const ray = trace(field, sourceLeft + span * i / 44, screen.top, dx, dy, screen);
+    if (exteriorGlass) {
+      root.NumeralGeometry.trace(ctx, mask.contours, w, h, true);
+      ctx.fillStyle = colors.cyanDim;
+      ctx.globalAlpha = 0.13;
+      ctx.fill("evenodd");
+      if (!sharedRim) {
+        root.NumeralGeometry.trace(ctx, mask.contours, w, h);
+        ctx.strokeStyle = colors.outline;
+        ctx.lineWidth = Math.max(0.9, pitch * 0.009);
+        ctx.globalAlpha = 1;
+        ctx.stroke();
+      }
+    } else {
+      for (const glyph of geo.glyphs) root.CoupledMotion.plate(ctx, geo, glyph, colors, 0.28, !sharedRim);
+    }
+    for (let i = 0; i < 45; i++) {
+      const origin = start(i / 44);
+      if (!origin) continue;
+      const ray = trace(field, ...origin, dx, dy, screen, rayOptions);
       crossings += ray.hits;
       reflections += ray.reflections;
+      beamRayCount++;
+      blockedByLegend += Number(Boolean(ray.blocked));
       const pts = ray.points;
-      ctx.globalAlpha = light * (0.38 + 0.62 * Math.sin((Math.PI * i) / 44)) * (i % 5 === 2 ? 0.88 : 0.23);
+      ctx.globalAlpha = (0.38 + 0.62 * Math.sin((Math.PI * i) / 44)) * (i % 5 === 2 ? 0.88 : 0.23);
       ctx.strokeStyle = i % 5 === 2 ? colors.rampNeutral : colors.rampLow;
       ctx.lineWidth = i % 5 === 2 ? Math.max(1.1, pitch * 0.01) : 0.85;
       ctx.beginPath();
@@ -295,11 +353,15 @@
       ctx.stroke();
     }
     ctx.restore();
+    const directionLabel = exteriorGlass ? "BEAM HEADING" : "INCIDENCE";
+    const domainLabel = exteriorGlass ? "NUMERAL-SHAPED AIR GAPS IN GLASS" : "GLASS NUMERALS IN AIR";
     return {
-      values: { crossings, reflections, angle, index },
-      readout: `GEOMETRIC OPTICS · SNELL REFRACTION · TOTAL INTERNAL REFLECTION\nGLASS INDEX 1.50 · INCIDENCE ${((angle * 180) / Math.PI).toFixed(1)}° FROM VERTICAL · ${reflections} INTERNAL REFLECTIONS`
+      values: { crossings, reflections, angle, index, travel, sweepOffset, beamRayCount, exteriorGlass, blockedByLegend,
+        beamDirection: { x: dx, y: dy } },
+      readout: `GEOMETRIC OPTICS · ${domainLabel} · SNELL REFRACTION\nGLASS INDEX 1.50 · ${directionLabel} ${((angle * 180) / Math.PI).toFixed(1)}° FROM ${exteriorGlass ? "RIGHT" : "VERTICAL"} · ${reflections} INTERNAL REFLECTIONS`
     };
   }
-  root.GlassOptics = { draw, trace, refract, glassField, surfaceNormal, contourField, index };
+  const drawExternal = (env, colors) => draw(env, colors, true);
+  root.GlassOptics = { draw, drawExternal, trace, refract, glassField, surfaceNormal, contourField, index };
   if (typeof module === "object" && module.exports) module.exports = root.GlassOptics;
 })(globalThis);

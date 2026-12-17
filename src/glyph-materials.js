@@ -12,10 +12,12 @@
   ];
   function generator(seed) {
     let s = seed >>> 0;
-    return () => {
+    const next = () => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return (s + 0.5) / 4294967296;
     };
+    next.state = () => s;
+    return next;
   }
 
   function materialGrid(mask, pitch, resolution) {
@@ -422,8 +424,8 @@
     responseBlend(response.values, response.tickValues, response.target,
       Math.max(0, time - response.tick * responseStep));
     // The Poisson solve is linear: potential, div(M), and M all use the
-    // same causal response. Streamlines trace the gradient of that
-    // responding potential, with the instantaneous harmonic drive added.
+    // same causal response. The displayed field comes from the responding
+    // numerals. The uniform drive is accounted for in the total-field metrics.
     measureStrayField(response.field);
     applyUniformField(response.field, fieldAt(time));
     response.field.tint = "";
@@ -471,12 +473,8 @@
     field.meanFarField = farFieldSum / Math.max(1, farFieldCount);
   }
 
-  function magneticRamp(colors) {
-    return [colors.rampLow, colors.rampNeutral, colors.rampHigh].map(hex =>
-      [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16)));
-  }
-
-  function paintStrayField(field, ramp, tint) {
+  function paintStrayField(field, tint) {
+    const rgb = [1, 3, 5].map(offset => Number.parseInt(tint.slice(offset, offset + 2), 16));
     const scale = Math.max(1e-9, field.referenceField);
     for (let index = 0; index < field.count; index++) {
       const at = index * 4;
@@ -485,13 +483,7 @@
         continue;
       }
       const level = Math.min(1, Math.hypot(field.fieldX[index], field.fieldY[index]) / scale);
-      const polarity = Math.max(-1, Math.min(1,
-        field.potential[index] / Math.max(1e-9, field.referencePotential * 0.15)));
-      const endpoint = ramp[polarity < 0 ? 0 : 2];
-      const neutral = ramp[1];
-      for (let channel = 0; channel < 3; channel++) {
-        field.image.data[at + channel] = neutral[channel] + (endpoint[channel] - neutral[channel]) * Math.abs(polarity);
-      }
+      field.image.data.set(rgb, at);
       field.image.data[at + 3] = Math.round(255 * 0.42 * level ** 0.72);
     }
     field.layer.getContext("2d").putImageData(field.image, 0, 0);
@@ -505,54 +497,56 @@
     const row = Math.floor(gy);
     if (column < 0 || column >= field.columns - 1 || row < 0 || row >= field.rows - 1) return null;
     const index = row * field.columns + column;
-    const containingCell = Math.floor(y / field.cellHeight) * field.columns + Math.floor(x / field.cellWidth);
-    if (field.solid[containingCell]) return null;
     const tx = gx - column;
     const ty = gy - row;
-    const weights = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
-    const indices = [index, index + 1, index + field.columns, index + field.columns + 1];
-    let xField = 0;
-    let yField = 0;
-    let potential = 0;
-    let weight = 0;
-    for (let sample = 0; sample < 4; sample++) {
-      const cell = indices[sample];
-      if (field.solid[cell]) continue;
-      xField += field.fieldX[cell] * weights[sample];
-      yField += field.fieldY[cell] * weights[sample];
-      potential += field.potential[cell] * weights[sample];
-      weight += weights[sample];
-    }
-    if (weight < 1e-6) return null;
-    xField = xField / weight + field.appliedFieldX;
-    yField /= weight;
-    potential = potential / weight - field.appliedFieldX * (gx + 0.5 - field.columns * 0.5);
-    return { x: xField, y: yField, potential, magnitude: Math.hypot(xField, yField) };
+    const { potential: grid } = field;
+    const top = grid[index], topRight = grid[index + 1];
+    const bottom = grid[index + field.columns], bottomRight = grid[index + field.columns + 1];
+    const above = top + tx * (topRight - top);
+    const below = bottom + tx * (bottomRight - bottom);
+    const step = Math.min(field.cellWidth, field.cellHeight);
+    // Use the gradient of the same interpolant used by the downhill check.
+    const xField = -((1 - ty) * (topRight - top) + ty * (bottomRight - bottom)) * step / field.cellWidth;
+    const yField = (above - below) * step / field.cellHeight;
+    return { x: xField, y: yField, potential: above + ty * (below - above), magnitude: Math.hypot(xField, yField) };
   }
 
-  function traceExternalField(field, seed, direction) {
+  function traceExternalField(field, seed, direction, inside) {
     const points = [{ x: seed.x, y: seed.y }];
     let x = seed.x;
     let y = seed.y;
-    const step = Math.min(field.cellWidth, field.cellHeight) * 0.48;
+    const step = Math.min(field.cellWidth, field.cellHeight) * 0.42;
+    const minimum = field.referenceField * 2e-4;
     let sample = sampleExternalField(field, x, y);
+    const endAtWall = (tipX, tipY) => {
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 10; i++) {
+        const fraction = (lo + hi) * 0.5;
+        if (inside(x + (tipX - x) * fraction, y + (tipY - y) * fraction)) hi = fraction;
+        else lo = fraction;
+      }
+      const wall = { x: x + (tipX - x) * lo, y: y + (tipY - y) * lo };
+      points.push(wall);
+      return { points, wall };
+    };
     for (let iteration = 0; iteration < 460; iteration++) {
-      if (!sample || sample.magnitude < field.referenceField * 2e-4) break;
-      const vx = direction * sample.x / sample.magnitude;
-      const vy = direction * sample.y / sample.magnitude;
-      const middle = sampleExternalField(field, x + vx * step * 0.5, y + vy * step * 0.5);
-      if (!middle || middle.magnitude < field.referenceField * 2e-4) break;
-      x += direction * middle.x / middle.magnitude * step;
-      y += direction * middle.y / middle.magnitude * step;
-      if (x <= 1 || x >= field.width - 1 || y <= 1 || y >= field.height - 1) break;
-      const next = sampleExternalField(field, x, y);
-      // A field line follows decreasing potential in the forward direction.
-      // Stop when interpolation at the resolved boundary would turn it back.
+      if (!sample || sample.magnitude < minimum) break;
+      const midX = x + direction * sample.x / sample.magnitude * step * 0.5;
+      const midY = y + direction * sample.y / sample.magnitude * step * 0.5;
+      if (inside(midX, midY)) return endAtWall(midX, midY);
+      const middle = sampleExternalField(field, midX, midY);
+      if (!middle || middle.magnitude < minimum) break;
+      const nextX = x + direction * middle.x / middle.magnitude * step;
+      const nextY = y + direction * middle.y / middle.magnitude * step;
+      if (inside(nextX, nextY)) return endAtWall(nextX, nextY);
+      const next = sampleExternalField(field, nextX, nextY);
       if (!next || direction * (sample.potential - next.potential) <= 0) break;
+      x = nextX;
+      y = nextY;
       sample = next;
       points.push({ x, y });
     }
-    return points;
+    return { points, wall: null };
   }
 
   function fieldSeeds(field, geo) {
@@ -571,13 +565,65 @@
     return seeds;
   }
 
-  function domainTints(ramp) {
-    const neutral = ramp[1];
-    return Array.from({ length: 257 }, (_, i) => {
-      const endpoint = ramp[i < 128 ? 0 : 2];
-      const magnitude = Math.abs(i - 128) / 128;
-      return `rgb(${neutral.map((channel, c) => Math.round(channel + (endpoint[c] - channel) * magnitude)).join(",")})`;
-    });
+  function poleSegments(loops, inside) {
+    const segments = [];
+    for (const loop of loops) {
+      for (let i = 0; i < loop.length; i++) {
+        const a = loop[i], b = loop[(i + 1) % loop.length];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const length = Math.hypot(dx, dy);
+        if (length < 1e-6) continue;
+        const x = (a.x + b.x) * 0.5, y = (a.y + b.y) * 0.5;
+        const nx = -dy / length, ny = dx / length;
+        const sign = inside(x + nx * 0.6, y + ny * 0.6) ? -1 : 1;
+        segments.push({ a, b, x, y, dx, dy, lengthSquared: length * length,
+          nx: sign * nx, ny: sign * ny, pole: 0 });
+      }
+    }
+    return segments;
+  }
+
+  function resolvePoleSigns(field, segments) {
+    const threshold = field.referenceField * 0.045;
+    for (const segment of segments) {
+      const { x, y, nx, ny } = segment;
+      const sample = sampleExternalField(field, x + nx, y + ny);
+      const outward = sample ? nx * sample.x + ny * sample.y : 0;
+      segment.pole = Math.abs(outward) < threshold ? 0 : Math.sign(outward);
+    }
+  }
+
+  function wallPole(segments, wall) {
+    if (!wall) return 0;
+    let best = 36;
+    let pole = 0;
+    for (const segment of segments) {
+      const { a, dx, dy, lengthSquared } = segment;
+      const projection = Math.max(0, Math.min(1,
+        ((wall.x - a.x) * dx + (wall.y - a.y) * dy) / lengthSquared));
+      const distance = (wall.x - a.x - projection * dx) ** 2 + (wall.y - a.y - projection * dy) ** 2;
+      if (distance < best) {
+        best = distance;
+        pole = segment.pole;
+      }
+    }
+    return pole;
+  }
+
+  function paintPoles(ctx, segments, colors) {
+    ctx.lineCap = "round";
+    ctx.lineWidth = 2.6;
+    ctx.globalAlpha = 0.86;
+    for (const [pole, color] of [[1, colors.rampHigh], [-1, colors.rampLow]]) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (const { a, b, nx, ny, pole: sign } of segments) {
+        if (sign !== pole) continue;
+        ctx.moveTo(a.x + nx * 3.3, a.y + ny * 3.3);
+        ctx.lineTo(b.x + nx * 3.3, b.y + ny * 3.3);
+      }
+      ctx.stroke();
+    }
   }
 
   function drawMagneticField(env, colors) {
@@ -595,9 +641,10 @@
       const equilibrium = externalFieldGrid(mask, w, h, grid);
       // Establish the reference at negative saturation before any seek.
       solveExternalField(equilibrium, magnet);
+      const inside = root.NumeralGeometry.prepareContains(mask.contours);
       state = {
         seed, width: w, height: h, slots, magnet, equilibrium, seeds: fieldSeeds(equilibrium, geo),
-        response: prepareResponse(magnet, equilibrium), tints: null, palette: ""
+        poles: poleSegments(mask.contours, inside), response: prepareResponse(magnet, equilibrium)
       };
       if (equilibrium.rustSolver) {
         magneticFinalizer?.register(equilibrium, equilibrium.rustSolver, equilibrium);
@@ -608,20 +655,18 @@
     advanceResponse(state, targetTime, env.seek);
     const { field, values } = state.response;
     const respondingSpins = values[0];
-    const tint = `${colors.rampLow}:${colors.rampNeutral}:${colors.rampHigh}`;
-    if (state.palette !== tint) {
-      state.ramp = magneticRamp(colors);
-      state.tints = domainTints(state.ramp);
-      state.palette = tint;
-    }
-    if (field.tint !== tint) paintStrayField(field, state.ramp, tint);
+    if (field.tint !== colors.rampNeutral) paintStrayField(field, colors.rampNeutral);
+    resolvePoleSigns(field, state.poles);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: field.mesh, rim: env.sharedRim ? colors.outline : null
     });
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
+    ctx.save();
+    root.NumeralGeometry.clip(ctx, env.obstacleMask ?? mask, w, h, true);
     root.NumeralGeometry.paintConformingRaster(ctx, field.layer, field.mesh, w, h);
+    ctx.restore();
     const moments = geo.glyphs.map(() => 0);
     const sites = geo.glyphs.map(() => 0);
     let totalMoment = 0;
@@ -641,28 +686,33 @@
     const magnetization = totalMoment / Math.max(1, state.magnet.spins.length);
     const rfimGrid = state.magnet.grid;
     ctx.save();
-    ctx.globalAlpha = 0.3;
-    const spinTints = new Array(rfimGrid.mesh.active.length);
-    respondingSpins.forEach((spin, index) => {
-      const { row, col } = rfimGrid.cells[index];
-      const meshCell = row * rfimGrid.cols + col;
-      spinTints[meshCell] = state.tints[Math.max(0, Math.min(256, Math.round((1 + spin) * 128)))];
-    });
+    ctx.globalAlpha = 0.19;
     root.NumeralGeometry.paintConformingCells(
-      ctx, rfimGrid.mesh, cell => spinTints[cell], rfimGrid.originX, rfimGrid.originY
+      ctx, rfimGrid.mesh, cell => rfimGrid.mesh.active[cell] ? colors.rampNeutral : null,
+      rfimGrid.originX, rfimGrid.originY
     );
     ctx.restore();
 
     let fieldLineCount = 0;
     let gapLineCount = 0;
+    let gapDirectionX = 0;
+    let northToSouthLineCount = 0;
     ctx.save();
-    root.NumeralGeometry.clip(ctx, mask, w, h, true);
+    const boundaryMask = env.obstacleMask ?? mask;
+    root.NumeralGeometry.clip(ctx, boundaryMask, w, h, true);
     for (const [seedIndex, point] of state.seeds.entries()) {
+      if (boundaryMask.contains(point.x, point.y)) continue;
       const local = sampleExternalField(field, point.x, point.y);
-      if (!local) continue;
-      const backward = traceExternalField(field, point, -1).reverse();
-      const forward = traceExternalField(field, point, 1);
-      const points = backward.concat(forward.slice(1));
+      if (!local || local.magnitude < 1e-9) continue;
+      const backward = traceExternalField(field, point, -1, boundaryMask.contains);
+      const forward = traceExternalField(field, point, 1, boundaryMask.contains);
+      const startPole = wallPole(state.poles, backward.wall);
+      const endPole = wallPole(state.poles, forward.wall);
+      // A grazing trace can land on a neighboring segment across a discrete
+      // corner. Only show landings consistent with the marked outward flux.
+      if (startPole < 0 || endPole > 0) continue;
+      if (startPole > 0 && endPole < 0) northToSouthLineCount++;
+      const points = backward.points.reverse().concat(forward.points.slice(1));
       if (points.length < 2) continue;
       const strength = Math.min(1, local.magnitude / Math.max(1e-9, field.referenceField));
       const visibility = Math.min(1, (points.length - 1) / 14) * Math.min(1, strength / 0.045);
@@ -685,7 +735,10 @@
         ctx.stroke();
       }
       fieldLineCount++;
-      if (point.gap) gapLineCount++;
+      if (point.gap) {
+        gapLineCount++;
+        gapDirectionX += local.x / local.magnitude;
+      }
     }
     ctx.restore();
     if (!env.geometry?.rim) {
@@ -695,6 +748,7 @@
       root.NumeralGeometry.trace(ctx, mask.contours, w, h);
       ctx.stroke();
     }
+    paintPoles(ctx, state.poles, colors);
     ctx.restore();
 
     return {
@@ -724,6 +778,10 @@
         meanFarField: field.meanFarField,
         fieldLineCount,
         gapLineCount,
+        northToSouthLineCount,
+        northPoleSegments: state.poles.filter(segment => segment.pole > 0).length,
+        southPoleSegments: state.poles.filter(segment => segment.pole < 0).length,
+        meanGapFieldDirectionX: gapDirectionX / Math.max(1, gapLineCount),
         unmappedMaterialCellCount: field.unmappedMaterialCellCount,
         materialBoundaryCellCount: rfimGrid.mesh?.boundary.reduce((sum, value) => sum + value, 0) || 0,
         materialRendering: "rfim-conforming-control-volume-mesh"

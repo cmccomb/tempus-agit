@@ -4,6 +4,8 @@
   const { clamp, presentationSample, random01, smoothstep } = root.ChronoCore;
   const caches = new WeakMap();
   const exteriorCaches = new WeakMap();
+  const solverFinalizer = typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry(solver => solver.dispose()) : null;
   const ambient = 2.2;
   const filmEnergy = 0.85;
   const ring = [0, 4, 1, 5, 2, 6, 3, 7];
@@ -221,6 +223,27 @@
       contact.y = 0;
     }
     const { neighbors, cells } = grid;
+    function addContact(key, i, j, susceptibility) {
+      let contact = contacts.get(key);
+      if (!contact) {
+        contact = { drained: 0, threshold: 0.47 + (1.55 * susceptibility) / 0.17, length: 0, x: 0, y: 0 };
+        contacts.set(key, contact);
+      }
+      contact.length++;
+      contact.x += (cells[i].x + cells[j].x) * 0.5;
+      contact.y += (cells[i].y + cells[j].y) * 0.5;
+    }
+    if (foam.solver === undefined || foam.solver === null) {
+      foam.solver = root.ChronoGrayScottKernel?.createFoamSolver?.(foam, random.state()) ?? false;
+      if (foam.solver) solverFinalizer?.register(foam, foam.solver, foam);
+    }
+    if (foam.solver) {
+      foam.solver.exchange((key, i, j) =>
+        addContact(key, i, j, random01(foam.seed ^ Math.imul(key + 1, 11373493))));
+      ruptureFilms(foam);
+      foam.solver.relax();
+      return;
+    }
     // Gas transport across shared film segments, equal and opposite on both sides.
     gasFlux.fill(0);
     for (let i = 0; i < cells.length; i++)
@@ -233,16 +256,7 @@
         const key = Math.min(a, b) * initial + Math.max(a, b);
         // A fraction of the films start thin enough to fail during the minute.
         const susceptibility = random01(foam.seed ^ Math.imul(key + 1, 11373493));
-        if (susceptibility < 0.17) {
-          let contact = contacts.get(key);
-          if (!contact) {
-            contact = { drained: 0, threshold: 0.47 + (1.55 * susceptibility) / 0.17, length: 0, x: 0, y: 0 };
-            contacts.set(key, contact);
-          }
-          contact.length++;
-          contact.x += (cells[i].x + cells[j].x) * 0.5;
-          contact.y += (cells[i].y + cells[j].y) * 0.5;
-        }
+        if (susceptibility < 0.17) addContact(key, i, j, susceptibility);
         const flow = 0.185 * (gas[a] / area[a] - gas[b] / area[b]);
         gasFlux[a] -= flow;
         gasFlux[b] += flow;
@@ -292,7 +306,13 @@
   }
 
   function advanceFoam(foam, target) {
-    if (target < foam.step) Object.assign(foam, newFoam(foam.grid, foam.seed));
+    if (target < foam.step) {
+      if (foam.solver) {
+        solverFinalizer?.unregister(foam);
+        foam.solver.dispose();
+      }
+      Object.assign(foam, newFoam(foam.grid, foam.seed), { solver: null });
+    }
     while (foam.step < target) {
       sweep(foam);
       foam.step++;
@@ -638,13 +658,14 @@
   }
 
   function draw(env, colors, exterior = false) {
-    const { ctx, mask, seed, progress, interpolate, seek } = env;
+    const { ctx, seed, progress, interpolate, seek } = env;
+    const mask = exterior ? env.obstacleMask ?? env.mask : env.mask;
     const domains = exterior ? exteriorCaches : caches;
     let instance = domains.get(mask);
     if (!instance || instance.foam.seed !== seed) {
       const grid = exterior ? exteriorGrid(mask, env.w, env.h) : materialGrid(mask, mask.pitch, resolution);
       const foam = newFoam(grid, seed);
-      instance = { foam, view: makeView(foam, env, exterior) };
+      instance = { foam, view: makeView(foam, { ...env, mask }, exterior) };
       domains.set(mask, instance);
     }
     const { foam, view } = instance;
@@ -709,6 +730,7 @@
     }
     return {
       values: {
+        solverBackend: foam.solver?.backend ?? "javascript",
         bubbles: count,
         visibleBubbles: view.visibleBubbles,
         ruptures,

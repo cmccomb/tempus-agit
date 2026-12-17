@@ -20,11 +20,12 @@
   function sampleMesh(mask, spacing, seam) {
     const { left, right, top, bottom } = mask.bounds;
     const seamY = seam?.y ?? null;
+    const containsVoid = mask.voidMask?.contours
+      ? globalThis.NumeralGeometry.prepareContains(mask.voidMask.contours) : null;
     const inMaterial = mask.contours
-      ? (x, y) => globalThis.NumeralGeometry.contains(x, y, mask.contours)
-      : mask.voidMask?.contours
-        ? (x, y) => x >= left && x <= right && y >= top && y <= bottom
-          && !globalThis.NumeralGeometry.contains(x, y, mask.voidMask.contours)
+      ? globalThis.NumeralGeometry.prepareContains(mask.contours)
+      : containsVoid
+        ? (x, y) => x >= left && x <= right && y >= top && y <= bottom && !containsVoid(x, y)
         : mask.contains;
     const x0 = left - spacing * 0.53;
     const y0 = seamY == null ? top - spacing * 0.53 : seamY - Math.ceil((seamY - top) / spacing + 0.5) * spacing;
@@ -129,6 +130,12 @@
     }
     const regions = [...groups.values()];
     return { edges: [...edges.values()], regions, regionForNode };
+  }
+
+  function sampleSurface(mask, spacing) {
+    const mesh = sampleMesh(mask, spacing);
+    const { edges, regions } = topology(mesh.nodes, mesh.triangles);
+    return { ...mesh, edges, regions };
   }
 
   function splitInterface(mesh, topo, spacing, seed, loaded) {
@@ -1297,5 +1304,5 @@
     };
   }
 
-  return { create, sample, positions, measure, drawStatic, drawShear, sampleShear, numeralShearMode };
+  return { create, sampleSurface, sample, positions, measure, drawStatic, drawShear, sampleShear, numeralShearMode };
 });

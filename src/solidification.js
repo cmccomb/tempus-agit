@@ -125,8 +125,7 @@
     return { depth, direction };
   }
 
-  // Only the digit surfaces are cold. The rectangular bath boundary
-  // confines the melt and does not seed the imposed thermal profile.
+  // The solids in the bath are cold. The viewport walls confine the melt.
   function bathProfile(grid, coldWall, components) {
     const { ids, cells, cols, rows, cell, left, top } = grid;
     const distance = Float32Array.from(ids, (_, i) =>
@@ -196,7 +195,7 @@
     return liquidus + Math.sqrt(lag * lag + (2 * distance) / acceleration);
   }
 
-  function solve(grid, seed, coldWall = null, cellScale = 1) {
+  function solve(grid, seed, coldWall = null, cellScale = 1, legend = null) {
     const { cells, neighbors } = grid;
     const random = generator(seed);
     const components = connectedMaterial(grid);
@@ -227,17 +226,17 @@
     const sites = [];
     const initialSites = new Set();
 
-    function nucleus(site, undercooling, family) {
+    function nucleus(site, undercooling, family, wall = null) {
       const grain = orientations.length;
       orientations.push(
         family === "columnar" ? direction[site] + (random() - 0.5) * 0.3 : (random() * Math.PI) / 2
       );
       initialSites.add(site);
-      sites.push({ site, undercooling, family, area: 0 });
+      sites.push({ site, undercooling, family, wall, area: 0 });
       queue.push({ site, grain, time: liquidus[site] + undercooling / scaleKelvinPerSecond, parent: -1 });
     }
 
-    function seedBand(component, eligible, spacing, family, threshold, spread) {
+    function seedBand(component, eligible, spacing, family, threshold, spread, wall) {
       const candidates = component
         .filter(eligible)
         .map((site) => ({ site, order: random() }))
@@ -249,7 +248,7 @@
         if (chosen.some((i) => (cells[i].row - row) ** 2 + (cells[i].col - col) ** 2 < spacing ** 2))
           continue;
         const undercooling = threshold + (spread * (random() + random())) / 2;
-        nucleus(site, undercooling, family);
+        nucleus(site, undercooling, family, wall);
         chosen.push(site);
       }
       return chosen.length;
@@ -273,6 +272,18 @@
           columnar: [alongFirstBand, 5.3, 2.6, 3.2],
           core: [() => true, 12, 4.9, 4.2]
         };
+    if (legend) {
+      const cell = grid.cell;
+      const facing = [];
+      for (const [i, { x, y }] of cells.entries()) {
+        if (depth[i] >= 0.14 || x < legend.left - cell || x > legend.right + cell
+          || y < legend.top - cell || y > legend.bottom + cell || legend.contains(x, y)) continue;
+        if (legend.contains(x - cell, y) || legend.contains(x + cell, y)
+          || legend.contains(x, y - cell) || legend.contains(x, y + cell)) facing.push(i);
+      }
+      const [, spacing, threshold, spread] = seedBands.rim;
+      seedBand(facing, () => true, spacing / cellScale, "rim", threshold, spread, "legend");
+    }
     for (const region of connectedMaterial(grid, bandOfSite)) {
       const family = bandOfSite[region[0]];
       const [eligible, spacing, threshold, spread] = seedBands[family];
@@ -282,45 +293,56 @@
       }
     }
 
-    while (queue.events.length) {
-      const candidate = queue.take();
-      const { site, grain } = candidate;
-      if (labels[site] >= 0) continue;
-      labels[site] = grain;
-      sites[grain].area++;
-      if (candidate.parent < 0) sites[grain].birth = candidate.time;
-      time[site] = candidate.time;
-      parent[site] = candidate.parent;
-      for (let edge = 0; edge < 8; edge++) {
-        const next = neighbors[8 * site + edge];
-        if (next < 0 || labels[next] >= 0) continue;
-        if (edge >= 4) {
-          const first = neighbors[8 * site + edge - 4];
-          const second = neighbors[8 * site + ((edge - 3) % 4)];
-          if (first < 0 || second < 0) continue;
+    const backend = root.ChronoGrayScottKernel?.growSolidification?.({ grid, depth, liquidus,
+      queue: queue.events, sites, orientations, intervals, edgeMoves, time, labels, parent, cellScale, bath: Boolean(coldWall) })
+      ? "rust-wasm" : "javascript";
+    if (backend === "rust-wasm") {
+      labels.forEach((grain, site) => {
+        if (grain < 0) return;
+        sites[grain].area++;
+        if (parent[site] < 0) sites[grain].birth = time[site];
+      });
+    } else {
+      while (queue.events.length) {
+        const candidate = queue.take();
+        const { site, grain } = candidate;
+        if (labels[site] >= 0) continue;
+        labels[site] = grain;
+        sites[grain].area++;
+        if (candidate.parent < 0) sites[grain].birth = candidate.time;
+        time[site] = candidate.time;
+        parent[site] = candidate.parent;
+        for (let edge = 0; edge < 8; edge++) {
+          const next = neighbors[8 * site + edge];
+          if (next < 0 || labels[next] >= 0) continue;
+          if (edge >= 4) {
+            const first = neighbors[8 * site + edge - 4];
+            const second = neighbors[8 * site + ((edge - 3) % 4)];
+            if (first < 0 || second < 0) continue;
+          }
+          const { angle, distance } = edgeMoves[edge];
+          const alignment = angle - orientations[grain];
+          const { family } = sites[grain];
+          const mobility =
+            family === "columnar" ? 0.036 + 3.2 * Math.cos(alignment) ** 8 : 1 + 0.13 * Math.cos(4 * alignment);
+          const position = depth[next];
+          const [lo, hi] = intervals[family];
+          const mismatch = Math.max(lo - position, position - hi);
+          // A narrow overlap allows differently oriented fronts to impinge.
+          // Local nucleation and the favored morphology dominate the rest of each band.
+          const bandMobility = 1 - (coldWall ? 0.94 : 0.97) * smoothstep(0, 0.055, mismatch);
+          queue.push({
+            site: next,
+            grain,
+            parent: site,
+            time: arrivalTime(
+              time[site],
+              liquidus[next],
+              distance * cellScale,
+              growthAcceleration * mobility * bandMobility
+            )
+          });
         }
-        const { angle, distance } = edgeMoves[edge];
-        const alignment = angle - orientations[grain];
-        const { family } = sites[grain];
-        const mobility =
-          family === "columnar" ? 0.036 + 3.2 * Math.cos(alignment) ** 8 : 1 + 0.13 * Math.cos(4 * alignment);
-        const position = depth[next];
-        const [lo, hi] = intervals[family];
-        const mismatch = Math.max(lo - position, position - hi);
-        // A narrow overlap allows differently oriented fronts to impinge.
-        // Local nucleation and the favored morphology dominate the rest of each band.
-        const bandMobility = 1 - (coldWall ? 0.94 : 0.97) * smoothstep(0, 0.055, mismatch);
-        queue.push({
-          site: next,
-          grain,
-          parent: site,
-          time: arrivalTime(
-            time[site],
-            liquidus[next],
-            distance * cellScale,
-            growthAcceleration * mobility * bandMobility
-          )
-        });
       }
     }
 
@@ -341,7 +363,7 @@
         });
       }
     }
-    return { grid, ...geometry, profile, orientations, time, liquidus, labels, parent, edges, sites };
+    return { grid, ...geometry, profile, orientations, time, liquidus, labels, parent, edges, sites, backend };
   }
 
   function channels(hex) {
@@ -380,17 +402,19 @@
   }
 
   function draw(env, colors, bath = false) {
-    const { ctx, mask, seed, progress } = env;
+    const { ctx, seed, progress } = env;
+    const mask = bath ? env.obstacleMask ?? env.mask : env.mask;
     const geo = root.CoupledMotion.glyphGeometry(mask);
     const cache = bath ? bathCaches : caches;
     let instance = cache.get(mask);
     if (instance?.seed !== seed) {
       const grid = bath
-        ? meltGrid(env, geo.pitch)
+        ? meltGrid({ ...env, mask }, geo.pitch)
         : materialGrid(mask, geo.pitch, simulationResolution);
       const baselineCell = bath ? Math.max(1, geo.pitch / 43, Math.sqrt(env.w * env.h / 140000))
         : Math.max(1, geo.pitch / 112);
-      const state = solve(grid, seed, bath ? mask.contains : null, grid.cell / baselineCell);
+      const state = solve(grid, seed, bath ? mask.contains : null, grid.cell / baselineCell,
+        bath ? env.legendObstacle : null);
       const sheen = Float32Array.from(grid.cells, ({ x, y }, i) => {
         const angle = state.orientations[state.labels[i]];
         return 0.92 + 0.08 * Math.sin((x * Math.cos(angle) + y * Math.sin(angle)) * 0.27);
@@ -425,6 +449,7 @@
       let solid = 0,
         nuclei = 0,
         rimNuclei = 0,
+        legendNuclei = 0,
         counterCells = 0,
         counterSolid = 0,
         deepest = 0,
@@ -451,7 +476,9 @@
           solid++;
           if (parent[i] < 0) {
             nuclei++;
-            if (sites[labels[i]].family === "rim") rimNuclei++;
+            const grain = sites[labels[i]];
+            if (grain.family === "rim") rimNuclei++;
+            if (grain.wall === "legend") legendNuclei++;
           }
           deepest = Math.max(deepest, state.depth[i]);
         }
@@ -508,11 +535,13 @@
       view.time = t;
       view.palette = palette;
       view.values = {
+        solverBackend: state.backend,
         cells: grid.cells.length,
         cellSpacingPx: grid.cell,
         solid,
         nuclei,
         rimNuclei,
+        legendNuclei,
         boundaryEdges,
         coolingFront: coolingExtent(t, state.profile),
         counterChambers: state.counterChambers ?? 0,
@@ -536,7 +565,7 @@
     return {
       values: v,
       readout: bath
-        ? `EXTERNAL SOLIDIFICATION · NUMERAL SURFACES CHILL THE MELT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.counterChambers} ENCLOSED MELT CHAMBERS`
+        ? `EXTERNAL SOLIDIFICATION · ${env.legendObstacle ? "NUMERALS AND LEGEND" : "NUMERALS"} CHILL THE MELT\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.counterChambers} ENCLOSED MELT CHAMBERS`
         : `DIRECTIONAL SOLIDIFICATION · PRESCRIBED MOLD-WALL COOLING\n${v.solidPercent.toFixed(1)}% SOLID · ${v.nuclei} GRAINS · ${v.rimNuclei} NUCLEATED NEAR THE WALLS`
     };
   }

@@ -110,7 +110,7 @@ try {
       return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
         && box.right <= innerWidth && box.bottom <= innerHeight;
     };
-    return ["#stage", ".progress-track", "#elapsed-label", "#clock", "#settings-toggle"]
+    return ["#stage", ".progress-track", "#simulation-legend", "#settings-toggle"]
       .every(withinViewport);
   });
   if (!compact) throw new Error("The compact landscape viewport clips the clock or its controls");
@@ -244,11 +244,11 @@ try {
         transition: document.body.dataset.transitionFrom,
         canvas: getComputedStyle(document.querySelector("#simulation")).display,
         hasLegend: !document.querySelector("#simulation-legend").hidden,
-        hasTelemetry: !document.querySelector("#telemetry").hidden
+        hasProgress: getComputedStyle(document.querySelector(".progress-track")).display !== "none"
       };
     });
     if (plain.text !== text || !plain.withinScreen || plain.mode || plain.bucket || plain.transition
-      || plain.canvas !== "none" || plain.hasLegend || plain.hasTelemetry) {
+      || plain.canvas !== "none" || plain.hasLegend || plain.hasProgress) {
       throw new Error(`The standalone clock did not keep the correct visible time: ${JSON.stringify(plain)}`);
     }
   }

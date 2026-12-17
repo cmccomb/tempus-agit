@@ -123,7 +123,7 @@ test("the Rust/WASM sparse solver matches a known soft-structure equilibrium", (
   assert.equal(Kernels.counters.softSolves, before + 1);
 });
 
-test("the Rust/WASM external D2Q9 kernel matches the prior seeded-boundary algorithm", () => {
+test("the Rust/WASM external D2Q9 kernel matches the JavaScript solver at oblique open boundaries", () => {
   const columns = 12;
   const rows = 8;
   const solid = new Uint8Array(columns * rows);
@@ -136,39 +136,49 @@ test("the Rust/WASM external D2Q9 kernel matches the prior seeded-boundary algor
     density: new Float32Array(active.length)
   };
   const open = new Uint8Array(active.length);
-  for (let y = 0; y < rows; y += 1) open[y * columns] = open[y * columns + columns - 1] = 1;
+  const inlet = new Uint8Array(active.length);
+  const outletSources = new Int32Array(active.length).fill(-1);
+  const propagationX = 0.8, propagationY = 0.6;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < columns; x += 1) {
+      const cell = y * columns + x;
+      if (x === 0 || y === 0 || x === columns - 1 || y === rows - 1) open[cell] = 1;
+      if (x === 0 || y === 0) inlet[cell] = 1;
+      else if (open[cell]) outletSources[cell] =
+        Math.min(y, rows - 2) * columns + Math.min(x, columns - 2);
+    }
+  }
   const imposedAt = (step, x, y) => {
-    if (x !== 0) return null;
     const ramp = smoothstep(0, 650, step);
     const speed = 0.07 * ramp;
-    const transverse = y / rows;
+    const transverse = (propagationY * x - propagationX * y) / Math.hypot(columns, rows);
     const perturbation = ramp * (0.0045 * Math.sin(transverse * Math.PI * 6 + step * 0.035)
       + 0.002 * Math.sin(transverse * Math.PI * 14 - step * 0.019));
-    return { x: speed, y: -perturbation };
+    return { x: propagationX * speed + propagationY * perturbation,
+      y: propagationY * speed - propagationX * perturbation };
   };
-  for (let step = 0; step < 18; step += 1) {
+  for (let step = 240; step < 258; step += 1) {
     referenceLbm(reference, {
-      relaxationTime: 0.518, periodicX: false, periodicY: true, open,
-      velocity: (x, y) => imposedAt(step, x, y),
+      relaxationTime: 0.518, periodicX: false, periodicY: false, open,
+      velocity: (x, y, cell) => inlet[cell] ? imposedAt(step, x, y) : null,
       boundaries: next => {
-        for (let y = 0; y < rows; y += 1) {
-          const inlet = y * columns;
-          const velocity = imposedAt(step, 0, y);
-          for (let direction = 0; direction < 9; direction += 1) {
-            next[inlet * 9 + direction] = equilibrium(direction, 1, velocity.x, velocity.y);
-            next[(y * columns + columns - 1) * 9 + direction]
-              = next[(y * columns + columns - 2) * 9 + direction];
+        for (let cell = 0; cell < active.length; cell += 1) {
+          if (inlet[cell]) {
+            const velocity = imposedAt(step, cell % columns, Math.floor(cell / columns));
+            for (let direction = 0; direction < 9; direction += 1) {
+              next[cell * 9 + direction] = equilibrium(direction, 1, velocity.x, velocity.y);
+            }
+          } else if (outletSources[cell] !== -1) {
+            next.copyWithin(cell * 9, outletSources[cell] * 9, (outletSources[cell] + 1) * 9);
           }
         }
       }
     });
   }
-  const solver = Kernels.createExternalLbm(initial, solid);
+  const solver = Kernels.createExternalLbm(initial, solid, { inlet, open, outletSources });
   const before = Kernels.counters.externalFlowSteps;
-  solver.advance({ columns, rows, startStep: 0, steps: 18, relaxationTime: 0.518,
-    maximumInletVelocity: 0.07, inletEdge: 3, outletEdge: 1,
-    propagationX: 1, propagationY: 0, periodicX: false, periodicY: true,
-    snapshotPopulations: true });
+  solver.advance({ columns, rows, startStep: 240, steps: 18, relaxationTime: 0.518,
+    maximumInletVelocity: 0.07, propagationX, propagationY, snapshotPopulations: true });
   assert.ok(maximumDifference(solver.populations, reference.populations) < 2e-5);
   assert.ok(maximumDifference(solver.velocityX, reference.velocityX) < 2e-5);
   assert.ok(maximumDifference(solver.velocityY, reference.velocityY) < 2e-5);
@@ -282,4 +292,69 @@ test("the Rust/WASM magnetic kernel matches the prior SOR and field recovery", (
   assert.equal(Kernels.counters.magneticSolves, beforeSolve + 1);
   assert.equal(Kernels.counters.magneticMeasures, beforeMeasure + 1);
   solver.dispose();
+});
+
+test("Rust stencils advance cut cells, fixed walls, and local excitation", () => {
+  const active = Uint8Array.from([0, 0, 0, 1, 1, 0, 0, 0, 0]);
+  const temperature = Float32Array.from([0, 0, 0, 0.8, 0.2, 0, 0, 0, 0]);
+  const east = new Float32Array(9), south = new Float32Array(9), rates = new Float32Array(9).fill(0.2);
+  east[3] = 0.5;
+  const heat = Kernels.createHeatSolver({ columns: 3, rows: 3, active,
+    tags: new Uint8Array(9), temperature, totalSteps: 20, east, south, cellRate: rates });
+  heat.advance(0, 1);
+  assert.ok(Math.abs(temperature[3] - 0.74) < 1e-7 && Math.abs(temperature[4] - 0.26) < 1e-7);
+  heat.advance(1, 1);
+  assert.ok(Math.abs(temperature[3] - 0.692) < 1e-7);
+  heat.dispose();
+
+  const source = new Float64Array(9);
+  source[4] = 1;
+  const wave = Kernels.createWaveSolver({ columns: 3, rows: 3, active, source, coefficient: 0.115,
+    damping: 0, fixedZero: true });
+  wave.advance(0.2);
+  wave.advance(0);
+  assert.ok(Math.abs(wave.current()[4] - 0.308) < 1e-7);
+  assert.ok(Math.abs(wave.current()[3] - 0.023) < 1e-7);
+  wave.dispose();
+
+  const u = new Float32Array(9), v = new Float32Array(9);
+  const reaction = Kernels.createReactionSolver({ columns: 3, rows: 3, active, u, v, diffusion: 0.55 });
+  reaction.setStimulus([4]);
+  reaction.advance(2.25);
+  reaction.snapshot();
+  assert.ok(Math.abs(u[4] - 0.27) < 1e-7 && u[3] === 0);
+  reaction.setStimulus([]);
+  reaction.advance(2.25);
+  reaction.snapshot();
+  assert.ok(Math.abs(u[3] - 0.0170136) < 1e-7);
+  reaction.dispose();
+});
+
+test("Rust electrostatics matches the reference anisotropic Laplace solve", () => {
+  const Core = require("../src/core.js");
+  const columns = 15, rows = 11;
+  const solid = new Uint8Array(columns * rows);
+  for (const index of [80, 81, 95, 96]) solid[index] = 1;
+  const initial = Float32Array.from(solid, material => material ? 0 : 1);
+  const input = { columns, rows, solid, dx: 0.06, dy: 0.09 };
+  const potential = initial.slice(), reference = initial.slice();
+  const rust = Kernels.solveElectricField({ ...input, potential });
+  const js = Core.solveElectrostaticField({ ...input, potential: reference });
+  assert.ok(maximumDifference(potential, reference) < 2e-6);
+  assert.ok(maximumDifference(rust.fieldX, js.fieldX) < 2e-5);
+  assert.ok(maximumDifference(rust.fieldY, js.fieldY) < 2e-5);
+});
+
+test("Rust matrix-free truss equilibrium preserves prescribed displacement and reaction force", () => {
+  const displacement = new Float64Array([1, 0, 0, 0]);
+  const product = new Float64Array(4);
+  const stats = Kernels.solveTruss({
+    elements: [{ a: 0, b: 2, xx: 3, xy: 0, yy: 0 }],
+    diagonal: new Float64Array([3, 0, 3, 0]),
+    force: new Float64Array([0, 0, 6, 0]), fixed: new Uint8Array([1, 1, 0, 1]),
+    displacement, product, limit: 5, tolerance: 1e-12
+  });
+  assert.deepEqual([...displacement], [1, 0, 3, 0]);
+  assert.deepEqual([...product], [-6, 0, 6, 0]);
+  assert.equal(stats.residualNorm2, 0);
 });

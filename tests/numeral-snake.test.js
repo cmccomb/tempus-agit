@@ -31,6 +31,13 @@ test("canonical four is one uncrossed centerline and eight stitches through its 
 test("every adjacent snake trajectory remains a full, non-self-intersecting body", () => {
   for (let digit = 0; digit < 10; digit++) {
     const plan = snake.prototypePlan(String(digit), String((digit + 1) % 10));
+    const { route, sourceLength, targetLength } = plan;
+    for (let index = sourceLength - 1; index <= route.length - targetLength; index++) {
+      const a = route[index - 1], b = route[index], c = route[index + 1];
+      const dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
+      assert.ok(Math.abs(Math.atan2(cross(a, b, c), dot)) < 0.20,
+        `${digit}→${(digit + 1) % 10} turned sharply off the authored stroke`);
+    }
     for (let frame = 0; frame <= 100; frame++) {
       const body = bodyAt(plan, frame / 100);
       assert.ok(body.length >= Math.min(plan.sourceLength, plan.targetLength));

@@ -13,11 +13,7 @@
   const stage = document.getElementById("stage");
   const clockFont = getComputedStyle(document.documentElement).getPropertyValue("--clock-font").trim();
   const clock = document.getElementById("clock");
-  const modeName = document.getElementById("mode-name");
-  const telemetry = document.getElementById("telemetry");
   const progressBar = document.getElementById("progress-bar");
-  const phaseLabel = document.getElementById("phase-label");
-  const elapsedLabel = document.getElementById("elapsed-label");
   const technicalReadout = document.getElementById("technical-readout");
   const settingsPanel = document.getElementById("settings");
   const settingsToggle = document.getElementById("settings-toggle");
@@ -46,11 +42,11 @@
   let width = 0;
   let height = 0;
   let dpr = 1;
+  let legendLayout = null;
   let maskCache = null;
   const digitAtlas = NumeralVoxels.atlas(NumeralGeometry.contours);
   let currentMaskKey = "";
   let lastClockText = "";
-  let lastMode = "";
   let lastFrame = performance.now();
   let lastRenderedNowMs = -Infinity;
   let uiTimer = null;
@@ -395,7 +391,6 @@
     });
     saveSettings();
     syncControls();
-    lastMode = "";
     currentMaskKey = "";
     selectionBucket = null;
     selectionContract = "";
@@ -407,6 +402,8 @@
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
     dpr = Math.min(window.devicePixelRatio || 1, 1.6);
+    legendLayout = window.ChronoLegends.layout(width, height);
+    for (const [property, value] of Object.entries(legendLayout.style)) stage.style.setProperty(property, value);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     foreground.width = Math.round(width * dpr);
@@ -464,7 +461,6 @@
     }
     const clockOnly = settings.enabledModes.length === 0;
     document.body.classList.toggle("is-clock-only", clockOnly);
-    telemetry.hidden = clockOnly;
     if (clockOnly) {
       startupEnvelope = null;
       stage.style.opacity = "";
@@ -571,8 +567,8 @@
       const quiet = apparatusOpacity === 0;
       document.body.classList.toggle("transition-outlines-only", quiet);
       if (elapsed >= transitionState.revealMs) {
-        legend(mode, lastScene.legend);
-        updateTelemetry(mode, experiment, lastScene.readout);
+        legend(mode, lastScene.legend, lastScene.legendObstacle);
+        showTechnicalReadout(lastScene.readout);
       } else if (quiet) legend(null, null);
       document.body.dataset.renderProfile = "digit-transition";
       publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
@@ -584,7 +580,7 @@
     const experimentBucket = Core.bucketFor(sceneTime, "minute");
     const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
     if (recoveryProgress > 0 && fractureRecovery?.seed === seed) {
-      renderFractureRecovery(recoveryProgress, experiment);
+      renderFractureRecovery(recoveryProgress);
       publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
       return;
     }
@@ -622,6 +618,8 @@
       seek: manualNowMs !== null || progressOverride !== null,
       edgeContinuity: steadyEdge,
       sharedRim: true,
+      legendFocus: legend.focus(mode),
+      legendLayout,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
@@ -631,13 +629,6 @@
       renderTransition(scene, elapsed);
       transitionCanvas.style.opacity = transitionOpacity(entrance);
     }
-    const visibleMode = transitionState && elapsed < transitionState.revealMs
-      ? transitionState.fromMode : mode;
-    if (visibleMode !== lastMode) {
-      modeName.textContent = Simulations.META[visibleMode].name;
-      lastMode = visibleMode;
-    }
-
     const withdrawing = transitionState
       ? 1 - Core.smoothstep(Transitions.freezeMs, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
     const apparatusOpacity = transitionState ? withdrawing + entrance : 1;
@@ -645,21 +636,26 @@
     stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
     document.body.classList.toggle("transition-outlines-only", quiet);
     if (!transitionState || elapsed >= transitionState.revealMs) {
-      legend(mode, scene.legend);
-      updateTelemetry(mode, experiment, readout);
+      legend(mode, scene.legend, scene.legendObstacle);
+      showTechnicalReadout(readout);
     } else if (quiet) {
       legend(null, null);
     }
     lastScene = scene;
     if (recoveryProgress > 0) {
       fractureRecovery = { seed, ...Transitions.captureFracture(scene) };
-      renderFractureRecovery(recoveryProgress, experiment);
+      renderFractureRecovery(recoveryProgress);
     }
     if (transitionState?.digits) transitionState.initialSceneReady = true;
     publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
   }
 
   function publishFrame(frameTime, nowMs, physicalClock, cadence) {
+    if (cadence) {
+      const fraction = startupEnvelope ? 0 : progressOverride ?? Core.progressFor(nowMs, "minute");
+      progressBar.style.width = `${(fraction * 100).toFixed(3)}%`;
+      progressBar.parentElement.setAttribute("aria-valuenow", String(Math.floor(fraction * 60)));
+    }
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalClock;
     document.body.dataset.selectedMode = selectedMode;
@@ -687,12 +683,11 @@
     lastFrame = frameTime;
   }
 
-  function renderFractureRecovery(progress, experiment) {
+  function renderFractureRecovery(progress) {
     transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const opacity = Transitions.paintFracture(transitionCtx, fractureRecovery, progress, Simulations.COLORS);
     transitionCanvas.style.opacity = String(opacity);
     if (opacity === 1) legend(null, null);
-    updateTelemetry(lastScene.mode, experiment, lastScene.readout, true);
   }
 
   function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
@@ -795,49 +790,9 @@
     delete document.body.dataset.renderProfile;
   }
 
-  function updateTelemetry(mode, experiment, readout, recovering = false) {
-    const percent = experiment.progress * 100;
-    progressBar.style.width = `${percent.toFixed(3)}%`;
-    let label = "EXPERIMENT";
-    let measuredPercent = percent;
-    if (mode === "structural") {
-      label = "COMPRESSION";
-      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
-    }
-    if (mode === "fracture") {
-      label = "TENSION";
-      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
-    }
-    if (mode === "granular") {
-      label = "DISCHARGED";
-      measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
-    }
-    if (mode === "solidification" || mode === "solidificationfield") {
-      label = "SOLIDIFIED";
-      measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
-    }
-    const soft = mode.startsWith("soft") ? Simulations.getTelemetry(mode) : null;
-    if (soft && (mode === "softvoidcompression" || mode === "softstructural")) {
-      label = soft.boundaryControl ? "FACE LOAD" : "COMPRESSION";
-      measuredPercent = soft.load * 100;
-    }
-    if (soft && mode.endsWith("fracture")) {
-      label = "OPEN INTERFACE";
-      measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
-    }
-    const press = mode === "plasticpress" ? Simulations.getTelemetry(mode) : null;
-    if (press) {
-      label = press.phase === "LOADING" ? "SIDE-RAM LOAD"
-        : press.phase === "ELASTIC UNLOADING" ? "SIDE-RAM RELEASE" : "HORIZONTAL SET";
-      measuredPercent = press.phase === "PERMANENT SET"
-        ? press.permanentShorteningPercent : press.loadFraction * 100;
-    }
-    phaseLabel.textContent = recovering ? "REASSEMBLING" : `${label} ${Math.round(measuredPercent)}%`;
-    elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
+  function showTechnicalReadout(readout) {
     technicalReadout.hidden = !technical;
-    if (technical) {
-      technicalReadout.textContent = `${readout}\nINTERVAL  ONE FULL MINUTE`;
-    }
+    if (technical) technicalReadout.textContent = readout;
   }
 
   function digitMask(text) {

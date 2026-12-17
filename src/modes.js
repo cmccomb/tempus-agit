@@ -16,7 +16,7 @@
     thermal: { name: "THERMAL DIFFUSION", quantity: "TEMPERATURE", geometry: GEOMETRY.INTERNAL_DOMAIN },
     thermalfield: { name: "EXTERNAL THERMAL FIELD", quantity: "TEMPERATURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     wave: { name: "INTERNAL WAVES · DISTAL LAUNCH", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    wavescattering: { name: "EXTERNAL WAVES · SEEDED-DIRECTION SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
+    wavescattering: { name: "EXTERNAL WAVE SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     drivenwave: { name: "NUMERAL-DRIVEN WAVES", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
     turing: { name: "TURING PATTERN FORMATION", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
@@ -34,6 +34,7 @@
     electrostatics: { name: "ELECTROSTATICS", quantity: "ELECTRIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     springchain: { name: "ACTUATED SPRING–DAMPER CHAIN", quantity: "DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
+    opticsfield: { name: "EXTERNAL GLASS OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
     pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
     magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "MAGNETIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
@@ -45,7 +46,7 @@
     softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     foamfield: { name: "EXTERNAL SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.EXTERNAL_FIELD },
-    plasticpress: { name: "HORIZONTAL HYDRAULIC PRESS · PLASTIC FLOW", quantity: "EQUIVALENT PLASTIC STRAIN", geometry: GEOMETRY.PROXY_OBJECT }
+    plasticpress: { name: "HORIZONTAL HYDRAULIC PRESS", quantity: "EQUIVALENT PLASTIC STRAIN", geometry: GEOMETRY.PROXY_OBJECT }
   });
   Object.values(META).forEach(Object.freeze);
 

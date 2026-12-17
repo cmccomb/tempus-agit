@@ -17,7 +17,11 @@ const performanceModes = requestedModes.length ? requestedModes : Catalog.MODES;
 const rustBackendModes = new Set([
   "turing", "turingfield",
   "softvoidcompression", "softstructural", "softvoidfracture", "softfracture",
-  "aerodynamics", "internalflow", "magneticfield"
+  "aerodynamics", "internalflow", "magneticfield",
+  "thermal", "thermalfield", "wave", "wavescattering", "drivenwave",
+  "reaction", "reactionfield", "electrostatics", "plasticpress", "granular", "granularflow",
+  "foam", "foamfield", "solidification", "solidificationfield",
+  "structural", "voidcompression", "fracture", "voidfracture"
 ]);
 const plans = Object.freeze({
   granular: { progress: 0.03, reverse: 0.01, seekBudgetMs: 5000 },

@@ -118,15 +118,17 @@
   }
 
   function bezier(points, subdivisions = 260) {
+    const degree = points.length - 1;
+    const coefficients = degree === 3 ? [1, 3, 3, 1] : [1, 5, 10, 10, 5, 1];
     return Array.from({ length: subdivisions + 1 }, (_, index) => {
-      const work = points.map(point => ({ ...point }));
       const t = index / subdivisions;
-      for (let level = points.length - 1; level > 0; level--) {
-        for (let at = 0; at < level; at++) {
-          work[at] = { x: mix(work[at].x, work[at + 1].x, t), y: mix(work[at].y, work[at + 1].y, t) };
-        }
+      let x = 0, y = 0;
+      for (let i = 0; i < points.length; i++) {
+        const weight = coefficients[i] * t ** i * (1 - t) ** (degree - i);
+        x += points[i].x * weight;
+        y += points[i].y * weight;
       }
-      return work[0];
+      return { x, y };
     });
   }
 
@@ -154,6 +156,35 @@
     return total;
   }
 
+  function crossesWithinBody({ route, sourceLength, targetLength }) {
+    const reach = Math.max(sourceLength, targetLength);
+    for (let from = 0; from < route.length - 1; from++) {
+      const a = route[from], b = route[from + 1];
+      const end = Math.min(from + reach, route.length - 1);
+      for (let other = from + 2; other < end; other++) {
+        const c = route[other], d = route[other + 1];
+        if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)
+          || Math.max(a.y, b.y) < Math.min(c.y, d.y) || Math.max(c.y, d.y) < Math.min(a.y, b.y)) continue;
+        if (properIntersection(a, b, c, d)) return true;
+      }
+    }
+    return false;
+  }
+
+  function connectorBend(points) {
+    let maximum = 0;
+    let energy = 0;
+    for (let i = 1; i < points.length - 1; i++) {
+      const a = points[i - 1], b = points[i], c = points[i + 1];
+      const ax = b.x - a.x, ay = b.y - a.y;
+      const bx = c.x - b.x, by = c.y - b.y;
+      const turn = Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
+      maximum = Math.max(maximum, turn);
+      energy += turn * turn;
+    }
+    return { maximum, energy };
+  }
+
   function prototypePlan(fromChar, toChar) {
     const key = `${fromChar}>${toChar}`;
     if (prototypeCache.has(key)) return prototypeCache.get(key);
@@ -163,40 +194,73 @@
       top: Math.min(box.top, point.y), bottom: Math.max(box.bottom, point.y)
     }), { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity });
     const candidates = [];
-    for (const from of [source, source.slice().reverse()]) for (const to of [target, target.slice().reverse()]) {
-      const start = from.at(-1), before = from.at(-7), end = to[0], after = to[6];
-      const outVector = { x: start.x - before.x, y: start.y - before.y };
-      const inVector = { x: end.x - after.x, y: end.y - after.y };
-      const outNorm = Math.hypot(outVector.x, outVector.y) || 1;
-      const inNorm = Math.hypot(inVector.x, inVector.y) || 1;
-      const out = { x: start.x + outVector.x / outNorm * 165, y: start.y + outVector.y / outNorm * 165 };
-      const inward = { x: end.x + inVector.x / inNorm * 165, y: end.y + inVector.y / inNorm * 165 };
-      for (const padding of [90, 130, 175, 225]) {
-        const lanes = [
-          [out, { x: out.x, y: bounds.top - padding }, { x: inward.x, y: bounds.top - padding }, inward],
-          [out, { x: out.x, y: bounds.bottom + padding }, { x: inward.x, y: bounds.bottom + padding }, inward],
-          [out, { x: bounds.left - padding, y: out.y }, { x: bounds.left - padding, y: inward.y }, inward],
-          [out, { x: bounds.right + padding, y: out.y }, { x: bounds.right + padding, y: inward.y }, inward]
-        ];
-        for (const lane of lanes) {
-          const sourceCurve = resample(from), targetCurve = resample(to);
-          const connector = resample(bezier([start, ...lane, end]));
-          const route = [...sourceCurve, ...connector.slice(1), ...targetCurve.slice(1)];
-          const collisions = collisionCost(route, sourceCurve.length, targetCurve.length);
-          const span = connector.reduce((sum, point, index) => index ? sum + distance(point, connector[index - 1]) : 0, 0);
-          candidates.push({ route, sourceLength: sourceCurve.length, targetLength: targetCurve.length,
-            score: collisions * 1e6 + span, collisionCost: collisions });
+    function evaluate(from, to, curve) {
+      const connector = resample(curve);
+      const route = [...from, ...connector.slice(1), ...to.slice(1)];
+      const collisions = collisionCost(route, from.length, to.length);
+      const span = (connector.length - 1) * SPACING;
+      const bend = connectorBend([from.at(-2), ...connector, to[1]]);
+      const sharpTurn = Math.max(0, bend.maximum - 0.16);
+      const routeCost = span + bend.energy * 1900 + sharpTurn ** 2 * 2e7;
+      const collisionPenalty = collisions >= 100 ? collisions * 1e6 : collisions * 1200;
+      candidates.push({ route, sourceLength: from.length, targetLength: to.length,
+        maximumConnectorTurn: bend.maximum, score: collisionPenalty + routeCost, collisionCost: collisions });
+    }
+
+    function suggestRoutes(split) {
+      for (const from of [source, source.slice().reverse()]) for (const to of [target, target.slice().reverse()]) {
+        const start = from.at(-1), before = from.at(-2), end = to[0], after = to[1];
+        const outNorm = distance(start, before) || 1;
+        const inNorm = distance(end, after) || 1;
+        for (const padding of [90, 130, 175, 225, 285, 350]) {
+          const handle = 165 + (padding - 90) * 0.65;
+          const out = { x: start.x + (start.x - before.x) / outNorm * handle,
+            y: start.y + (start.y - before.y) / outNorm * handle };
+          const inward = { x: end.x + (end.x - after.x) / inNorm * handle,
+            y: end.y + (end.y - after.y) / inNorm * handle };
+          const lanes = [
+            [{ x: out.x, y: bounds.top - padding }, { x: inward.x, y: bounds.top - padding }],
+            [{ x: out.x, y: bounds.bottom + padding }, { x: inward.x, y: bounds.bottom + padding }],
+            [{ x: bounds.left - padding, y: out.y }, { x: bounds.left - padding, y: inward.y }],
+            [{ x: bounds.right + padding, y: out.y }, { x: bounds.right + padding, y: inward.y }]
+          ];
+          for (const [a, b] of lanes) {
+            if (!split) {
+              evaluate(from, to, bezier([start, out, a, b, inward, end]));
+              continue;
+            }
+            const span = distance(a, b);
+            if (span < 1) continue;
+            const center = { x: mix(a.x, b.x, 0.5), y: mix(a.y, b.y, 0.5) };
+            const scale = Math.max(100, span * 0.35) / span;
+            const dx = (b.x - a.x) * scale, dy = (b.y - a.y) * scale;
+            // Equal, collinear handles keep the two cubics tangent through
+            // the lane, independent of the digit's approach angles.
+            const first = bezier([start, out, { x: center.x - dx, y: center.y - dy }, center], 130);
+            const second = bezier([center, { x: center.x + dx, y: center.y + dy }, inward, end], 130);
+            evaluate(from, to, first.concat(second.slice(1)));
+          }
         }
       }
     }
-    const plan = candidates.sort((a, b) => a.score - b.score)[0];
+
+    function selectPlan() {
+      candidates.sort((a, b) => a.score - b.score);
+      return candidates.find(candidate => !crossesWithinBody(candidate)) ?? candidates[0];
+    }
+    suggestRoutes(false);
+    let plan = selectPlan();
+    if (plan.maximumConnectorTurn > 0.18) {
+      suggestRoutes(true);
+      plan = selectPlan();
+    }
     prototypeCache.set(key, plan);
     return plan;
   }
 
-  function fractionalSlice(points, start, count) {
-    return Array.from({ length: count }, (_, offset) => {
-      const position = Math.min(points.length - 1, start + offset);
+  function fractionalSlice(points, start, length) {
+    return Array.from({ length: Math.ceil(length) + 1 }, (_, offset) => {
+      const position = Math.min(points.length - 1, start + Math.min(length, offset));
       const left = Math.floor(position), right = Math.min(points.length - 1, left + 1);
       return {
         x: mix(points[left].x, points[right].x, position - left),
@@ -234,8 +298,8 @@
     if (!plan.prototype) body = mainPath(plan.fromChar);
     else {
       const { route, sourceLength, targetLength } = plan.prototype;
-      const bodyLength = Math.round(mix(sourceLength, targetLength, p));
-      body = fractionalSlice(route, p * (route.length - bodyLength), bodyLength);
+      const length = mix(sourceLength - 1, targetLength - 1, p);
+      body = fractionalSlice(route, p * (route.length - 1 - length), length);
     }
     let branch = null;
     if (plan.fromChar === "1" || plan.toChar === "1") {

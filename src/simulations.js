@@ -74,21 +74,21 @@
     return Core.random01(Core.hashString(`${seed}:${index}:${salt}`));
   }
 
-  const CARDINAL_ORIENTATIONS = Object.freeze([
-    Object.freeze({ sourceEdge: "top", oppositeEdge: "bottom", direction: "downward", propagationAxis: "vertical", axis: "y", sign: 1,
-      propagationVector: Object.freeze({ x: 0, y: 1 }) }),
-    Object.freeze({ sourceEdge: "right", oppositeEdge: "left", direction: "leftward", propagationAxis: "horizontal", axis: "x", sign: -1,
-      propagationVector: Object.freeze({ x: -1, y: 0 }) }),
-    Object.freeze({ sourceEdge: "bottom", oppositeEdge: "top", direction: "upward", propagationAxis: "vertical", axis: "y", sign: -1,
-      propagationVector: Object.freeze({ x: 0, y: -1 }) }),
-    Object.freeze({ sourceEdge: "left", oppositeEdge: "right", direction: "rightward", propagationAxis: "horizontal", axis: "x", sign: 1,
-      propagationVector: Object.freeze({ x: 1, y: 0 }) })
-  ]);
+  const EDGE_NORMALS = { top: [0, 1], right: [-1, 0], bottom: [0, -1], left: [1, 0] };
 
-  function seededCardinalOrientation(seed, salt) {
-    const orientationSelectionSeed = Core.hashString(`${seed}:${salt}`);
-    const directionIndex = Math.floor(Core.random01(orientationSelectionSeed) * CARDINAL_ORIENTATIONS.length);
-    return { ...CARDINAL_ORIENTATIONS[directionIndex], directionIndex, orientationSelectionSeed };
+  function upstreamEdges({ x, y }) {
+    return Object.keys(EDGE_NORMALS).filter(edge => {
+      const [nx, ny] = EDGE_NORMALS[edge];
+      return x * nx + y * ny > 1e-12;
+    });
+  }
+
+  function latticeOrientation(seed, salt, columns, rows, width, height) {
+    const { angle, vector, selectionSeed } = Core.seededOrientation(seed, salt);
+    const x = vector.x * (columns / width), y = vector.y * (rows / height);
+    const length = Math.hypot(x, y);
+    return { directionSelectionSeed: selectionSeed, propagationVector: vector,
+      headingDegrees: angle * 180 / Math.PI, latticeVector: { x: x / length, y: y / length } };
   }
 
   function line(ctx, x1, y1, x2, y2) {
@@ -322,6 +322,8 @@
   function traceIntegralCurve(seed, sampleVector, options = {}) {
     const stepSize = options.stepSize ?? 3;
     const minimumMagnitude = options.minimumMagnitude ?? 1e-6;
+    const { contains } = options;
+    if (contains && !contains(seed.x, seed.y)) return [];
     const points = [{ x: seed.x, y: seed.y }];
     let x = seed.x;
     let y = seed.y;
@@ -330,15 +332,28 @@
       if (!first) break;
       const firstMagnitude = Math.hypot(first.x, first.y);
       if (firstMagnitude < minimumMagnitude) break;
-      const midpointX = x + first.x / firstMagnitude * stepSize * 0.5;
-      const midpointY = y + first.y / firstMagnitude * stepSize * 0.5;
-      const second = sampleVector(midpointX, midpointY) || first;
-      const secondMagnitude = Math.hypot(second.x, second.y);
-      if (secondMagnitude < minimumMagnitude) break;
-      x += second.x / secondMagnitude * stepSize;
-      y += second.y / secondMagnitude * stepSize;
-      if (x < 0 || x > options.width || y < 0 || y > options.height) break;
-      points.push({ x, y });
+      let accepted = false;
+      for (let distance = stepSize; distance >= stepSize / 16; distance *= 0.5) {
+        const midpointX = x + first.x / firstMagnitude * distance * 0.5;
+        const midpointY = y + first.y / firstMagnitude * distance * 0.5;
+        if (contains && !contains(midpointX, midpointY)) continue;
+        const second = sampleVector(midpointX, midpointY) || first;
+        const secondMagnitude = Math.hypot(second.x, second.y);
+        if (secondMagnitude < minimumMagnitude) break;
+        const nextX = x + second.x / secondMagnitude * distance;
+        const nextY = y + second.y / secondMagnitude * distance;
+        if (nextX < 0 || nextX > options.width || nextY < 0 || nextY > options.height) break;
+        if (contains && !(contains(nextX, nextY)
+          && contains(lerp(x, nextX, 0.25), lerp(y, nextY, 0.25))
+          && contains(lerp(x, nextX, 0.5), lerp(y, nextY, 0.5))
+          && contains(lerp(x, nextX, 0.75), lerp(y, nextY, 0.75)))) continue;
+        x = nextX;
+        y = nextY;
+        points.push({ x, y });
+        accepted = true;
+        break;
+      }
+      if (!accepted) break;
     }
     return points;
   }
@@ -357,13 +372,21 @@
         ? options.strokeStyle(curve, points) : options.strokeStyle;
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
-      for (let index = 1; index < points.length - 1; index += 1) {
-        const midpointX = (points[index].x + points[index + 1].x) * 0.5;
-        const midpointY = (points[index].y + points[index + 1].y) * 0.5;
-        ctx.quadraticCurveTo(points[index].x, points[index].y, midpointX, midpointY);
+      if (options.contains) {
+        // The integrator checked these segments against the wall. A smoothing
+        // curve could leave the fluid at a concave numeral corner.
+        for (let index = 1; index < points.length; index += 1) {
+          ctx.lineTo(points[index].x, points[index].y);
+        }
+      } else {
+        for (let index = 1; index < points.length - 1; index += 1) {
+          const midpointX = (points[index].x + points[index + 1].x) * 0.5;
+          const midpointY = (points[index].y + points[index + 1].y) * 0.5;
+          ctx.quadraticCurveTo(points[index].x, points[index].y, midpointX, midpointY);
+        }
+        const last = points[points.length - 1];
+        ctx.lineTo(last.x, last.y);
       }
-      const last = points[points.length - 1];
-      ctx.lineTo(last.x, last.y);
       ctx.stroke();
     }
     ctx.restore();
@@ -418,6 +441,7 @@
   function thermalState(mask, w, h, seed, progress) {
     const key = `${seed}:${w}:${h}`;
     if (!thermalCache || thermalCache.key !== key || progress < thermalCache.progress) {
+      thermalCache?.solver?.dispose();
       const columns = 192;
       const rows = Math.max(72, Math.round(columns * h / w));
       const grid = buildMaskGrid(mask, w, h, columns, rows);
@@ -451,9 +475,16 @@
         progress: 0,
         boundaryTemperatures: [0.08, 0.08]
       };
+      thermalCache.solver = Kernels?.createHeatSolver?.({ ...thermalCache, tags: reservoirs });
     }
 
     const targetStep = Math.floor(Core.clamp(progress) * thermalCache.totalSteps);
+    if (thermalCache.solver && thermalCache.step < targetStep) {
+      thermalCache.solver.advance(thermalCache.step, targetStep - thermalCache.step);
+      const drive = Math.sin(2 * TAU * (targetStep / thermalCache.totalSteps));
+      thermalCache.boundaryTemperatures = [0.08 + 0.92 * Math.max(0, drive) ** 2, 0.08 + 0.92 * Math.max(0, -drive) ** 2];
+      thermalCache.step = targetStep;
+    }
     while (thermalCache.step < targetStep) {
       const next = new Float32Array(thermalCache.temperature.length);
       const phase = (thermalCache.step + 1) / thermalCache.totalSteps;
@@ -542,6 +573,7 @@
       componentCount: state.pairs.length,
       patchCellCounts: [1, 2].map(id => state.reservoirs.reduce((sum, value) => sum + Number(value === id), 0)),
       boundaryTemperatures: state.boundaryTemperatures,
+      solverBackend: state.solver?.backend ?? "javascript",
       periodSeconds: 30,
       sites: state.pairs.map(({ first, second, distance, separation, nearFirst, nearSecond }) => ({
         tips: [coordinates(first), coordinates(second)],
@@ -556,15 +588,19 @@
 
   let thermalFieldCache = null;
 
-  function thermalFieldState(mask, w, h, seed, progress) {
+  function thermalFieldState(mask, obstacleMask, w, h, seed, progress) {
     const columns = 128;
     const rows = Math.max(64, Math.round(columns * h / w));
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!thermalFieldCache || thermalFieldCache.key !== key || progress < thermalFieldCache.progress) {
-      const { material, exterior } = NumeralGeometry.conformingGridPair(mask.contours, w, h, columns, rows);
+      thermalFieldCache?.solver?.dispose();
+      const numeralExterior = buildExteriorGrid(mask, w, h, columns, rows);
+      const exterior = mask === obstacleMask ? numeralExterior
+        : buildExteriorGrid(obstacleMask, w, h, columns, rows);
       const temperature = new Float32Array(columns * rows);
-      const heater = Uint8Array.from(exterior.active, value => Number(!value));
-      const boundarySource = exterior.boundary;
+      const heater = numeralExterior.solid;
+      const boundarySource = numeralExterior.mesh.boundary;
+      const insulation = Uint8Array.from(exterior.solid, (solid, cell) => Number(solid && !heater[cell]));
       temperature.fill(0.08);
       const diffusivityM2S = 1.8e-5;
       const dxM = 0.32 / columns;
@@ -572,14 +608,27 @@
       const dtS = 60 / totalSteps;
       const coefficient = diffusivityM2S * dtS / (dxM * dxM);
       thermalFieldCache = {
-        key, columns, rows, temperature, heater, boundarySource, mesh: exterior, materialMesh: material,
+        key, columns, rows, temperature, heater, boundarySource, insulation, mesh: exterior.mesh,
         diffusivityM2S, dxM, dtS, coefficient,
         totalSteps, step: 0, progress: 0, sourceTemperature: 0.08
       };
+      const active = Uint8Array.from(insulation, value => Number(!value));
+      const tags = Uint8Array.from(heater, (solid, cell) => {
+        if (solid || boundarySource[cell]) return 1;
+        const x = cell % columns, y = Math.floor(cell / columns);
+        return x === 0 || x === columns - 1 || y === 0 || y === rows - 1 ? 2 : 0;
+      });
+      thermalFieldCache.solver = Kernels?.createHeatSolver?.({ ...thermalFieldCache, active, tags });
     }
     const targetStep = Math.floor(Core.clamp(progress) * thermalFieldCache.totalSteps);
+    if (thermalFieldCache.solver && thermalFieldCache.step < targetStep) {
+      thermalFieldCache.solver.advance(thermalFieldCache.step, targetStep - thermalFieldCache.step);
+      thermalFieldCache.sourceTemperature = 0.14 + 0.86 * Math.sin(TAU * targetStep / thermalFieldCache.totalSteps) ** 2;
+      thermalFieldCache.step = targetStep;
+    }
     while (thermalFieldCache.step < targetStep) {
-      const next = new Float32Array(thermalFieldCache.temperature.length);
+      const { temperature, insulation } = thermalFieldCache;
+      const next = new Float32Array(temperature.length);
       const phase = (thermalFieldCache.step + 1) / thermalFieldCache.totalSteps;
       const sourceTemperature = 0.14 + 0.86 * Math.pow(Math.sin(TAU * phase), 2);
       for (let y = 0; y < thermalFieldCache.rows; y += 1) {
@@ -589,16 +638,17 @@
             next[index] = sourceTemperature;
             continue;
           }
-          if (x === 0 || y === 0 || x === thermalFieldCache.columns - 1 || y === thermalFieldCache.rows - 1) {
+          if (thermalFieldCache.insulation[index] || x === 0 || y === 0
+            || x === thermalFieldCache.columns - 1 || y === thermalFieldCache.rows - 1) {
             next[index] = 0.08;
             continue;
           }
-          const center = thermalFieldCache.temperature[index];
-          const laplacian = thermalFieldCache.temperature[index - 1]
-            + thermalFieldCache.temperature[index + 1]
-            + thermalFieldCache.temperature[index - thermalFieldCache.columns]
-            + thermalFieldCache.temperature[index + thermalFieldCache.columns]
-            - 4 * center;
+          const center = temperature[index];
+          const north = index - columns, south = index + columns;
+          const laplacian = (insulation[index - 1] ? center : temperature[index - 1])
+            + (insulation[index + 1] ? center : temperature[index + 1])
+            + (insulation[north] ? center : temperature[north])
+            + (insulation[south] ? center : temperature[south]) - 4 * center;
           next[index] = Core.clamp(center + thermalFieldCache.coefficient * laplacian);
         }
       }
@@ -613,7 +663,7 @@
   function drawThermalField(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "thermalfield");
-    const state = thermalFieldState(mask, w, h, seed, progress);
+    const state = thermalFieldState(mask, env.obstacleMask, w, h, seed, progress);
     env.legend = temperatureLegend(true);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
@@ -644,6 +694,7 @@
     }
     paintThermalLayer(ctx, thermalFieldLayer, w, h, state.mesh);
     if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.56));
+    simulationTelemetry.thermalfield = { solverBackend: state.solver?.backend ?? "javascript" };
     return `EXPLICIT HEAT EQUATION · NUMERAL-SHAPED DIRICHLET HEATERS\nα ${state.diffusivityM2S.toExponential(1)} m²/s · t ${(progress * 60).toFixed(1)} s · THEATER ${state.sourceTemperature.toFixed(2)} · ⟨T⟩ ${(meanTemperature / state.temperature.length).toFixed(3)} · TMAX ${maximumTemperature.toFixed(2)}`;
   }
 
@@ -652,6 +703,7 @@
   function waveState(mask, w, h, seed, progress, interpolate) {
     const key = `${seed}:${w}:${h}`;
     if (!waveCache || waveCache.key !== key || progress < waveCache.progress) {
+      waveCache?.solver?.dispose();
       const columns = mask.voxels ? 360 : 320;
       const rows = Math.max(Math.round(columns * 120 / 320), Math.round(columns * h / w));
       const grid = buildMaskGrid(mask, w, h, columns, rows);
@@ -684,11 +736,13 @@
         key, ...grid, current, previous, source, intrinsicSites, waveCoefficient: 0.115 * refinement ** 2, totalSteps: 600, step: 0, progress: 0,
         interpolated: new Float32Array(current.length)
       };
+      waveCache.solver = Kernels?.createWaveSolver?.({
+        ...waveCache, coefficient: waveCache.waveCoefficient, damping: 0.0012, fixedZero: true
+      });
     }
 
     const sample = Core.presentationSample(progress, waveCache.totalSteps, interpolate);
     while (waveCache.step < sample.upper) {
-      const next = new Float32Array(waveCache.current.length);
       const nextStep = waveCache.step + 1;
       const firstTime = (nextStep - 55) / 13;
       const secondTime = (nextStep - 355) / 16;
@@ -696,6 +750,12 @@
         (1 - 2 * firstTime * firstTime) * Math.exp(-firstTime * firstTime)
         + 0.82 * (1 - 2 * secondTime * secondTime) * Math.exp(-secondTime * secondTime)
       );
+      if (waveCache.solver) {
+        waveCache.solver.advance(forcing);
+        waveCache.step++;
+        continue;
+      }
+      const next = new Float32Array(waveCache.current.length);
       for (let y = 0; y < waveCache.rows; y += 1) {
         for (let x = 0; x < waveCache.columns; x += 1) {
           const index = y * waveCache.columns + x;
@@ -715,6 +775,7 @@
       waveCache.current = next;
       waveCache.step += 1;
     }
+    waveCache.solver?.snapshot(waveCache);
     waveCache.display = waveCache.current;
     if (sample.fraction > 0) {
       const { previous, current, interpolated } = waveCache;
@@ -787,6 +848,7 @@
       };
     });
     simulationTelemetry.wave = {
+      solverBackend: state.solver?.backend ?? "javascript",
       sourceKind: "distal-point-interior-ricker",
       sourceDomain: "numeral-interior-only",
       exteriorActiveCellCount: 0,
@@ -804,19 +866,11 @@
 
   let waveScatteringCache = null;
 
-  function incidentWaveDirection(seed) {
-    const orientation = seededCardinalOrientation(seed, "external-wave-direction");
-    return {
-      ...orientation,
-      incidentDirection: orientation.direction,
-      directionSelectionSeed: orientation.orientationSelectionSeed
-    };
-  }
-
-  function createExternalWaveState(mask, w, h, key) {
+  function createExternalWaveState(mask, w, h, key, legend) {
     const columns = 224;
     const rows = Math.max(112, Math.round(columns * h / w));
     const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
+    const { east, south } = NumeralGeometry.sharedFaceFractions(mesh);
 
     const solidComponentForCell = new Int16Array(solid.length);
     solidComponentForCell.fill(-1);
@@ -848,7 +902,9 @@
           queue.push(neighbor);
         }
       }
-      solidComponents.push({ count, minimumX, maximumX, minimumY, maximumY });
+      const passive = legend?.contains((minimumX + maximumX + 1) * w / (2 * columns),
+        (minimumY + maximumY + 1) * h / (2 * rows));
+      solidComponents.push({ count, minimumX, maximumX, minimumY, maximumY, passive });
     }
 
     const outside = new Uint8Array(solid.length);
@@ -890,13 +946,20 @@
           if (!solid[neighbor]) continue;
           boundaryFaces[cell] += 1;
           boundaryEdgeCount += 1;
-          adjacentComponents.add(solidComponentForCell[neighbor]);
+          const component = solidComponentForCell[neighbor];
+          if (!solidComponents[component].passive) adjacentComponents.add(component);
         }
         if (mesh?.boundary[cell] && !boundaryFaces[cell]) {
           boundaryFaces[cell] = 1;
           boundaryEdgeCount += 1;
         }
         if (!boundaryFaces[cell]) continue;
+        if (!adjacentComponents.size && boundaryFaces[cell] && legend
+          && (x + 1.5) * w / columns >= legend.left && (x - 0.5) * w / columns <= legend.right
+          && (y + 1.5) * h / rows >= legend.top && (y - 0.5) * h / rows <= legend.bottom) {
+          boundaryFaces[cell] = 0;
+          continue;
+        }
         boundarySourceCells.push(cell);
         if (!adjacentComponents.size && mesh?.boundary[cell]) {
           const slot = mask.slotAt((x + 0.5) / columns * w);
@@ -933,6 +996,7 @@
       if (outside[cell] && distanceFromBoundary[cell] >= 18 && distanceFromBoundary[cell] <= 22) farProbeCells.push(cell);
     }
     for (const component of solidComponents) {
+      if (component.passive) continue;
       const insetX = Math.max(2, Math.floor((component.maximumX - component.minimumX) * 0.18));
       const insetY = Math.max(2, Math.floor((component.maximumY - component.minimumY) * 0.12));
       for (let y = component.minimumY + insetY; y <= component.maximumY - insetY; y += 1) {
@@ -955,12 +1019,14 @@
       rows,
       solid,
       mesh,
+      east,
+      south,
       outside,
       boundaryFaces,
       boundarySourceCells,
       openingBoundarySourceCellCount,
-      drivenComponentSourceCounts,
-      solidComponentCount: solidComponents.length,
+      drivenComponentSourceCounts: drivenComponentSourceCounts.filter((_, i) => !solidComponents[i].passive),
+      solidComponentCount: solidComponents.filter(component => !component.passive).length,
       boundaryEdgeCount,
       nearProbeCells,
       farProbeCells,
@@ -981,52 +1047,56 @@
     return maximum;
   }
 
-  function configureIncidentWave(state, seed) {
-    const direction = incidentWaveDirection(seed);
-    const propagationSpan = direction.axis === "y" ? state.rows : state.columns;
-    const transverseSpan = direction.axis === "y" ? state.columns : state.rows;
-    const sourceDepthCells = 3;
-    const entryProbeDistanceCells = 12;
-    const exitProbeDistanceCells = propagationSpan - 14;
-    const sourceMask = new Uint8Array(state.solid.length);
-    const sourceCells = [];
+  function configureIncidentWave(state, seed, w, h) {
+    const { columns, rows } = state;
+    const orientation = latticeOrientation(seed, "external-wave-direction", columns, rows, w, h);
+    const { x: dx, y: dy } = orientation.latticeVector;
+    const firstX = dx < 0 ? columns - 1 : 0, firstY = dy < 0 ? rows - 1 : 0;
+    const along = (x, y) => (x - firstX) * dx + (y - firstY) * dy;
+    const propagationSpan = Math.abs(dx) * (columns - 1) + Math.abs(dy) * (rows - 1);
+    const entryProbeDistanceCells = 16;
+    const exitProbeDistanceCells = propagationSpan - 16;
+    const sourceEdges = upstreamEdges(orientation.latticeVector);
+    const sourceBoundaryCellCounts = { top: 0, right: 0, bottom: 0, left: 0 };
+    const sourceCells = new Map();
+    const waveSpeed = Math.sqrt(0.17);
+    for (const edge of sourceEdges) {
+      const span = EDGE_NORMALS[edge][1] ? columns : rows;
+      for (let offset = 0; offset < span; offset++) {
+        const cell = edgeCell(edge, offset, 0, columns, rows);
+        if (state.solid[cell] || sourceCells.has(cell)) continue;
+        sourceCells.set(cell, along(cell % columns, Math.floor(cell / columns)) / waveSpeed);
+        sourceBoundaryCellCounts[edge]++;
+      }
+    }
     const entryProbeCells = [];
     const exitProbeCells = [];
-    const inwardDistance = (x, y) => {
-      const coordinate = direction.axis === "y" ? y : x;
-      return direction.sign > 0 ? coordinate : propagationSpan - 1 - coordinate;
-    };
-    const coordinateAt = distance => direction.sign > 0 ? distance : propagationSpan - 1 - distance;
-
-    for (let y = 1; y < state.rows - 1; y += 1) {
-      for (let x = 1; x < state.columns - 1; x += 1) {
-        const cell = y * state.columns + x;
-        if (state.solid[cell]) continue;
-        const distance = inwardDistance(x, y);
-        if (distance <= sourceDepthCells) {
-          sourceMask[cell] = 1;
-          sourceCells.push(cell);
-        }
-        if (!state.outside[cell]) continue;
-        if (distance === entryProbeDistanceCells) entryProbeCells.push(cell);
-        if (distance === exitProbeDistanceCells) exitProbeCells.push(cell);
+    for (let y = 1; y < rows - 1; y += 1) {
+      for (let x = 1; x < columns - 1; x += 1) {
+        const cell = y * columns + x;
+        if (state.solid[cell] || !state.outside[cell]) continue;
+        const distance = along(x, y);
+        if (Math.abs(distance - entryProbeDistanceCells) < 0.75) entryProbeCells.push(cell);
+        if (Math.abs(distance - exitProbeDistanceCells) < 0.75) exitProbeCells.push(cell);
       }
     }
 
     return {
-      ...direction,
-      propagationSpan,
-      transverseSpan,
-      sourceDepthCells,
-      sourceMask,
-      sourceCells,
-      entryProbeCells,
-      exitProbeCells,
-      entryProbeDistanceCells,
-      exitProbeDistanceCells,
-      entryProbeCoordinate: coordinateAt(entryProbeDistanceCells),
-      exitProbeCoordinate: coordinateAt(exitProbeDistanceCells)
+      ...orientation, propagationSpan, sourceEdges, sourceBoundaryCellCounts, sourceCells,
+      entryProbeCells, exitProbeCells, entryProbeDistanceCells, exitProbeDistanceCells,
+      totalSteps: Math.max(state.totalSteps, Math.ceil(propagationSpan / waveSpeed) + 150)
     };
+  }
+
+  function externalWaveSolver(state, driven) {
+    const active = Uint8Array.from(state.solid, value => Number(!value));
+    const source = driven ? Float64Array.from(state.boundaryFaces, value => Math.sqrt(value)) : undefined;
+    const damping = Float64Array.from(active, (_, index) => {
+      const x = index % state.columns, y = Math.floor(index / state.columns);
+      const edge = Math.min(x, y, state.columns - 1 - x, state.rows - 1 - y);
+      return 0.0018 + Core.clamp((10 - edge) / 10) ** 2 * 0.035;
+    });
+    return Kernels?.createWaveSolver?.({ ...state, active, source, damping, coefficient: 0.17, interior: true });
   }
 
   function stepExternalWave(state, sourceAtCell) {
@@ -1037,14 +1107,15 @@
         const index = y * state.columns + x;
         if (state.solid[index]) continue;
         const center = state.current[index];
-        const sample = (neighbor) => state.solid[neighbor] ? center : state.current[neighbor];
-        const laplacian = sample(index - 1) + sample(index + 1)
-          + sample(index - state.columns) + sample(index + state.columns) - 4 * center;
+        const north = index - state.columns;
+        const flux = (neighbor, aperture) => state.solid[neighbor] ? 0 : aperture * (state.current[neighbor] - center);
+        const laplacian = flux(index - 1, state.east[index - 1]) + flux(index + 1, state.east[index])
+          + flux(north, state.south[north]) + flux(index + state.columns, state.south[index]);
         const edge = Math.min(x, y, state.columns - 1 - x, state.rows - 1 - y);
         const damping = 0.0018 + Math.pow(Core.clamp((10 - edge) / 10), 2) * 0.035;
         const velocity = center - state.previous[index];
         next[index] = 2 * center - state.previous[index] + 0.17 * laplacian
-          - velocity * damping + sourceAtCell(state, index, x, y, nextStep);
+          - velocity * damping + (sourceAtCell?.(state, index, x, y, nextStep) ?? 0);
       }
     }
     state.next = state.previous;
@@ -1095,36 +1166,72 @@
     return metrics;
   }
 
-  function waveScatteringState(mask, w, h, seed, progress) {
+  function legendWaveProbe(state, legend, w, h) {
+    if (!legend) return { cells: [], solidCount: 0 };
+    const { columns, rows, solid, propagationVector } = state;
+    const dx = w / columns, dy = h / rows;
+    const horizontal = Math.abs(propagationVector.x) > Math.abs(propagationVector.y);
+    const plane = horizontal
+      ? propagationVector.x > 0 ? legend.left : legend.right
+      : propagationVector.y > 0 ? legend.top : legend.bottom;
+    const direction = Math.sign(horizontal ? propagationVector.x : propagationVector.y);
+    const spacing = horizontal ? dx : dy;
+    const cells = [];
+    let solidCount = 0;
+    for (let i = 0; i < solid.length; i++) {
+      const x = (i % columns + 0.5) * dx, y = (Math.floor(i / columns) + 0.5) * dy;
+      if (solid[i] && legend.contains(x, y)) solidCount++;
+      const along = horizontal ? y : x;
+      const minimum = (horizontal ? legend.top : legend.left) + legend.radius;
+      const maximum = (horizontal ? legend.bottom : legend.right) - legend.radius;
+      const distance = direction * (plane - (horizontal ? x : y));
+      if (!solid[i] && along >= minimum && along <= maximum
+        && distance >= spacing && distance <= 5 * spacing) cells.push(i);
+    }
+    return { cells, solidCount };
+  }
+
+  function waveScatteringState(mask, w, h, seed, progress, legend, legendLayout) {
     const key = `${seed}:${w}:${h}`;
-    if (!waveScatteringCache || waveScatteringCache.key !== key || progress < waveScatteringCache.progress) {
+    if (!waveScatteringCache || waveScatteringCache.key !== key || waveScatteringCache.mask !== mask
+      || progress < waveScatteringCache.progress) {
+      waveScatteringCache?.solver?.dispose();
       waveScatteringCache = {
-        ...createExternalWaveState(mask, w, h, key),
+        ...createExternalWaveState(mask, w, h, key, legend),
+        mask,
         entryProbeFirstStep: null,
         exitProbeFirstStep: null
       };
-      Object.assign(waveScatteringCache, configureIncidentWave(waveScatteringCache, seed));
+      Object.assign(waveScatteringCache, configureIncidentWave(waveScatteringCache, seed, w, h));
+      waveScatteringCache.legendProbe = legendWaveProbe(waveScatteringCache, legendLayout, w, h);
+      waveScatteringCache.solver = externalWaveSolver(waveScatteringCache, false);
     }
     const targetStep = Math.floor(Core.clamp(progress) * waveScatteringCache.totalSteps);
     while (waveScatteringCache.step < targetStep) {
-      stepExternalWave(waveScatteringCache, (state, index, x, y, nextStep) => {
-        if (!state.sourceMask[index]) return 0;
-        const first = (nextStep - 24) / 9;
-        const second = (nextStep - 450) / 22;
-        const source = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
+      if (waveScatteringCache.solver) {
+        waveScatteringCache.solver.advance(0);
+        waveScatteringCache.step++;
+      } else stepExternalWave(waveScatteringCache);
+      const current = waveScatteringCache.solver?.current() ?? waveScatteringCache.current;
+      // Phase the pressure along both upstream edges to launch one oblique
+      // front across their shared corner.
+      for (const [cell, delay] of waveScatteringCache.sourceCells) {
+        const time = waveScatteringCache.step - delay;
+        const first = (time - 24) / 9;
+        const second = (time - 450) / 22;
+        current[cell] = 0.16 * ((1 - 2 * first * first) * Math.exp(-first * first)
           + 0.8 * (1 - 2 * second * second) * Math.exp(-second * second));
-        const transverse = state.axis === "y" ? x : y;
-        return source * (0.94 + 0.06 * Math.sin(transverse / state.transverseSpan * TAU * 3));
-      });
+      }
       if (waveScatteringCache.entryProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.entryProbeCells) > 0.0005) {
+        && maximumOnCells(current, waveScatteringCache.entryProbeCells) > 0.0005) {
         waveScatteringCache.entryProbeFirstStep = waveScatteringCache.step;
       }
       if (waveScatteringCache.exitProbeFirstStep == null
-        && maximumOnCells(waveScatteringCache.current, waveScatteringCache.exitProbeCells) > 0.0005) {
+        && maximumOnCells(current, waveScatteringCache.exitProbeCells) > 0.0005) {
         waveScatteringCache.exitProbeFirstStep = waveScatteringCache.step;
       }
     }
+    waveScatteringCache.solver?.snapshot(waveScatteringCache);
     waveScatteringCache.progress = progress;
     return waveScatteringCache;
   }
@@ -1132,42 +1239,34 @@
   function drawWaveScattering(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "wavescattering");
-    const state = waveScatteringState(mask, w, h, seed, progress);
+    const state = waveScatteringState(env.obstacleMask, w, h, seed, progress, env.legendObstacle, env.legendLayout);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
     });
-    const directionLabel = `${state.incidentDirection[0].toUpperCase()}${state.incidentDirection.slice(1)}`;
+    const heading = state.headingDegrees.toFixed(0);
     const metrics = drawExternalWaveField(
       env,
       state,
-      `${directionLabel} pulses from ${state.sourceEdge} edge · rigid numeral scatterers`,
+      env.legendObstacle ? `Incident ${heading}° · legend reflects` : `Incident heading ${heading}°`,
       0.49
     );
     const secondsPerStep = 60 / state.totalSteps;
-    const sourceBoundaryCellCounts = Object.fromEntries(
-      CARDINAL_ORIENTATIONS.map(({ sourceEdge }) => [sourceEdge, sourceEdge === state.sourceEdge ? state.sourceCells.length : 0])
-    );
     simulationTelemetry.wavescattering = {
+      solverBackend: state.solver?.backend ?? "javascript",
       sourceKind: "edge-incident-ricker",
-      sourceLocalization: `${state.sourceEdge}-boundary-only`,
-      directionPolicy: "seeded-cardinal-edge-per-minute",
-      directionIndex: state.directionIndex,
+      sourceLocalization: "upstream-viewport-edges",
+      directionPolicy: "seeded-azimuth-per-minute",
       directionSelectionSeed: state.directionSelectionSeed,
-      incidentDirection: state.incidentDirection,
-      sourceEdge: state.sourceEdge,
-      propagationAxis: state.propagationAxis,
+      headingDegrees: state.headingDegrees,
+      sourceEdges: state.sourceEdges,
       propagationVector: state.propagationVector,
       propagationSpanCells: state.propagationSpan,
-      transverseSpanCells: state.transverseSpan,
-      sourceDepthCells: state.sourceDepthCells,
-      sourceCellCount: state.sourceCells.length,
-      sourceBoundaryCellCounts,
-      topBoundarySourceCellCount: sourceBoundaryCellCounts.top,
+      sourceDepthCells: 1,
+      sourceCellCount: state.sourceCells.size,
+      sourceBoundaryCellCounts: state.sourceBoundaryCellCounts,
+      topBoundarySourceCellCount: state.sourceBoundaryCellCounts.top,
       drivenDigitBoundaryCellCount: 0,
-      entryProbeAxis: state.axis === "y" ? "row" : "column",
-      entryProbeCoordinate: state.entryProbeCoordinate,
-      exitProbeCoordinate: state.exitProbeCoordinate,
       entryProbeDistanceCells: state.entryProbeDistanceCells,
       exitProbeDistanceCells: state.exitProbeDistanceCells,
       entryProbeCellCount: state.entryProbeCells.length,
@@ -1176,44 +1275,54 @@
       exitProbeFirstArrivalSeconds: state.exitProbeFirstStep == null ? null : state.exitProbeFirstStep * secondsPerStep,
       sourcePulseSteps: [24, 450],
       solidCellCount: state.solid.reduce((sum, value) => sum + value, 0),
+      legendSolidCellCount: state.legendProbe.solidCount,
+      legendUpstreamEnergy: state.legendProbe.cells.reduce((sum, i) => sum + state.current[i] ** 2, 0),
       boundaryEdgeCount: state.boundaryEdgeCount,
       filledFontOverlay: false,
       maximumPressure: metrics.maximum,
       energy: metrics.energy
     };
-    return `FDTD ACOUSTIC WAVE SCATTERING · SEEDED ${state.incidentDirection.toUpperCase()} RICKER FRONTS · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
+    return `FDTD ACOUSTIC WAVE SCATTERING · RICKER FRONTS AT ${heading}° · PASSIVE RIGID NUMERALS\nCONFORMING EXTERIOR MESH ${state.mesh.active.reduce((sum, value) => sum + value, 0)} CONTROL VOLUMES · t ${(progress * 60).toFixed(1)} s · |p|max ${metrics.maximum.toExponential(2)}`;
   }
 
   let drivenWaveCache = null;
 
-  function drivenWaveState(mask, w, h, seed, progress) {
+  function drivenWaveState(mask, w, h, seed, progress, legend) {
     const key = `${seed}:${w}:${h}`;
-    if (!drivenWaveCache || drivenWaveCache.key !== key || progress < drivenWaveCache.progress) {
+    if (!drivenWaveCache || drivenWaveCache.key !== key || drivenWaveCache.mask !== mask
+      || progress < drivenWaveCache.progress) {
+      drivenWaveCache?.solver?.dispose();
       drivenWaveCache = {
-        ...createExternalWaveState(mask, w, h, key),
+        ...createExternalWaveState(mask, w, h, key, legend),
+        mask,
         periodSteps: 36,
         nearProbeFirstStep: null,
         farProbeFirstStep: null
       };
+      drivenWaveCache.solver = externalWaveSolver(drivenWaveCache, true);
     }
     const targetStep = Math.floor(Core.clamp(progress) * drivenWaveCache.totalSteps);
     while (drivenWaveCache.step < targetStep) {
-      stepExternalWave(drivenWaveCache, (state, index, x, y, nextStep) => {
-        const faces = state.boundaryFaces[index];
-        if (!faces) return 0;
-        const rampPosition = Core.clamp(nextStep / 54);
-        const ramp = rampPosition * rampPosition * (3 - 2 * rampPosition);
-        return 0.018 * Math.sqrt(faces) * ramp * Math.sin(TAU * (nextStep - 1) / state.periodSteps);
-      });
+      const rampPosition = Core.clamp((drivenWaveCache.step + 1) / 54);
+      const amplitude = 0.018 * rampPosition ** 2 * (3 - 2 * rampPosition)
+        * Math.sin(TAU * drivenWaveCache.step / drivenWaveCache.periodSteps);
+      if (drivenWaveCache.solver) {
+        drivenWaveCache.solver.advance(amplitude);
+        drivenWaveCache.step++;
+      } else {
+        stepExternalWave(drivenWaveCache, (state, index) => Math.sqrt(state.boundaryFaces[index]) * amplitude);
+      }
+      const current = drivenWaveCache.solver?.current() ?? drivenWaveCache.current;
       if (drivenWaveCache.nearProbeFirstStep == null
-        && maximumOnCells(drivenWaveCache.current, drivenWaveCache.nearProbeCells) > 0.0002) {
+        && maximumOnCells(current, drivenWaveCache.nearProbeCells) > 0.0002) {
         drivenWaveCache.nearProbeFirstStep = drivenWaveCache.step;
       }
       if (drivenWaveCache.farProbeFirstStep == null
-        && maximumOnCells(drivenWaveCache.current, drivenWaveCache.farProbeCells) > 0.0002) {
+        && maximumOnCells(current, drivenWaveCache.farProbeCells) > 0.0002) {
         drivenWaveCache.farProbeFirstStep = drivenWaveCache.step;
       }
     }
+    drivenWaveCache.solver?.snapshot(drivenWaveCache);
     drivenWaveCache.progress = progress;
     return drivenWaveCache;
   }
@@ -1221,7 +1330,7 @@
   function drawDrivenWave(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "drivenwave");
-    const state = drivenWaveState(mask, w, h, seed, progress);
+    const state = drivenWaveState(env.obstacleMask, w, h, seed, progress, env.legendObstacle);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
@@ -1229,6 +1338,7 @@
     const metrics = drawExternalWaveField(env, state, "Vibrating numeral boundaries", 0.38);
     const secondsPerStep = 60 / state.totalSteps;
     simulationTelemetry.drivenwave = {
+      solverBackend: state.solver?.backend ?? "javascript",
       sourceKind: "vibrating-numeral-boundary",
       sourceLocalization: "numeral-boundaries-only",
       topBoundarySourceCellCount: 0,
@@ -1294,6 +1404,7 @@
   function reactionState(mask, w, h, seed, targetProgress) {
     const key = `${seed}:${w}:${h}`;
     if (!reactionCache || reactionCache.key !== key || targetProgress < reactionCache.progress) {
+      reactionCache?.solver?.dispose();
       const columns = mask.voxels ? 288 : 256;
       const rows = Math.max(Math.round(columns * 96 / 256), Math.round(columns * h / w));
       const grid = buildMaskGrid(mask, w, h, columns, rows);
@@ -1302,13 +1413,11 @@
       const refinement = columns / 256;
       const u = new Float32Array(grid.active.length);
       const v = new Float32Array(grid.active.length);
-      const activeIndices = [];
       for (let index = 0; index < grid.active.length; index += 1) {
         if (!grid.active[index]) continue;
         const noise = (seeded(seed, index, "fhn-background") - 0.5) * 0.012;
         u[index] = -1.2 + noise;
         v[index] = -0.625 + noise * 0.4;
-        activeIndices.push(index);
       }
       const components = connectedGridComponents(grid.active, grid.columns, grid.rows);
       const componentForCell = new Int16Array(grid.active.length);
@@ -1356,6 +1465,7 @@
         progress: 0,
         totalSteps: 1800
       };
+      reactionCache.solver = Kernels?.createReactionSolver?.({ ...reactionCache, diffusion: reactionCache.diffusionU });
     }
 
     const targetStep = Math.floor(Core.clamp(targetProgress) * reactionCache.totalSteps);
@@ -1367,33 +1477,45 @@
     const parameterB = 0.8;
     const dt = 0.12;
     while (reactionCache.step < targetStep) {
-      const nextU = new Float32Array(reactionCache.u.length);
-      const nextV = new Float32Array(reactionCache.v.length);
       const nextStep = reactionCache.step + 1;
-      for (let y = 0; y < cacheRows; y += 1) {
-        const north = y - 1;
-        const south = y + 1;
-        for (let x = 0; x < cacheColumns; x += 1) {
-          const west = x - 1;
-          const east = x + 1;
-          const index = y * cacheColumns + x;
-          if (!reactionCache.active[index]) continue;
-          const u = reactionCache.u[index];
-          const v = reactionCache.v[index];
-          const laplacianU = domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, west, y, u)
-            + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, east, y, u)
-            + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, north, u)
-            + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, south, u)
-            - 4 * u;
-          const componentIndex = reactionCache.componentForCell[index];
-          const componentState = reactionCache.componentStates[componentIndex];
-          const stimulating = nextStep >= componentState.stimulusStart
-            && nextStep <= componentState.stimulusUntil;
-          const externalCurrent = stimulating && componentState.stimulusCells.has(index) ? 2.25 : 0;
-          const du = diffusionU * laplacianU + u - (u * u * u) / 3 - v + externalCurrent;
-          const dv = epsilon * (u + parameterA - parameterB * v);
-          nextU[index] = Core.clamp(u + dt * du, -2.1, 2.1);
-          nextV[index] = Core.clamp(v + dt * dv, -1.5, 1.5);
+      let nextU, nextV;
+      if (reactionCache.solver) {
+        const sites = [];
+        for (const component of reactionCache.componentStates) {
+          if (nextStep >= component.stimulusStart && nextStep <= component.stimulusUntil) {
+            sites.push(...component.stimulusCells);
+          }
+        }
+        reactionCache.solver.setStimulus(sites);
+        nextU = reactionCache.solver.advance(2.25);
+      } else {
+        nextU = new Float32Array(reactionCache.u.length);
+        nextV = new Float32Array(reactionCache.v.length);
+        for (let y = 0; y < cacheRows; y += 1) {
+          const north = y - 1;
+          const south = y + 1;
+          for (let x = 0; x < cacheColumns; x += 1) {
+            const west = x - 1;
+            const east = x + 1;
+            const index = y * cacheColumns + x;
+            if (!reactionCache.active[index]) continue;
+            const u = reactionCache.u[index];
+            const v = reactionCache.v[index];
+            const laplacianU = domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, west, y, u)
+              + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, east, y, u)
+              + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, north, u)
+              + domainNeighbor(reactionCache.u, reactionCache.active, cacheColumns, cacheRows, x, south, u)
+              - 4 * u;
+            const componentIndex = reactionCache.componentForCell[index];
+            const componentState = reactionCache.componentStates[componentIndex];
+            const stimulating = nextStep >= componentState.stimulusStart
+              && nextStep <= componentState.stimulusUntil;
+            const externalCurrent = stimulating && componentState.stimulusCells.has(index) ? 2.25 : 0;
+            const du = diffusionU * laplacianU + u - (u * u * u) / 3 - v + externalCurrent;
+            const dv = epsilon * (u + parameterA - parameterB * v);
+            nextU[index] = Core.clamp(u + dt * du, -2.1, 2.1);
+            nextV[index] = Core.clamp(v + dt * dv, -1.5, 1.5);
+          }
         }
       }
       const activity = reactionCache.componentStates.map((componentState) => {
@@ -1451,10 +1573,13 @@
           otherActive: activity.some((entry, index) => index !== componentIndex && entry.activeCount > 0)
         });
       }
-      reactionCache.u = nextU;
-      reactionCache.v = nextV;
+      if (!reactionCache.solver) {
+        reactionCache.u = nextU;
+        reactionCache.v = nextV;
+      }
       reactionCache.step += 1;
     }
+    reactionCache.solver?.snapshot();
     reactionCache.progress = targetProgress;
     return reactionCache;
   }
@@ -1491,6 +1616,7 @@
     }
     paintFieldLayer(ctx, reactionLayer, w, h, state.mesh);
     simulationTelemetry.reaction = {
+      solverBackend: state.solver?.backend ?? "javascript",
       componentActiveCounts: state.componentStates.map((component) => component.activeCount),
       restartCounts: state.componentStates.map((component) => component.restartCount),
       restartEvents: state.restartEvents.slice()
@@ -1750,7 +1876,7 @@
   function drawTuringField(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "turingfield");
-    const state = turingState(mask, w, h, seed, progress, true);
+    const state = turingState(env.obstacleMask, w, h, seed, progress, true);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh,
       edgeWidth: wallLineWidth,
@@ -1822,11 +1948,20 @@
 
   let reactionFieldCache = null;
 
-  function reactionFieldState(mask, w, h, seed, progress) {
+  function reactionFieldState(mask, w, h, seed, progress, legend) {
     const columns = 160;
     const rows = Math.max(80, Math.round(columns * h / w));
+    const dx = w / columns, dy = h / rows;
+    const legendCell = (cell, margin = 0) => {
+      if (!legend) return false;
+      const x = (cell % columns + 0.5) * dx, y = (Math.floor(cell / columns) + 0.5) * dy;
+      if (!margin) return legend.contains(x, y);
+      return x + dx >= legend.left && x - dx <= legend.right
+        && y + dy >= legend.top && y - dy <= legend.bottom;
+    };
     const key = `${seed}:${w}:${h}:${columns}:${rows}`;
     if (!reactionFieldCache || reactionFieldCache.key !== key || progress < reactionFieldCache.progress) {
+      reactionFieldCache?.solver?.dispose();
       const mesh = NumeralGeometry.conformingGrid(mask.contours, w, h, columns, rows, true);
       const active = mesh.active.slice();
       const solid = Uint8Array.from(active, value => Number(!value));
@@ -1858,7 +1993,7 @@
           u[cell] = -1.2 + noise;
           v[cell] = -0.625 + noise * 0.4;
         }
-        numeralSolid[cell] = solid[cell] ? 1 : 0;
+        numeralSolid[cell] = solid[cell] && !legendCell(cell) ? 1 : 0;
       }
       const exteriorComponents = connectedGridComponents(active, columns, rows)
         .filter((cells) => cells.some((cell) => {
@@ -1874,7 +2009,7 @@
       distanceToNumeral.fill(-1);
       const distanceQueue = [];
       for (let cell = 0; cell < mesh.boundary.length; cell++) {
-        if (!mesh.boundary[cell] || !exterior[cell]) continue;
+        if (!mesh.boundary[cell] || !exterior[cell] || legendCell(cell, 1)) continue;
         distanceToNumeral[cell] = 1;
         distanceQueue.push(cell);
       }
@@ -1903,30 +2038,30 @@
         }
       }
 
+      const seedOffsets = [];
+      for (let y = -2; y <= 2; y += 1) {
+        for (let x = -2; x <= 2; x += 1) {
+          if (Math.hypot(x, y) <= 2.2) seedOffsets.push(y * columns + x);
+        }
+      }
       const seedCandidates = [];
       const edgeClearance = 4;
-      // The distance band keeps the full source disk clear of solid and
-      // close enough for the expanding front to meet a glyph early.
+      // Select a complete source disk, even when the nearby wall is the
+      // legend rather than one of the numerals used to measure distance.
       for (let y = edgeClearance; y < rows - edgeClearance; y += 1) {
         for (let x = edgeClearance; x < columns - edgeClearance; x += 1) {
           const cell = y * columns + x;
           const distance = distanceToNumeral[cell];
-          if (exterior[cell] && distance >= 3 && distance <= 7) seedCandidates.push(cell);
+          if (distance >= 3 && distance <= 7 && seedOffsets.every(offset => exterior[cell + offset])) {
+            seedCandidates.push(cell);
+          }
         }
       }
       const selection = Math.floor(seeded(seed, 0, "external-fhn-source-position") * seedCandidates.length);
       const seedCell = seedCandidates[selection] ?? -1;
       const source = new Uint8Array(active.length);
       if (seedCell >= 0) {
-        const seedX = seedCell % columns;
-        const seedY = Math.floor(seedCell / columns);
-        for (let y = seedY - 2; y <= seedY + 2; y += 1) {
-          for (let x = seedX - 2; x <= seedX + 2; x += 1) {
-            if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
-            const cell = y * columns + x;
-            if (exterior[cell] && Math.hypot(x - seedX, y - seedY) <= 2.2) source[cell] = 1;
-          }
-        }
+        for (const offset of seedOffsets) source[seedCell + offset] = 1;
       }
       const interactionCells = [];
       for (let cell = 0; cell < exterior.length; cell += 1) {
@@ -1939,38 +2074,45 @@
         interactionCells, firstInteractionStep: null,
         totalSteps: 1200, step: 0, progress: 0
       };
+      reactionFieldCache.solver = Kernels?.createReactionSolver?.({ ...reactionFieldCache, diffusion: 0.55 });
+      reactionFieldCache.solver?.setStimulus(seedCell < 0 ? [] : seedOffsets.map(offset => seedCell + offset));
     }
     const targetStep = Math.floor(Core.clamp(progress) * reactionFieldCache.totalSteps);
     while (reactionFieldCache.step < targetStep) {
-      const nextU = new Float32Array(reactionFieldCache.u.length);
-      const nextV = new Float32Array(reactionFieldCache.v.length);
       const nextStep = reactionFieldCache.step + 1;
-      for (let y = 0; y < reactionFieldCache.rows; y += 1) {
-        for (let x = 0; x < reactionFieldCache.columns; x += 1) {
-          const index = y * reactionFieldCache.columns + x;
-          if (!reactionFieldCache.active[index]) continue;
-          const u = reactionFieldCache.u[index];
-          const v = reactionFieldCache.v[index];
-          const laplacian = domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x - 1, y, u)
-            + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x + 1, y, u)
-            + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y - 1, u)
-            + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y + 1, u)
-            - 4 * u;
-          const externalCurrent = nextStep <= 28 && reactionFieldCache.source[index] ? 2.2 : 0;
-          const du = 0.55 * laplacian + u - u * u * u / 3 - v + externalCurrent;
-          const dv = 0.08 * (u + 0.7 - 0.8 * v);
-          nextU[index] = Core.clamp(u + 0.12 * du, -2.1, 2.1);
-          nextV[index] = Core.clamp(v + 0.12 * dv, -1.5, 1.5);
+      let nextU;
+      if (reactionFieldCache.solver) nextU = reactionFieldCache.solver.advance(nextStep <= 28 ? 2.2 : 0);
+      else {
+        nextU = new Float32Array(reactionFieldCache.u.length);
+        const nextV = new Float32Array(reactionFieldCache.v.length);
+        for (let y = 0; y < reactionFieldCache.rows; y += 1) {
+          for (let x = 0; x < reactionFieldCache.columns; x += 1) {
+            const index = y * reactionFieldCache.columns + x;
+            if (!reactionFieldCache.active[index]) continue;
+            const u = reactionFieldCache.u[index];
+            const v = reactionFieldCache.v[index];
+            const laplacian = domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x - 1, y, u)
+              + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x + 1, y, u)
+              + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y - 1, u)
+              + domainNeighbor(reactionFieldCache.u, reactionFieldCache.active, reactionFieldCache.columns, reactionFieldCache.rows, x, y + 1, u)
+              - 4 * u;
+            const externalCurrent = nextStep <= 28 && reactionFieldCache.source[index] ? 2.2 : 0;
+            const du = 0.55 * laplacian + u - u * u * u / 3 - v + externalCurrent;
+            const dv = 0.08 * (u + 0.7 - 0.8 * v);
+            nextU[index] = Core.clamp(u + 0.12 * du, -2.1, 2.1);
+            nextV[index] = Core.clamp(v + 0.12 * dv, -1.5, 1.5);
+          }
         }
+        reactionFieldCache.u = nextU;
+        reactionFieldCache.v = nextV;
       }
-      reactionFieldCache.u = nextU;
-      reactionFieldCache.v = nextV;
       if (reactionFieldCache.firstInteractionStep == null
         && reactionFieldCache.interactionCells.some((cell) => nextU[cell] > -0.35)) {
         reactionFieldCache.firstInteractionStep = nextStep;
       }
       reactionFieldCache.step += 1;
     }
+    reactionFieldCache.solver?.snapshot();
     reactionFieldCache.progress = progress;
     return reactionFieldCache;
   }
@@ -1978,7 +2120,7 @@
   function drawReactionField(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "reactionfield");
-    const state = reactionFieldState(mask, w, h, seed, progress);
+    const state = reactionFieldState(env.obstacleMask, w, h, seed, progress, env.legendObstacle);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
@@ -2018,6 +2160,7 @@
     const seedX = state.seedCell >= 0 ? state.seedCell % state.columns : -1;
     const seedY = state.seedCell >= 0 ? Math.floor(state.seedCell / state.columns) : -1;
     simulationTelemetry.reactionfield = {
+      solverBackend: state.solver?.backend ?? "javascript",
       seedCell: state.seedCell,
       seedXNormalized: seedX >= 0 ? (seedX + 0.5) / state.columns : null,
       seedYNormalized: seedY >= 0 ? (seedY + 0.5) / state.rows : null,
@@ -2063,20 +2206,19 @@
     const minimumMagnitude = 0.002;
     const cellAt = (x, y) => Math.min(state.rows - 1, Math.floor(y / cellHeight)) * state.columns
       + Math.min(state.columns - 1, Math.floor(x / cellWidth));
-    const segments = [[seed]];
-    let points = segments[0];
+    const points = [seed];
     let { x, y } = seed;
     let previousCell = -1;
     for (let step = 0; step < maxSteps; step += 1) {
       const first = sampleVector(x, y);
-      if (!first) return { segments, outlet: "unavailable" };
+      if (!first) return { points, outlet: "unavailable" };
       const magnitude = Math.hypot(first.x, first.y);
-      if (magnitude < minimumMagnitude) return { segments, outlet: "slow" };
+      if (magnitude < minimumMagnitude) return { points, outlet: "slow" };
       const cell = cellAt(x, y);
       if (cell !== previousCell) {
         const direction = Math.abs(first.x) > Math.abs(first.y) ? Number(first.x > 0) : 2 + Number(first.y > 0);
         const index = cell * 4 + direction;
-        if (visits[index] === visitId) return { segments, outlet: "recirculation" };
+        if (visits[index] === visitId) return { points, outlet: "recirculation" };
         visits[index] = visitId;
         previousCell = cell;
       }
@@ -2088,7 +2230,7 @@
         if (state.solid[cellAt(midX, midY)]) continue;
         const velocity = sampleVector(midX, midY) || first;
         const speed = Math.hypot(velocity.x, velocity.y);
-        if (speed < minimumMagnitude) return { segments, outlet: "slow" };
+        if (speed < minimumMagnitude) return { points, outlet: "slow" };
         const dx = length * velocity.x / speed;
         const dy = length * velocity.y / speed;
         const xExit = dx > 0 ? (w - x) / dx : dx < 0 ? -x / dx : Infinity;
@@ -2112,27 +2254,15 @@
         }
         const edge = scale === 1 ? null
           : xExit < yExit ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top");
-        const wraps = (state.periodicX && (edge === "left" || edge === "right"))
-          || (state.periodicY && (edge === "top" || edge === "bottom"));
-        next = { x: toX, y: toY, outlet: wraps ? null : edge, wrapEdge: wraps ? edge : null };
+        next = { x: toX, y: toY, outlet: edge };
         break;
       }
-      if (!next) return { segments, outlet: "wall" };
+      if (!next) return { points, outlet: "wall" };
       ({ x, y } = next);
       points.push({ x, y });
-      if (next.outlet) return { segments, outlet: next.outlet };
-      if (next.wrapEdge) {
-        const epsilon = 1e-6 * Math.min(cellWidth, cellHeight);
-        if (next.wrapEdge === "left") x = w - epsilon;
-        if (next.wrapEdge === "right") x = epsilon;
-        if (next.wrapEdge === "top") y = h - epsilon;
-        if (next.wrapEdge === "bottom") y = epsilon;
-        points = [{ x, y }];
-        segments.push(points);
-        previousCell = -1;
-      }
+      if (next.outlet) return { points, outlet: next.outlet };
     }
-    return { segments, outlet: "budget" };
+    return { points, outlet: "budget" };
   }
 
   let aeroCache = null;
@@ -2186,16 +2316,8 @@
         const cell = y * state.columns + x;
         if (!options.isFluid(cell)) continue;
         for (let direction = 0; direction < 9; direction += 1) {
-          let nextX = x + LBM_EX[direction];
-          let nextY = y + LBM_EY[direction];
-          if (options.periodicX) {
-            if (nextX < 0) nextX = state.columns - 1;
-            if (nextX >= state.columns) nextX = 0;
-          }
-          if (options.periodicY) {
-            if (nextY < 0) nextY = state.rows - 1;
-            if (nextY >= state.rows) nextY = 0;
-          }
+          const nextX = x + LBM_EX[direction];
+          const nextY = y + LBM_EY[direction];
           const outside = nextX < 0 || nextX >= state.columns || nextY < 0 || nextY >= state.rows;
           if (outside && options.openBoundary?.(x, y, direction)) continue;
           if (outside) {
@@ -2216,7 +2338,7 @@
     state.populations = next;
   }
 
-  function sampleLbmVelocity(state, x, y, w, h, isFluid, periodicX = false, periodicY = false) {
+  function sampleLbmVelocity(state, x, y, w, h, isFluid) {
     const gx = x / w * state.columns - 0.5;
     const gy = y / h * state.rows - 0.5;
     const x0 = Math.floor(gx);
@@ -2228,20 +2350,9 @@
     let weightSum = 0;
     for (let oy = 0; oy <= 1; oy += 1) {
       for (let ox = 0; ox <= 1; ox += 1) {
-        let sx = x0 + ox;
-        let sy = y0 + oy;
-        if (periodicX) {
-          if (sx < 0) sx = state.columns - 1;
-          if (sx >= state.columns) sx = 0;
-        } else if (sx < 0 || sx >= state.columns) {
-          continue;
-        }
-        if (periodicY) {
-          if (sy < 0) sy = state.rows - 1;
-          if (sy >= state.rows) sy = 0;
-        } else if (sy < 0 || sy >= state.rows) {
-          continue;
-        }
+        const sx = x0 + ox;
+        const sy = y0 + oy;
+        if (sx < 0 || sx >= state.columns || sy < 0 || sy >= state.rows) continue;
         const cell = sy * state.columns + sx;
         if (!isFluid(cell)) continue;
         const weight = (ox ? tx : 1 - tx) * (oy ? ty : 1 - ty);
@@ -2276,26 +2387,41 @@
     return offset * columns + columns - 1 - inset;
   }
 
-  function cellIsOnEdge(x, y, edge, columns, rows) {
-    if (edge === "top") return y === 0;
-    if (edge === "bottom") return y === rows - 1;
-    if (edge === "left") return x === 0;
-    return x === columns - 1;
+  function aerodynamicBoundaries(columns, rows, vector) {
+    const inletEdges = upstreamEdges(vector);
+    const outletEdges = upstreamEdges({ x: -vector.x, y: -vector.y });
+    const inlet = new Uint8Array(columns * rows);
+    const open = new Uint8Array(inlet.length);
+    const outletSources = new Int32Array(inlet.length).fill(-1);
+    const inletCells = [], outletCells = [];
+    for (const edge of [...inletEdges, ...Object.keys(EDGE_NORMALS).filter(edge => !inletEdges.includes(edge))]) {
+      const span = EDGE_NORMALS[edge][1] ? columns : rows;
+      for (let offset = 0; offset < span; offset++) {
+        const cell = edgeCell(edge, offset, 0, columns, rows);
+        if (open[cell]) continue;
+        open[cell] = 1;
+        if (inletEdges.includes(edge)) {
+          inlet[cell] = 1;
+          inletCells.push(cell);
+        } else {
+          const x = Core.clamp(cell % columns, 1, columns - 2);
+          const y = Core.clamp(Math.floor(cell / columns), 1, rows - 2);
+          outletSources[cell] = y * columns + x;
+          outletCells.push(cell);
+        }
+      }
+    }
+    return { inletEdges, outletEdges, inlet, open, outletSources, inletCells, outletCells };
   }
 
-  const edgeCode = edge => ({ top: 0, right: 1, bottom: 2, left: 3 })[edge];
-
   function aerodynamicInletVelocity(state, x, y, ramp, speed) {
-    const transverse = state.axis === "y" ? x / state.columns : y / state.rows;
+    const { x: dx, y: dy } = state.latticeVector;
+    const transverse = (dy * x - dx * y) / Math.hypot(state.columns, state.rows);
     const perturbation = ramp * (
       0.0045 * Math.sin(transverse * TAU * 3 + state.step * 0.035)
         + 0.002 * Math.sin(transverse * TAU * 7 - state.step * 0.019)
     );
-    const tangent = { x: state.propagationVector.y, y: -state.propagationVector.x };
-    return {
-      x: state.propagationVector.x * speed + tangent.x * perturbation,
-      y: state.propagationVector.y * speed + tangent.y * perturbation
-    };
+    return { x: dx * speed + dy * perturbation, y: dy * speed - dx * perturbation };
   }
 
   function aerodynamicsState(mask, w, h, seed, progress) {
@@ -2306,12 +2432,8 @@
       aeroCache?.rustLbm?.dispose?.();
       const cellCount = columns * rows;
       const { solid, mesh } = buildExteriorGrid(mask, w, h, columns, rows);
-      const orientation = seededCardinalOrientation(seed, "external-flow-direction");
-      const transverseSpan = orientation.axis === "y" ? columns : rows;
-      const inletCells = Array.from({ length: transverseSpan }, (_, offset) =>
-        edgeCell(orientation.sourceEdge, offset, 0, columns, rows));
-      const outletCells = Array.from({ length: transverseSpan }, (_, offset) =>
-        edgeCell(orientation.oppositeEdge, offset, 0, columns, rows));
+      const orientation = latticeOrientation(seed, "external-flow-direction", columns, rows, w, h);
+      const boundaries = aerodynamicBoundaries(columns, rows, orientation.latticeVector);
       const populations = new Float32Array(cellCount * 9);
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
@@ -2328,14 +2450,7 @@
         solid,
         mesh,
         ...orientation,
-        inletEdge: orientation.sourceEdge,
-        outletEdge: orientation.oppositeEdge,
-        flowDirection: orientation.direction,
-        transverseSpan,
-        periodicX: orientation.axis === "y",
-        periodicY: orientation.axis === "x",
-        inletCells,
-        outletCells,
+        ...boundaries,
         streamlineVisits: new Uint8Array(4 * cellCount),
         populations,
         nextPopulations: new Float32Array(populations.length),
@@ -2347,7 +2462,7 @@
         progress: 0,
         inletVelocity: 0
       };
-      aeroCache.rustLbm = Kernels?.createExternalLbm?.(populations, solid) ?? null;
+      aeroCache.rustLbm = Kernels?.createExternalLbm?.(populations, solid, boundaries) ?? null;
     }
 
     const targetStep = Math.floor(Core.clamp(progress) * 900);
@@ -2357,9 +2472,7 @@
       aeroCache.rustLbm.advance({
         columns, rows, startStep: aeroCache.step, steps, relaxationTime,
         maximumInletVelocity: 0.07,
-        inletEdge: edgeCode(aeroCache.inletEdge), outletEdge: edgeCode(aeroCache.outletEdge),
-        propagationX: aeroCache.propagationVector.x, propagationY: aeroCache.propagationVector.y,
-        periodicX: aeroCache.periodicX, periodicY: aeroCache.periodicY
+        propagationX: aeroCache.latticeVector.x, propagationY: aeroCache.latticeVector.y
       });
       aeroCache.velocityX = aeroCache.rustLbm.velocityX;
       aeroCache.velocityY = aeroCache.rustLbm.velocityY;
@@ -2374,35 +2487,23 @@
       advanceLbm(aeroCache, {
         relaxationTime,
         isFluid: (cell) => !aeroCache.solid[cell],
-        periodicX: aeroCache.periodicX,
-        periodicY: aeroCache.periodicY,
-        openBoundary: (x, y) => cellIsOnEdge(
-          x, y, aeroCache.inletEdge, aeroCache.columns, aeroCache.rows
-        ) || cellIsOnEdge(x, y, aeroCache.outletEdge, aeroCache.columns, aeroCache.rows),
-        velocityOverride: (x, y) => {
-          if (!cellIsOnEdge(x, y, aeroCache.inletEdge, aeroCache.columns, aeroCache.rows)) return null;
+        openBoundary: (x, y) => aeroCache.open[y * columns + x],
+        velocityOverride: (x, y, cell) => {
+          if (!aeroCache.inlet[cell]) return null;
           return { ...aerodynamicInletVelocity(aeroCache, x, y, ramp, inletVelocity), density: 1 };
         },
         applyBoundaries: (next) => {
-          for (let offset = 0; offset < aeroCache.transverseSpan; offset += 1) {
-            const inletCell = edgeCell(
-              aeroCache.inletEdge, offset, 0, aeroCache.columns, aeroCache.rows
-            );
+          for (const inletCell of aeroCache.inletCells) {
             const inletX = inletCell % aeroCache.columns;
             const inletY = Math.floor(inletCell / aeroCache.columns);
             const velocity = aerodynamicInletVelocity(aeroCache, inletX, inletY, ramp, inletVelocity);
             for (let direction = 0; direction < 9; direction += 1) {
               next[inletCell * 9 + direction] = lbmEquilibrium(direction, 1, velocity.x, velocity.y);
             }
-            const outletCell = edgeCell(
-              aeroCache.outletEdge, offset, 0, aeroCache.columns, aeroCache.rows
-            );
-            const sourceCell = edgeCell(
-              aeroCache.outletEdge, offset, 1, aeroCache.columns, aeroCache.rows
-            );
-            for (let direction = 0; direction < 9; direction += 1) {
-              next[outletCell * 9 + direction] = next[sourceCell * 9 + direction];
-            }
+          }
+          for (const outletCell of aeroCache.outletCells) {
+            const source = aeroCache.outletSources[outletCell] * 9;
+            next.copyWithin(outletCell * 9, source, source + 9);
           }
         }
       });
@@ -2414,7 +2515,7 @@
 
   function drawAerodynamics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
-    const state = aerodynamicsState(mask, w, h, seed, progress);
+    const state = aerodynamicsState(env.obstacleMask, w, h, seed, progress);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth, steadyEdge: true,
       rim: env.sharedRim ? COLORS.outline : null
@@ -2428,7 +2529,7 @@
     const swirlLimit = 0.035;
     env.legend = signedLegend("Vorticity (lattice)", swirlLimit,
       [[0, rgba(COLORS.rampLow, 0.5)], [0.5, rgba(COLORS.rampNeutral, 0.05)], [1, rgba(COLORS.rampHigh, 0.54)]],
-      `${state.inletEdge.toUpperCase()} → ${state.outletEdge.toUpperCase()} flow · Speed also brightens the field`);
+      `Heading ${state.headingDegrees.toFixed(0)}° · brightness shows speed`);
     prepareScene(env, "aerodynamics");
 
     const neutral = rgbChannels(COLORS.rampNeutral);
@@ -2436,19 +2537,14 @@
     const negative = rgbChannels(COLORS.rampLow);
     const { canvas: fieldCanvas, context: fieldContext, image } = lbmRaster(state);
     ctx.save();
-    const firstRow = state.periodicY ? 0 : 1;
-    const lastRow = state.periodicY ? state.rows : state.rows - 1;
-    const firstColumn = state.periodicX ? 0 : 1;
-    const lastColumn = state.periodicX ? state.columns : state.columns - 1;
-    for (let y = firstRow; y < lastRow; y += 1) {
-      const row = y * state.columns;
-      for (let x = firstColumn; x < lastColumn; x += 1) {
-        const cell = row + x;
+    for (let y = 1; y < state.rows - 1; y += 1) {
+      for (let x = 1; x < state.columns - 1; x += 1) {
+        const cell = y * state.columns + x;
         if (state.solid[cell]) continue;
-        const west = row + (state.periodicX ? (x + state.columns - 1) % state.columns : x - 1);
-        const east = row + (state.periodicX ? (x + 1) % state.columns : x + 1);
-        const north = (state.periodicY ? (y + state.rows - 1) % state.rows : y - 1) * state.columns + x;
-        const south = (state.periodicY ? (y + 1) % state.rows : y + 1) * state.columns + x;
+        const west = cell - 1;
+        const east = cell + 1;
+        const north = cell - state.columns;
+        const south = cell + state.columns;
         const vorticity = 0.5 * ((state.velocityY[east] - state.velocityY[west])
           - (state.velocityX[south] - state.velocityX[north]));
         maximumVorticity = Math.max(maximumVorticity, Math.abs(vorticity));
@@ -2468,19 +2564,20 @@
     if (!env.sharedRim && !env.edgeContinuity) {
       strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.38));
     }
+    const { x: dx, y: dy } = state.propagationVector;
+    const verticalFlux = Math.abs(dy) * w, horizontalFlux = Math.abs(dx) * h;
     const streamlineSeeds = Array.from({ length: 27 }, (_, index) => {
-      const transverse = (index + 0.5) / 27;
-      if (state.inletEdge === "top") return { x: transverse * w, y: 2 };
-      if (state.inletEdge === "bottom") return { x: transverse * w, y: h - 2 };
-      if (state.inletEdge === "left") return { x: 2, y: transverse * h };
-      return { x: w - 2, y: transverse * h };
+      const flux = (index + 0.5) / 27 * (verticalFlux + horizontalFlux);
+      return flux < verticalFlux ? { x: w * flux / verticalFlux, y: dy > 0 ? 2 : h - 2 }
+        : { x: dx > 0 ? 2 : w - 2, y: h * (flux - verticalFlux) / horizontalFlux };
     });
-    const sampleVelocity = (x, y) => sampleLbmVelocity(
-      state, x, y, w, h, (cell) => !state.solid[cell], state.periodicX, state.periodicY
-    );
+    const sampleVelocity = (x, y) => {
+      const velocity = sampleLbmVelocity(state, x, y, w, h, cell => !state.solid[cell]);
+      return velocity && { x: velocity.x * cellWidth, y: velocity.y * cellHeight };
+    };
     const endings = { bottom: 0, top: 0, left: 0, right: 0, wall: 0, slow: 0, recirculation: 0, unavailable: 0, budget: 0 };
     state.streamlineVisits.fill(0);
-    NumeralGeometry.trace(ctx, mask.contours, w, h, true);
+    NumeralGeometry.trace(ctx, env.obstacleMask.contours, w, h, true);
     ctx.clip("evenodd");
     ctx.lineWidth = 0.8;
     ctx.lineCap = "round";
@@ -2490,33 +2587,29 @@
         { w, h, cellWidth, cellHeight }, state.streamlineVisits, index + 1);
       endings[result.outlet] += 1;
       ctx.strokeStyle = index % 6 === 0 ? rgba(COLORS.rampNeutral, 0.42) : rgba(COLORS.paper, 0.16);
-      for (const segment of result.segments) {
-        if (segment.length < 3) continue;
-        ctx.beginPath();
-        ctx.moveTo(segment[0].x, segment[0].y);
-        for (let point = 1; point < segment.length - 1; point += 1) {
-          const midpointX = (segment[point].x + segment[point + 1].x) * 0.5;
-          const midpointY = (segment[point].y + segment[point + 1].y) * 0.5;
-          ctx.quadraticCurveTo(segment[point].x, segment[point].y, midpointX, midpointY);
-        }
-        const last = segment[segment.length - 1];
-        ctx.lineTo(last.x, last.y);
-        ctx.stroke();
+      const { points } = result;
+      if (points.length < 3) continue;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let point = 1; point < points.length - 1; point += 1) {
+        const midpointX = (points[point].x + points[point + 1].x) * 0.5;
+        const midpointY = (points[point].y + points[point + 1].y) * 0.5;
+        ctx.quadraticCurveTo(points[point].x, points[point].y, midpointX, midpointY);
       }
+      const last = points.at(-1);
+      ctx.lineTo(last.x, last.y);
+      ctx.stroke();
     }
     const meanNormalVelocity = (cells) => cells.reduce((sum, cell) => sum
-      + state.velocityX[cell] * state.propagationVector.x
-      + state.velocityY[cell] * state.propagationVector.y, 0) / Math.max(1, cells.length);
+      + state.velocityX[cell] * state.latticeVector.x
+      + state.velocityY[cell] * state.latticeVector.y, 0) / Math.max(1, cells.length);
     simulationTelemetry.aerodynamics = {
-      directionPolicy: "seeded-cardinal-edge-per-minute",
-      directionIndex: state.directionIndex,
-      directionSelectionSeed: state.orientationSelectionSeed,
-      flowDirection: state.flowDirection,
-      inletEdge: state.inletEdge,
-      outletEdge: state.outletEdge,
-      propagationAxis: state.propagationAxis,
+      directionPolicy: "seeded-azimuth-per-minute",
+      directionSelectionSeed: state.directionSelectionSeed,
+      headingDegrees: state.headingDegrees,
+      inletEdges: state.inletEdges,
+      outletEdges: state.outletEdges,
       propagationVector: state.propagationVector,
-      periodicAxes: { x: state.periodicX, y: state.periodicY },
       inletProbeCellCount: state.inletCells.length,
       outletProbeCellCount: state.outletCells.length,
       inletMeanNormalVelocity: meanNormalVelocity(state.inletCells),
@@ -2527,7 +2620,7 @@
       solverBackend: state.rustLbm?.backend ?? "javascript"
     };
     ctx.restore();
-    return `D2Q9 LATTICE–BOLTZMANN · ${state.inletEdge.toUpperCase()} → ${state.outletEdge.toUpperCase()} · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
+    return `D2Q9 LATTICE–BOLTZMANN · FLOW HEADING ${state.headingDegrees.toFixed(0)}° · NO-SLIP NUMERALS\nRe ${reynolds.toFixed(0)} · UIN ${(state.inletVelocity * 28).toFixed(2)} m/s · |ω|max ${maximumVorticity.toFixed(3)}`;
   }
 
   function manifoldWalls(active, columns, rows, cellWidth, cellHeight) {
@@ -2791,6 +2884,18 @@
       wall.numeralPath = contourPath(mask.contours);
       const flowMesh = NumeralGeometry.withGridRegion(grid.mesh, manifoldCells);
       wall.domainPath = NumeralGeometry.meshPath(flowMesh);
+      const insideNumeral = NumeralGeometry.prepareContains(mask.contours);
+      const insideFluid = (x, y) => {
+        const column = Math.floor(x / flowMesh.cellWidth);
+        const row = Math.floor(Math.min(h - 1e-7, Math.max(0, y)) / flowMesh.cellHeight);
+        return column >= 0 && column < columns
+          && (flowMesh.full[row * columns + column] || insideNumeral(x, y));
+      };
+      const lineClearance = 0.85;
+      wall.containsStreamline = (x, y) => insideFluid(x, y)
+        && insideFluid(x + lineClearance, y) && insideFluid(x - lineClearance, y)
+        && insideFluid(x, y + lineClearance) && insideFluid(x, y - lineClearance);
+
       wall.outsideManifoldPath = new Path2D();
       wall.outsideManifoldPath.rect(-1, -1, w + 2, h + 2);
       wall.outsideManifoldPath.addPath(wall.fluidPath);
@@ -2880,7 +2985,6 @@
       advanceLbm(internalFlowCache, {
         relaxationTime,
         isFluid: (cell) => Boolean(internalFlowCache.active[cell]),
-        periodicX: false,
         openBoundary: (x, y) => (y === 0 && internalFlowCache.inlet[x])
           || (y === rows - 1 && internalFlowCache.outlet[y * columns + x]),
         velocityOverride: (_x, _y, cell) => {
@@ -3065,6 +3169,7 @@
         width: w,
         height: h,
         stepSize: 2.1,
+        contains: wall.containsStreamline,
         maximumSteps: Math.ceil(3 * (w + h) / 2.1),
         minimumMagnitude: 0.00035,
         lineWidth: 1.15,
@@ -3624,6 +3729,11 @@
   }
 
   function relaxMechanicalState(state, iterations) {
+    if (state.relaxationSolver) {
+      state.relaxationSolver.relax(iterations);
+      state.solverBackend = state.relaxationSolver.backend;
+      return;
+    }
     for (let iteration = 0; iteration < iterations; iteration += 1) {
       for (const bond of state.bonds) {
         if (!state.loaded.has(bond.component) || bond.damage >= 0.999) continue;
@@ -3672,6 +3782,14 @@
       enforceMechanicalConstraints(state);
     };
 
+    const finish = (stoppingNorm2, residualNorm2) => {
+      applyDisplacement();
+      reference.set(displacement);
+      state.fractureReferenceStrain = state.endStrain;
+      state.fractureWarmStartStrain = state.endStrain;
+      state.fractureLoadNorm2 = stoppingNorm2;
+      state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, stoppingNorm2));
+    };
     const solve = () => {
       // The grip displacement scales with end strain. The equilibrium is
       // linear until a bond changes stiffness, when a new solve is required.
@@ -3725,6 +3843,14 @@
           displacement[index * 2 + 1] = state.targetY[index] - state.restY[index];
         }
       }
+      const estimatedLoadNorm2 = state.fractureLoadNorm2 * warmScale ** 2 || 0;
+      const native = Kernels?.solveTruss?.({ elements, diagonal, fixed: fixedDof, displacement,
+        product, limit: 800, tolerance: 1e-8, loadNorm: estimatedLoadNorm2 });
+      if (native) {
+        state.solverBackend = "rust-wasm";
+        finish(native.stoppingNorm2, native.residualNorm2);
+        return;
+      }
       multiply(displacement, product);
       let sourceNorm2 = 0;
       let inner = 0;
@@ -3735,7 +3861,6 @@
         sourceNorm2 += residual[dof] ** 2;
         inner += residual[dof] * preconditioned[dof];
       }
-      const estimatedLoadNorm2 = state.fractureLoadNorm2 * warmScale ** 2 || 0;
       const stoppingNorm2 = Math.max(sourceNorm2, estimatedLoadNorm2);
       let residualNorm2 = sourceNorm2;
       for (let iteration = 0; iteration < 800 && inner > 1e-22; iteration += 1) {
@@ -3771,12 +3896,7 @@
         }
         inner = nextInner;
       }
-      applyDisplacement();
-      reference.set(displacement);
-      state.fractureReferenceStrain = state.endStrain;
-      state.fractureWarmStartStrain = state.endStrain;
-      state.fractureLoadNorm2 = stoppingNorm2;
-      state.linearEquilibriumResidual = Math.sqrt(residualNorm2 / Math.max(1e-22, stoppingNorm2));
+      finish(stoppingNorm2, residualNorm2);
     };
 
     // Resolve nucleation at the most overdriven member. Later passes can
@@ -3888,40 +4008,48 @@
       }
     }
     const product = new Float64Array(size);
-    const residual = force.slice();
-    for (const index of pins) residual[index] = 0;
-    const direction = new Float64Array(size);
-    const next = new Float64Array(size);
-    let inner = 0, sourceNorm2 = 0;
-    for (let i = 0; i < size; i++) {
-      const r = residual[i];
-      direction[i] = r / (diagonal[i] || 1);
-      inner += r * direction[i];
-      sourceNorm2 += r * r;
-    }
-    // Jacobi-preconditioned conjugate gradients on the free degrees of
-    // freedom. A single solve suffices for the full ramp by superposition.
-    for (let iteration = 0; iteration < 2500 && inner > 0; iteration++) {
-      multiply(direction, product);
-      for (const i of pins) product[i] = 0;
-      let curvature = 0;
-      for (let i = 0; i < size; i++) curvature += direction[i] * product[i];
-      if (!(curvature > 0)) break;
-      const alpha = inner / curvature;
-      let norm2 = 0, nextInner = 0;
+    const fixed = new Uint8Array(size);
+    for (const pin of pins) fixed[pin] = 1;
+    const native = Kernels?.solveTruss?.({ elements, diagonal, force, fixed, displacement, product,
+      limit: 2500, tolerance: 1e-12 });
+    let sourceNorm2 = native?.stoppingNorm2 ?? 0;
+    if (native) state.solverBackend = "rust-wasm";
+    else {
+      const residual = force.slice();
+      for (const index of pins) residual[index] = 0;
+      const direction = new Float64Array(size);
+      const next = new Float64Array(size);
+      let inner = 0;
       for (let i = 0; i < size; i++) {
-        displacement[i] += alpha * direction[i];
-        residual[i] -= alpha * product[i];
-        next[i] = residual[i] / (diagonal[i] || 1);
-        norm2 += residual[i] * residual[i];
-        nextInner += residual[i] * next[i];
+        const r = residual[i];
+        direction[i] = r / (diagonal[i] || 1);
+        inner += r * direction[i];
+        sourceNorm2 += r * r;
       }
-      if (norm2 <= sourceNorm2 * 1e-12) break;
-      const beta = nextInner / inner;
-      for (let i = 0; i < size; i++) direction[i] = next[i] + beta * direction[i];
-      inner = nextInner;
+      // Jacobi-preconditioned conjugate gradients on the free degrees of
+      // freedom. A single solve suffices for the full ramp by superposition.
+      for (let iteration = 0; iteration < 2500 && inner > 0; iteration++) {
+        multiply(direction, product);
+        for (const i of pins) product[i] = 0;
+        let curvature = 0;
+        for (let i = 0; i < size; i++) curvature += direction[i] * product[i];
+        if (!(curvature > 0)) break;
+        const alpha = inner / curvature;
+        let norm2 = 0, nextInner = 0;
+        for (let i = 0; i < size; i++) {
+          displacement[i] += alpha * direction[i];
+          residual[i] -= alpha * product[i];
+          next[i] = residual[i] / (diagonal[i] || 1);
+          norm2 += residual[i] * residual[i];
+          nextInner += residual[i] * next[i];
+        }
+        if (norm2 <= sourceNorm2 * 1e-12) break;
+        const beta = nextInner / inner;
+        for (let i = 0; i < size; i++) direction[i] = next[i] + beta * direction[i];
+        inner = nextInner;
+      }
+      multiply(displacement, product);
     }
-    multiply(displacement, product);
     let residualNorm2 = 0, netMoment = 0;
     for (let i = 0; i < size; i++) residualNorm2 += (product[i] - force[i]) ** 2;
     for (let i = 0; i < state.x.length; i++) netMoment += state.restX[i] * force[2 * i + 1];
@@ -3976,7 +4104,9 @@
     let state = fracture ? fractureSolverCache : structuralSolverCache;
     const reset = !state || state.key !== key || (progress < state.progress && !state.faceLoad);
     if (reset) {
+      state?.relaxationSolver?.dispose();
       state = createMechanicalSolver(mask, bounds, seed, w, h, kind);
+      if (!fracture && !mask.negativeSpace) state.relaxationSolver = Kernels?.createTrussRelaxation?.(state);
       if (kind === "fracture") fractureSolverCache = state;
       else structuralSolverCache = state;
     }
@@ -4299,6 +4429,7 @@
         ));
       }
       simulationTelemetry.voidcompression = {
+        solverBackend: state.solverBackend ?? "javascript",
         strutCount: state.strutCount,
         islandCount: state.islandComponents.length,
         islandMovement,
@@ -4322,6 +4453,7 @@
       const loadJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.top.length, 0);
       const supportJointCount = state.constraints.reduce((sum, constraint) => sum + constraint.bottom.length, 0);
       simulationTelemetry.structural = {
+        solverBackend: state.solverBackend ?? "javascript",
         loadedSpanCount: state.constraints.length,
         loadJointCount,
         supportJointCount,
@@ -5010,6 +5142,7 @@
         currentBottom = Math.max(currentBottom, currentY);
       }
       simulationTelemetry.voidfracture = {
+        solverBackend: state.solverBackend ?? "javascript",
         maximumApertureDisplacement,
         apertureHeightChange: Number.isFinite(restTop)
           ? (currentBottom - currentTop) - (restBottom - restTop)
@@ -5076,6 +5209,7 @@
         };
       }).sort((a, b) => a.x - b.x);
       simulationTelemetry.fracture = {
+        solverBackend: state.solverBackend ?? "javascript",
         failedFraction: state.failedFraction,
         failureEvents: state.failureEvents.slice(),
         firstSnapSeconds: state.failureEvents.length
@@ -5381,7 +5515,6 @@
         x, y, vx: 0, vy: 0, radius, inverseMass: 1 / (radius * radius),
         oldX: x, oldY: y, component: point.component.index,
         escaped: false, deposited: false, boundaryExit: false,
-        accent: seeded(seed, index, "dem-accent") > 0.965
       });
     }
 
@@ -5583,7 +5716,7 @@
   }
 
   function resolveGranularGround(state, particle) {
-    if (!particle.escaped) return;
+    if (!state.externalFeed && !particle.escaped) return;
     if (particle.y + particle.radius <= state.groundY) return;
     particle.y = state.groundY - particle.radius;
     if (particle.vy > 0) particle.vy *= -0.12;
@@ -5637,7 +5770,7 @@
             const ny = dy / distance;
             // A grain is received by the collector when it touches the floor
             // or contacts an already received grain from above.
-            if (particle.escaped && neighbor.escaped) {
+            if (state.externalFeed || (particle.escaped && neighbor.escaped)) {
               if (ny > 0.35 && neighbor.deposited) markGranularDeposited(state, particle);
               if (ny < -0.35 && particle.deposited) markGranularDeposited(state, neighbor);
             }
@@ -5707,16 +5840,40 @@
   function granularState(mask, bounds, seed, w, h, progress, live) {
     const key = `${seed}:${w}:${h}`;
     const reset = !granularSolverCache || granularSolverCache.key !== key || progress < granularSolverCache.progress;
-    if (reset) granularSolverCache = createGranularSolver(mask, bounds, seed, w, h);
+    if (reset) {
+      granularSolverCache?.solver?.dispose();
+      granularSolverCache = createGranularSolver(mask, bounds, seed, w, h);
+      granularSolverCache.solver = Kernels?.createGrainSolver?.(granularSolverCache);
+    }
     const state = granularSolverCache;
     const targetStep = Math.floor(Core.clamp(progress) * 60 / state.dt);
-    advancePlaybackSteps(state, targetStep, live, reset, () => {
-      state.captureContacts = live || state.step === targetStep - 1;
-      stepGranularSolver(state);
-    });
-    state.captureContacts = false;
+    if (state.solver) {
+      const startStep = state.step;
+      advancePlaybackSteps(state, targetStep, live, reset, () => {
+        state.solver.step(live || state.step === targetStep - 1);
+        state.step += 1;
+      });
+      if (state.step !== startStep) state.solver.snapshot();
+    } else {
+      advancePlaybackSteps(state, targetStep, live, reset, () => {
+        state.captureContacts = live || state.step === targetStep - 1;
+        stepGranularSolver(state);
+      });
+      state.captureContacts = false;
+    }
     state.progress = progress;
     return state;
+  }
+
+  const grainRoles = { retained: "paper", falling: "cyan", collected: "sand" };
+
+  function paintGrain(ctx, particle, phase, focus, speedScale) {
+    const motion = Core.clamp(Math.hypot(particle.vx, particle.vy) / speedScale);
+    const emphasis = !focus || focus === phase ? 1 : 0.14;
+    ctx.fillStyle = rgba(COLORS[grainRoles[phase]], (0.56 + motion * 0.38) * emphasis);
+    ctx.beginPath();
+    ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
+    ctx.fill();
   }
 
   function drawGranular(env) {
@@ -5743,6 +5900,7 @@
     ]));
     let invalidCount = 0;
     let bypassedOutletCount = 0;
+    const speedScale = Math.max(4, state.maximumSpeed * 0.72);
     ctx.save();
     for (const particle of state.particles) {
       const phase = particle.boundaryExit ? "boundaryExit"
@@ -5759,13 +5917,7 @@
         bypassedOutletCount += 1;
       }
       if (particle.boundaryExit) continue;
-      const motion = Core.clamp(Math.hypot(particle.vx, particle.vy) / Math.max(4, state.maximumSpeed * 0.72));
-      ctx.fillStyle = particle.accent
-        ? rgba(COLORS.orange, 0.80 + motion * 0.18)
-        : rgba(COLORS.particle, 0.58 + motion * 0.32);
-      ctx.beginPath();
-      ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
-      ctx.fill();
+      paintGrain(ctx, particle, phase, env.legendFocus, speedScale);
     }
     for (const contact of state.wallContacts.slice(-320)) {
       ctx.fillStyle = rgba(COLORS.orange, 0.12 + contact.intensity * 0.38);
@@ -5783,6 +5935,7 @@
     const particleCount = state.particles.length;
     const dischargedPercent = particleCount ? 100 * (particleCount - counts.retained) / particleCount : 0;
     simulationTelemetry.granular = {
+      solverBackend: state.solver?.backend ?? "javascript",
       catchingUp: state.catchingUp,
       solvedThroughSeconds: state.step * state.dt,
       particleCount,
@@ -5835,16 +5988,18 @@
     return [Math.cos(angle), Math.sin(angle)];
   });
 
-  function createGranularFlowSolver(mask, seed, w, h) {
+  function createGranularFlowSolver(mask, seed, w, h, legend) {
     // Scale the added supply with the available collector width. The same
     // fixed-radius grains otherwise pack too densely on narrow displays.
     const particleCount = Math.round(1200 + 300 * Core.clamp((w - 390) / 850));
-    const feedMargin = Math.min(30, w * 0.044);
-    const baseRadius = Core.clamp(Math.min(w, h) / 360, 2.05, 2.8);
+    const glyphs = globalThis.CoupledMotion.glyphGeometry(mask).glyphs;
+    const baseRadius = Core.clamp(Math.min(w, h) / 360, 2.05, 3.5);
     const particles = Array.from({ length: particleCount }, (_, index) => {
+      const glyph = glyphs[index % glyphs.length];
       const radius = baseRadius * (0.82 + seeded(seed, index, "external-grain-radius") * 0.26);
+      const spread = seeded(seed, index, "external-grain-x") + seeded(seed, index, "external-grain-spread") - 1;
       return {
-        x: feedMargin + seeded(seed, index, "external-grain-x") * (w - 2 * feedMargin),
+        x: glyph.cx + spread * (glyph.maxX - glyph.minX) * 0.63,
         y: 34 - seeded(seed, index, "external-grain-y") * 24,
         oldX: 0,
         oldY: 0,
@@ -5854,10 +6009,10 @@
         inverseMass: 1 / (radius * radius),
         releaseTime: index / particleCount * 55,
         active: false,
-        accent: seeded(seed, index, "external-grain-accent") > 0.96
+        deposited: false
       };
     });
-    const contactCellSize = 6.2;
+    const contactCellSize = baseRadius * 2.2;
     const contactHashColumns = Math.ceil(w / contactCellSize) + 4;
     const contactHashRows = Math.ceil(h / contactCellSize) + 4;
     return {
@@ -5868,7 +6023,9 @@
       progress: 0,
       dt: 1 / 30,
       gravity: 12.6,
-      groundY: h - Math.max(48, h * 0.075),
+      groundY: h - 3,
+      externalFeed: true,
+      legend,
       contactCellSize,
       contactHashColumns,
       contactHashRows,
@@ -5876,8 +6033,7 @@
       contactHead: new Int32Array(contactHashColumns * contactHashRows),
       contactNext: new Int32Array(particles.length),
       maximumSpeed: 0,
-      activeCount: 0,
-      depositedCount: 0
+      activeCount: 0
     };
   }
 
@@ -5895,6 +6051,10 @@
     }
     if (state.mask.contains(particle.x, particle.y)) contacts += 3;
     if (contacts) {
+      const { legend } = state;
+      const { x, y, radius } = particle;
+      if (legend && x + radius >= legend.left && x - radius <= legend.right
+        && y + radius >= legend.top && y - radius <= legend.bottom) particle.touchedLegend = true;
       const magnitude = Math.hypot(pushX, pushY);
       if (magnitude < 1e-6) {
         particle.x = particle.oldX;
@@ -5923,11 +6083,7 @@
       particle.x = w - 8 - particle.radius;
       if (particle.vx > 0) particle.vx *= -0.16;
     }
-    if (particle.y + particle.radius > state.groundY) {
-      particle.y = state.groundY - particle.radius;
-      if (particle.vy > 0) particle.vy *= -0.12;
-      particle.vx *= 0.74;
-    }
+    resolveGranularGround(state, particle);
   }
 
   function stepGranularFlow(state, w) {
@@ -5954,24 +6110,38 @@
       for (const particle of state.particles) resolveExternalGranularWall(state, particle, w);
       resolveGranularContacts(state);
     }
-    state.depositedCount = 0;
     for (const particle of state.particles) {
       if (!particle.active) continue;
       resolveExternalGranularWall(state, particle, w);
       const speed = Math.hypot(particle.vx, particle.vy);
       state.maximumSpeed = Math.max(state.maximumSpeed, speed);
-      if (particle.y + particle.radius >= state.groundY - 0.2 && speed < 0.8) state.depositedCount += 1;
     }
     state.step += 1;
   }
 
-  function granularFlowState(mask, seed, w, h, progress, live) {
+  function granularFlowState(mask, seed, w, h, progress, live, legend) {
     const key = `${seed}:${w}:${h}`;
     const reset = !granularFlowCache || granularFlowCache.key !== key || progress < granularFlowCache.progress;
-    if (reset) granularFlowCache = createGranularFlowSolver(mask, seed, w, h);
+    if (reset) {
+      granularFlowCache?.solver?.dispose();
+      granularFlowCache = createGranularFlowSolver(mask, seed, w, h, legend);
+      granularFlowCache.solver = Kernels?.createGrainSolver?.(granularFlowCache, {
+        width: w, height: h, contours: mask.contours, normals: externalGrainContactNormals, legend
+      });
+    }
     const state = granularFlowCache;
     const targetStep = Math.floor(Core.clamp(progress) * 60 / state.dt);
-    advancePlaybackSteps(state, targetStep, live, reset, () => stepGranularFlow(state, w));
+    if (state.solver && !live && targetStep > state.step) {
+      state.solver.advance(state.step, targetStep - state.step);
+      state.step = targetStep;
+      state.catchingUp = false;
+    } else {
+      advancePlaybackSteps(state, targetStep, live, reset, () => {
+        if (state.solver) state.solver.advance(state.step++, 1);
+        else stepGranularFlow(state, w);
+      });
+    }
+    state.solver?.snapshot();
     state.progress = progress;
     return state;
   }
@@ -5979,40 +6149,52 @@
   function drawGranularFlow(env) {
     const { ctx, w, h, progress, seed, mask } = env;
     prepareScene(env, "granularflow");
-    const state = granularFlowState(mask, seed, w, h, progress, env.seek === false);
+    const state = granularFlowState(env.obstacleMask, seed, w, h, progress, env.seek === false, env.legendObstacle);
     if (env.geometry) Object.assign(env.geometry, {
       wall: state.mask, particles: state.particles, particleKind: "grains", edgeWidth: wallLineWidth
     });
     ctx.save();
     const contourSegments = smoothMaskContour(mask, w, h);
     ctx.strokeStyle = rgba(COLORS.sandDark, 0.34);
-    line(ctx, 18, state.groundY + 2, w - 18, state.groundY + 2);
+    line(ctx, 8, state.groundY - 0.5, w - 8, state.groundY - 0.5);
+    const speedScale = Math.max(4, state.maximumSpeed * 0.72);
+    let depositedCount = 0;
+    let pileHeight = 0;
+    let piledAboveFloorCount = 0;
+    let lowestGrainEdge = 0;
+    let legendHitCount = 0;
     for (const particle of state.particles) {
       if (!particle.active) continue;
-      const speed = Math.hypot(particle.vx, particle.vy);
-      const speedLevel = Core.clamp(speed / Math.max(4, state.maximumSpeed * 0.72));
-      ctx.fillStyle = particle.accent
-        ? rgba(COLORS.orange, 0.6 + speedLevel * 0.3)
-        : rgba(COLORS.particle, 0.4 + speedLevel * 0.4);
-      ctx.beginPath();
-      ctx.arc(particle.x, particle.y, particle.radius, 0, TAU);
-      ctx.fill();
+      lowestGrainEdge = Math.max(lowestGrainEdge, particle.y + particle.radius);
+      if (particle.touchedLegend) legendHitCount++;
+      if (particle.deposited) {
+        depositedCount += 1;
+        pileHeight = Math.max(pileHeight, state.groundY - particle.y + particle.radius);
+        if (particle.y + particle.radius < state.groundY - particle.radius) piledAboveFloorCount++;
+      }
+      paintGrain(ctx, particle, particle.deposited ? "collected" : "falling", env.legendFocus, speedScale);
     }
     const outlineAlpha = 0.54;
     drawSmoothMaskContour(ctx, contourSegments, rgba(COLORS.outline, outlineAlpha));
     ctx.restore();
     simulationTelemetry.granularflow = {
+      solverBackend: state.solver?.backend ?? "javascript",
       catchingUp: state.catchingUp,
       solvedThroughSeconds: state.step * state.dt,
       particleCount: state.particles.length,
       activeCount: state.activeCount,
-      depositedCount: state.depositedCount,
+      depositedCount,
+      piledAboveFloorCount,
+      pileHeight,
+      lowestGrainEdge,
+      legendHitCount,
+      floorY: state.groundY,
       contourSegmentCount: contourSegments.length,
       wallGeometry: "smooth-mask-contour",
       outlineRenderOrder: "after-particles",
       persistentOutlineAlpha: outlineAlpha
     };
-    return `EXTERNAL 2D HARD-DISK DEM · NUMERAL COLLISION OBSTACLES\n${state.activeCount}/${state.particles.length} RELEASED · e 0.18 · μ 0.44 · DEPOSITED ${state.depositedCount}`;
+    return `EXTERNAL 2D HARD-DISK DEM · NUMERAL COLLISION OBSTACLES\n${state.activeCount}/${state.particles.length} RELEASED · e 0.18 · μ 0.44 · DEPOSITED ${depositedCount}`;
   }
 
   let electrostaticCache = null;
@@ -6037,7 +6219,8 @@
     const metersPerPixel = electrostaticModelWidthM / w;
     const dx = metersPerPixel * w / columns;
     const dy = metersPerPixel * h / rows;
-    const field = Core.solveElectrostaticField({ columns, rows, solid, potential, dx, dy });
+    const problem = { columns, rows, solid, potential, dx, dy };
+    const field = Kernels?.solveElectricField?.(problem) ?? Core.solveElectrostaticField(problem);
     electrostaticCache = { key, columns, rows, solid, mesh, dx, dy, ...field };
     return electrostaticCache;
   }
@@ -6102,7 +6285,7 @@
 
   function drawElectrostatics(env) {
     const { ctx, w, h, progress, mask, seed } = env;
-    const state = electrostaticState(mask, seed, w, h);
+    const state = electrostaticState(env.obstacleMask, seed, w, h);
     if (env.geometry) Object.assign(env.geometry, {
       domainMesh: state.mesh, edgeWidth: wallLineWidth,
       rim: env.sharedRim ? COLORS.outline : null
@@ -6131,7 +6314,7 @@
     }
 
     ctx.save();
-    clipNumeralGrid(ctx, mask, w, h, true);
+    clipNumeralGrid(ctx, env.obstacleMask, w, h, true);
     if (drive > 0) {
       drawIntegralCurves(
         ctx,
@@ -6141,6 +6324,7 @@
           width: w,
           height: h,
           stepSize: 3.8,
+          contains: (x, y) => !env.obstacleMask.contains(x, y),
           maximumSteps: 420,
           minimumMagnitude: 1e-5 / Math.max(state.dx, state.dy),
           minimumPoints: 5,
@@ -6164,6 +6348,7 @@
       note: drive > 0 ? "Dark interiors are grounded" : "Boundary drive off"
     };
     simulationTelemetry.electrostatics = {
+      solverBackend: state.backend ?? "javascript",
       driveScale: drive,
       appliedVoltage,
       conductorPotentialV: 0,
@@ -6223,6 +6408,7 @@
     internalflow: drawInternalFlow,
     springchain: experimentDrawer(globalThis.CoupledMotion.drawChain),
     optics: experimentDrawer(globalThis.GlassOptics.draw),
+    opticsfield: experimentDrawer(globalThis.GlassOptics.drawExternal),
     pendulums: experimentDrawer(globalThis.NumeralPendulums.draw),
     magneticfield: experimentDrawer(globalThis.GlyphMaterials.drawField),
     foam: experimentDrawer(globalThis.NumeralFoam.draw),
@@ -6263,7 +6449,7 @@
   const solidificationKey = {
     title: "Solidification",
     keys: [["square", "liquidHot", "Warm liquid"], ["square", "liquidCool", "Cool liquid"], ["line", "phaseFront", "Freezing front"],
-      ["square", "grainAccent", "Grain interiors"], ["line", "grainBoundary", "Grain boundaries"]]
+      ["square", "grainAccent", "Grain interiors"], ["dark-line", "grainBoundary", "Grain boundaries"]]
   };
   const keyedLegends = {
     reaction: reactionKey,
@@ -6274,22 +6460,22 @@
       note: "Diffusion-driven steady pattern"
     },
     turingfield: {
-      title: "Exterior morphogen field",
+      title: "Morphogen concentration",
       keys: [["square", "rampLow", "Substrate-rich"], ["square", "rampNeutral", "Pattern onset"],
-        ["square", "rampHigh", "Activator-rich"], ["line", "outline", "No-flux numeral wall"]],
-      note: "Boundary-seeded diffusion-driven pattern"
+        ["square", "rampHigh", "Activator-rich"], ["line", "outline", "No-flux wall"]]
     },
     fracture: fractureKey,
     voidfracture: fractureKey,
     granular: {
       title: "Granular vessel",
-      keys: [["dot", "particle", "Grains"], ["line", "outline", "Numeral wall"], ["line", "sandDark", "Collector"]],
-      note: "Brighter grains move faster"
+      keys: [["dot", grainRoles.retained, "In vessel", "retained"],
+        ["dot", grainRoles.falling, "Falling", "falling"], ["dot", grainRoles.collected, "In pile", "collected"]],
+      note: "Select a group to highlight"
     },
     granularflow: {
-      title: "Granular stream",
-      keys: [["dot", "particle", "Grains"], ["line", "outline", "Numeral obstacle"], ["line", "sandDark", "Collector"]],
-      note: "Brighter grains move faster"
+      keys: [["dot", grainRoles.falling, "In stream", "falling"],
+        ["dot", grainRoles.collected, "In pile", "collected"]],
+      note: "Select a group to highlight"
     },
     springchain: {
       title: "Driven chain",
@@ -6301,24 +6487,49 @@
       keys: [["line", "rampLow", "Sample rays"]],
       note: "Rays continue to the viewport boundary"
     },
+    opticsfield: {
+      title: "External Glass Optics",
+      keys: [["line", "rampLow", "Sample rays"], ["square", "cyanDim", "Glass"]],
+      note: "Numeral-shaped air gaps in glass"
+    },
     pendulums: {
       title: "Pendulum linkage",
       keys: [["ring", "paper", "Center of mass"], ["arrow", "orange", "Initial impulse · left pendulum"],
         ["line", "orange", "Coupling spring"]]
     },
     magneticfield: {
-      title: "Magnetic polarity",
-      keys: [["square", "rampLow", "Negative"], ["square", "rampHigh", "Positive"], ["arrow", "paper", "Field direction"]],
-      note: "Hue: stray potential / spins · glow: relative field strength"
+      keys: [["line", "rampHigh", "North pole"], ["line", "rampLow", "South pole"], ["arrow", "paper", "Direction"]],
+      note: "Stray field runs north to south"
     },
     solidification: solidificationKey,
-    solidificationfield: solidificationKey
+    solidificationfield: { keys: solidificationKey.keys }
   };
+
+  const legendMasks = new WeakMap();
+
+  function simulationObstacles(env, mode) {
+    const { mask, legendLayout } = env;
+    env.legendObstacle = null;
+    if (META[mode].geometry !== GEOMETRY.EXTERNAL_FIELD || !legendLayout || legendLayout.panelWidth < 40) return mask;
+    const overlaps = legendLayout.top < mask.bounds.bottom && legendLayout.bottom > mask.bounds.top
+      && legendLayout.left < mask.bounds.right && legendLayout.right > mask.bounds.left;
+    if (overlaps) return mask;
+    env.legendObstacle = legendLayout;
+    let cached = legendMasks.get(mask);
+    if (cached?.layout !== legendLayout) {
+      const contours = [...mask.contours, legendLayout.contour];
+      cached = { layout: legendLayout, mask: { ...mask, contours, contains: NumeralGeometry.prepareContains(contours) } };
+      legendMasks.set(mask, cached);
+    }
+    return cached.mask;
+  }
 
   function draw(mode, env) {
     const id = Object.hasOwn(DRAWERS, mode) ? mode : "structural";
     const key = Object.hasOwn(keyedLegends, id) ? keyedLegends[id] : null;
-    env.legend = key ? { ...key, keys: key.keys.map(([shape, color, label]) => [shape, COLORS[color], label]) } : null;
+    env.legend = key ? { ...key, keys: key.keys.map(([shape, color, ...key]) => [shape, COLORS[color], ...key]) } : null;
+    env.obstacleMask = simulationObstacles(env, id);
+    if (env.geometry && env.legendObstacle) env.geometry.numeralContours = env.mask.contours;
     const readout = DRAWERS[id](env);
     const domainMesh = env.geometry?.domainMesh;
     const geometryModel = domainMesh?.renderedAsElements ? "single-boundary-conforming-control-volume-mesh"
@@ -6334,7 +6545,11 @@
       conformingBoundaryElementCount: domainMesh?.renderedBoundaryElementCount || 0,
       meshRendering: domainMesh?.renderingModel || null,
       duplicateDisplayMesh: false,
-      cartesianGridOverlay: false
+      cartesianGridOverlay: false,
+      legendObstacle: env.legendObstacle ? {
+        left: env.legendObstacle.left, top: env.legendObstacle.top,
+        right: env.legendObstacle.right, bottom: env.legendObstacle.bottom
+      } : null
     };
     if (!env.legend) throw new Error(`Missing simulation legend for ${id}`);
     return readout;

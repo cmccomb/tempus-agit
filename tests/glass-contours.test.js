@@ -44,3 +44,16 @@ test('moving rays cross curved segment joins without grid-normal jumps', () => {
   const curvature = endpoints.slice(1, -1).map((x, i) => Math.abs(endpoints[i] - 2 * x + endpoints[i + 2]));
   assert(Math.max(...curvature) < 0.01, String(Math.max(...curvature)));
 });
+
+test('the opaque legend stops rays after refraction and leaves clear rays alone', () => {
+  const glassSlab = glass.contourField({ contours: [rect(-12, 0, 12, 2)] });
+  const legend = glass.contourField({ contours: [rect(-2, 4, 2, 7)] });
+  const screen = { left: -15, right: 15, top: -2, bottom: 10 };
+  const blocked = glass.trace(glassSlab, 0, -2, 0, 1, screen, { opaque: legend });
+  assert.equal(blocked.hits, 2);
+  assert.equal(blocked.blocked, true);
+  assert.deepEqual(blocked.points.at(-1), [0, 4]);
+  const clear = glass.trace(glassSlab, 8, -2, 0, 1, screen, { opaque: legend });
+  assert.equal(clear.blocked, undefined);
+  assert.deepEqual(clear.points.at(-1), [8, 10]);
+});

@@ -27,6 +27,7 @@ const solverSignatures = {
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
   optics: "GEOMETRIC OPTICS",
+  opticsfield: "NUMERAL-SHAPED AIR GAPS IN GLASS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
@@ -71,9 +72,12 @@ try {
     } catch (error) {
       throw new Error(`Playback timeout in ${mode}: ${errors.join(" | ") || error.message}`);
     }
-    const state = await page.evaluate(() => ({
+    const state = await page.evaluate(currentMode => {
+      const legend = document.querySelector("#simulation-legend");
+      const panel = document.querySelector(".playback-key").getBoundingClientRect();
+      const wall = ChronoSimulations.getTelemetry(currentMode)?.legendObstacle;
+      return {
       clock: document.querySelector("#clock")?.textContent,
-      mode: document.querySelector("#mode-name")?.textContent,
       canvasWidth: document.querySelector("#simulation")?.width,
       foregroundWidth: document.querySelector("#foreground")?.width,
       progress: document.querySelector("#progress-bar")?.style.width,
@@ -81,15 +85,21 @@ try {
       playbackReady: document.body.dataset.playbackReady,
       legendCount: document.querySelectorAll(".simulation-legend:not([hidden])").length,
       legendMode: document.querySelector("#simulation-legend").dataset.mode,
-      legendTitle: document.querySelector(".legend-title")?.textContent
-    }));
+      legendTitle: document.querySelector(".legend-title")?.textContent,
+      legendIsPhysical: Boolean(wall) && legend.dataset.obstacle === "true",
+      legendFits: legend.getBoundingClientRect().bottom < panel.bottom,
+      legendMatchesBoundary: !wall || ["left", "top", "right", "bottom"].every(side =>
+        Math.abs(wall[side] - panel[side]) < 0.75)
+      };
+    }, mode);
     if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
-    if (state.mode !== Catalog.META[mode].name) throw new Error(`Mode label failed in ${mode}: ${state.mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
-    if (state.legendCount !== 1 || state.legendMode !== mode || !state.legendTitle) {
+    if (state.legendCount !== 1 || state.legendMode !== mode || state.legendTitle !== Catalog.META[mode].name
+      || !state.legendFits || !state.legendMatchesBoundary
+      || state.legendIsPhysical !== (Catalog.META[mode].geometry === Catalog.GEOMETRY.EXTERNAL_FIELD)) {
       throw new Error(`Missing or stale legend on first rendered mode ${mode}: ${JSON.stringify(state)}`);
     }
 
@@ -158,7 +168,9 @@ try {
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           cutCellReady: !env.geometry.grid,
           singleDomain: !env.geometry.domainMesh || Boolean(
-            env.geometry.domainMesh.contours === env.mask.contours
+            (env.geometry.domainMesh.contours === env.mask.contours
+                || env.geometry.numeralContours === env.mask.contours
+                  && env.geometry.domainMesh.contours === env.obstacleMask.contours)
               && !env.geometry.grid && !env.geometry.contourLoops
           ),
           conformingMesh: !env.geometry.domainMesh || Boolean(
@@ -232,8 +244,7 @@ try {
     const layout = await page.evaluate(() => {
       const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
       const stage = rect("#stage");
-      const identity = rect(".identity");
-      const telemetry = rect("#telemetry");
+      const track = rect(".progress-track");
       const technical = rect("#technical-readout");
       const legend = rect("#simulation-legend");
       const clock = rect("#clock");
@@ -242,8 +253,7 @@ try {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         stage,
-        identity,
-        telemetry,
+        track,
         technical, legend, clock, controls,
         technicalVisible: getComputedStyle(document.querySelector("#technical-readout")).display !== "none"
       };
@@ -254,16 +264,48 @@ try {
       && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
     if (Math.abs(layout.stage.height - layout.viewportHeight) > 0.5
       || Math.abs(layout.stage.width - layout.viewportWidth) > 0.5
-      || !insideViewport(layout.telemetry)
-      || !insideViewport(layout.identity)
+      || Math.abs(layout.track.width - layout.viewportWidth) > 0.5
+      || Math.abs(layout.track.bottom - layout.viewportHeight) > 0.5
+      || layout.track.height <= 0 || layout.clock.width !== 0
       || !insideViewport(layout.legend)
       || layout.legend.width <= 0
-      || [layout.telemetry, layout.clock, layout.controls].some(rect => overlaps(layout.legend, rect))
+      || overlaps(layout.legend, layout.controls)
       || (layout.technicalVisible && (!insideViewport(layout.technical) || overlaps(layout.legend, layout.technical)))) {
       throw new Error(`Responsive chrome escaped ${viewport.width}x${viewport.height}: ${JSON.stringify(layout)}`);
     }
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.goto(
+    `http://127.0.0.1:${port}/?mode=structural&start=2026-01-01T12:08:00&rate=0.000001&ui=0`,
+    { waitUntil: "networkidle" }
+  );
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const minuteProgress = await page.evaluate(async () => {
+    const bottom = document.querySelector(".progress-track");
+    const start = Date.parse("2026-01-01T12:08:00");
+    const samples = [];
+    for (const elapsed of [0, 30_000, 59_900, 60_000]) {
+      await __chronoCaptureFrame(start + elapsed);
+      samples.push([parseFloat(bottom.firstElementChild.style.width), Number(bottom.ariaValueNow)]);
+    }
+    return [Number(bottom.ariaValueMax), samples];
+  });
+  const [minuteMaximum, [empty, half, nearlyFull, reset]] = minuteProgress;
+  if (minuteMaximum !== 60 || empty[0] !== 0 || half[0] !== 50 || half[1] !== 30
+    || nearlyFull[0] < 99.8 || nearlyFull[1] !== 59 || reset[0] !== 0) {
+    throw new Error(`Incorrect 60-second progress bar: ${JSON.stringify(minuteProgress)}`);
+  }
+
+  for (const mode of ["granular", "granularflow"]) {
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.09&start=${shapeClock}&ui=0`);
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const pile = page.getByRole("button", { name: "In pile" });
+    await pile.click();
+    if (await pile.getAttribute("aria-pressed") !== "true") throw new Error(`Granular legend click failed in ${mode}`);
+    await pile.press("Space");
+    if (await pile.getAttribute("aria-pressed") !== "false") throw new Error(`Granular legend keyboard reset failed in ${mode}`);
+  }
 
   const selectForSession = (enabled, minutes) => page.evaluate(({ enabled, minutes }) => {
     for (const checkbox of document.querySelectorAll('input[name="enabled-mode"]')) {

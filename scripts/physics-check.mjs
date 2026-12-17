@@ -54,47 +54,39 @@ try {
     return telemetry;
   };
 
-  const aerodynamicDirectionFixtures = [
-    { clock: "00:00", inlet: "bottom", outlet: "top", direction: "upward", vector: { x: 0, y: -1 } },
-    { clock: "00:01", inlet: "right", outlet: "left", direction: "leftward", vector: { x: -1, y: 0 } },
-    { clock: "00:04", inlet: "left", outlet: "right", direction: "rightward", vector: { x: 1, y: 0 } },
-    { clock: "00:07", inlet: "top", outlet: "bottom", direction: "downward", vector: { x: 0, y: 1 } }
-  ];
+  const directionClocks = ["00:00", "00:01", "00:04", "00:08"];
+  const edgeNames = ["top", "right", "bottom", "left"];
+  const incidentEdges = ({ x, y }) => [
+    y > 0 ? "top" : "bottom", x > 0 ? "left" : "right"
+  ].sort();
+  const validHeading = ({ propagationVector: { x, y }, headingDegrees, directionPolicy }) =>
+    directionPolicy === "seeded-azimuth-per-minute"
+    && Math.abs(x - Math.cos(headingDegrees * Math.PI / 180)) < 1e-10
+    && Math.abs(y - Math.sin(headingDegrees * Math.PI / 180)) < 1e-10
+    && Math.min(Math.abs(x), Math.abs(y)) > 0.01;
   const aerodynamicInlets = new Set();
-  await page.setViewportSize({ width: 1280, height: 720 });
-  for (const fixture of aerodynamicDirectionFixtures) {
-    const active = await visit("aerodynamics", 1, fixture.clock);
-    aerodynamicInlets.add(active.inletEdge);
-    const edgeEndings = ["top", "right", "bottom", "left"];
-    const wrongEdgeEndings = edgeEndings.filter(edge => edge !== fixture.outlet)
-      .reduce((sum, edge) => sum + active.streamlineEndings[edge], 0);
+  for (const clock of directionClocks) {
+    const active = await visit("aerodynamics", 1, clock);
+    const upstream = incidentEdges(active.propagationVector);
+    const downstream = edgeNames.filter(edge => !upstream.includes(edge)).sort();
+    aerodynamicInlets.add(upstream.join(","));
+    const outgoing = downstream.reduce((sum, edge) => sum + active.streamlineEndings[edge], 0);
+    const incoming = upstream.reduce((sum, edge) => sum + active.streamlineEndings[edge], 0);
     const endingCount = Object.values(active.streamlineEndings).reduce((sum, count) => sum + count, 0);
-    const expectsPeriodicX = fixture.vector.y !== 0;
     if (active.meshRendering !== "single-pass-conforming-volume-union"
-      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
-      || active.inletEdge !== fixture.inlet
-      || active.outletEdge !== fixture.outlet
-      || active.flowDirection !== fixture.direction
-      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
-      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
-      || active.periodicAxes.x !== expectsPeriodicX
-      || active.periodicAxes.y === expectsPeriodicX
-      || active.inletProbeCellCount <= 0
-      || active.inletProbeCellCount !== active.outletProbeCellCount
-      || active.inletMeanNormalVelocity < 0.06
-      || active.outletMeanNormalVelocity < 0.04
-      || active.maximumVorticity <= 0
-      || active.streamlineSeedCount !== 27
-      || active.streamlineEndings[fixture.outlet] < 25
-      || wrongEdgeEndings !== 0
-      || active.streamlineEndings.budget !== 0
-      || active.streamlineEndings.unavailable !== 0
-      || endingCount !== active.streamlineSeedCount) {
-      throw new Error(`Aerodynamic ${fixture.direction} flow is incoherent: ${JSON.stringify(active)}`);
+      || !validHeading(active)
+      || [...active.inletEdges].sort().join() !== upstream.join()
+      || [...active.outletEdges].sort().join() !== downstream.join()
+      || active.inletProbeCellCount <= 0 || active.outletProbeCellCount <= 0
+      || active.inletMeanNormalVelocity < 0.06 || active.outletMeanNormalVelocity < 0.025
+      || active.maximumVorticity <= 0 || active.streamlineSeedCount !== 27
+      || outgoing < 24 || incoming !== 0 || active.streamlineEndings.budget !== 0
+      || active.streamlineEndings.unavailable !== 0 || endingCount !== active.streamlineSeedCount) {
+      throw new Error(`Oblique aerodynamics at ${clock}: ${JSON.stringify(active)}`);
     }
-    console.log(`aerodynamics ${fixture.inlet} → ${fixture.outlet}: ${JSON.stringify(active.streamlineEndings)}`);
+    console.log(`aerodynamics ${active.headingDegrees.toFixed(1)}° ${JSON.stringify(active.streamlineEndings)}`);
   }
-  if (aerodynamicInlets.size !== 4) throw new Error("Aerodynamics must exercise every seeded cardinal inlet");
+  if (aerodynamicInlets.size !== 4) throw new Error("Aerodynamics must exercise all four quadrants");
 
   const aerodynamicReplayStart = Date.parse("2026-01-01T00:04:00-05:00");
   const replayStart = encodeURIComponent(new Date(aerodynamicReplayStart).toISOString());
@@ -112,17 +104,16 @@ try {
   const replayedForward = await captureAerodynamics(54);
   const aerodynamicReplaySnapshot = telemetry => JSON.stringify({
     directionSelectionSeed: telemetry.directionSelectionSeed,
-    flowDirection: telemetry.flowDirection,
-    inletEdge: telemetry.inletEdge,
-    outletEdge: telemetry.outletEdge,
+    headingDegrees: telemetry.headingDegrees,
+    inletEdges: telemetry.inletEdges,
+    outletEdges: telemetry.outletEdges,
     propagationVector: telemetry.propagationVector,
-    periodicAxes: telemetry.periodicAxes,
     inletMeanNormalVelocity: telemetry.inletMeanNormalVelocity,
     outletMeanNormalVelocity: telemetry.outletMeanNormalVelocity,
     maximumVorticity: telemetry.maximumVorticity,
     streamlineEndings: telemetry.streamlineEndings
   });
-  if (backward.inletEdge !== firstForward.inletEdge
+  if (backward.headingDegrees !== firstForward.headingDegrees
     || backward.inletMeanNormalVelocity >= firstForward.inletMeanNormalVelocity
     || aerodynamicReplaySnapshot(replayedForward) !== aerodynamicReplaySnapshot(firstForward)) {
     throw new Error("Aerodynamics must replay identically after a backward seek");
@@ -294,59 +285,59 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const waveDirectionFixtures = [
-    { clock: "00:00", sourceEdge: "left", incidentDirection: "rightward", vector: { x: 1, y: 0 } },
-    { clock: "00:01", sourceEdge: "top", incidentDirection: "downward", vector: { x: 0, y: 1 } },
-    { clock: "00:04", sourceEdge: "right", incidentDirection: "leftward", vector: { x: -1, y: 0 } },
-    { clock: "00:08", sourceEdge: "bottom", incidentDirection: "upward", vector: { x: 0, y: -1 } }
-  ];
-  const waveScatteringSamples = [];
-  for (const fixture of waveDirectionFixtures) {
-    const rest = await visit("wavescattering", 0, fixture.clock);
-    const active = await visit("wavescattering", 0.78, fixture.clock);
-    const replay = await visit("wavescattering", 0.78, fixture.clock);
-    const activeEdges = Object.entries(active.sourceBoundaryCellCounts)
-      .filter(([, count]) => count > 0).map(([edge]) => edge);
-    const axis = active.entryProbeAxis === "row" ? "y" : "x";
-    if (rest?.maximumPressure !== 0
-      || rest.energy !== 0
-      || rest.sourceEdge !== fixture.sourceEdge
-      || rest.incidentDirection !== fixture.incidentDirection
-      || rest.directionSelectionSeed !== active.directionSelectionSeed
+  const waveQuadrants = new Set();
+  for (const clock of directionClocks) {
+    const rest = await visit("wavescattering", 0, clock);
+    const active = await visit("wavescattering", 0.78, clock);
+    const replay = await visit("wavescattering", 0.78, clock);
+    const upstream = incidentEdges(active.propagationVector);
+    waveQuadrants.add(upstream.join(","));
+    const drivenEdges = Object.entries(active.sourceBoundaryCellCounts)
+      .filter(([, count]) => count > 0).map(([edge]) => edge).sort();
+    if (rest.maximumPressure !== 0 || rest.energy !== 0
+      || rest.headingDegrees !== active.headingDegrees || !validHeading(active)
       || active.sourceKind !== "edge-incident-ricker"
-      || active.directionPolicy !== "seeded-cardinal-edge-per-minute"
-      || active.sourceLocalization !== `${fixture.sourceEdge}-boundary-only`
-      || JSON.stringify(active.propagationVector) !== JSON.stringify(fixture.vector)
-      || active.propagationAxis !== (fixture.vector.x === 0 ? "vertical" : "horizontal")
-      || active.sourceDepthCells !== 3
-      || active.sourceCellCount <= 0
-      || active.sourceCellCount !== (active.transverseSpanCells - 2) * active.sourceDepthCells
-      || activeEdges.length !== 1 || activeEdges[0] !== fixture.sourceEdge
-      || active.topBoundarySourceCellCount !== active.sourceBoundaryCellCounts.top
+      || active.sourceLocalization !== "upstream-viewport-edges"
+      || active.sourceDepthCells !== 1 || active.sourceCellCount <= 0
+      || drivenEdges.join() !== upstream.join() || [...active.sourceEdges].sort().join() !== upstream.join()
       || active.drivenDigitBoundaryCellCount !== 0
       || active.entryProbeCellCount <= 0 || active.exitProbeCellCount <= 0
       || active.entryProbeDistanceCells >= active.exitProbeDistanceCells
-      || (active.exitProbeCoordinate - active.entryProbeCoordinate) * active.propagationVector[axis] <= 0
-      || active.entryProbeFirstArrivalSeconds == null
-      || active.exitProbeFirstArrivalSeconds == null
-      || active.entryProbeFirstArrivalSeconds >= active.exitProbeFirstArrivalSeconds
-      || active.solidCellCount <= 0
-      || active.boundaryEdgeCount <= 0
-      || active.filledFontOverlay !== false
-      || replay.directionSelectionSeed !== active.directionSelectionSeed
-      || replay.sourceEdge !== active.sourceEdge
+      || !(active.entryProbeFirstArrivalSeconds > 0
+        && active.exitProbeFirstArrivalSeconds > active.entryProbeFirstArrivalSeconds)
+      || active.solidCellCount <= 0 || active.boundaryEdgeCount <= 0 || active.filledFontOverlay !== false
+      || replay.headingDegrees !== active.headingDegrees
       || replay.entryProbeFirstArrivalSeconds !== active.entryProbeFirstArrivalSeconds
       || replay.exitProbeFirstArrivalSeconds !== active.exitProbeFirstArrivalSeconds
-      || replay.maximumPressure !== active.maximumPressure
-      || replay.energy !== active.energy) {
-      throw new Error(`Seeded incident wave failed for ${fixture.sourceEdge}-edge entry: ${JSON.stringify({ rest, active, replay })}`);
+      || replay.maximumPressure !== active.maximumPressure || replay.energy !== active.energy) {
+      throw new Error(`Oblique wave scattering at ${clock}: ${JSON.stringify({ rest, active, replay })}`);
     }
-    waveScatteringSamples.push({ clock: fixture.clock, rest, active });
+    console.log(`wavescattering ${active.headingDegrees.toFixed(1)}° · ${active.sourceEdges.join(" + ")}`);
   }
-  if (new Set(waveScatteringSamples.map(({ active }) => active.sourceEdge)).size !== 4) {
-    throw new Error(`Minute seeds must exercise all cardinal incident-wave directions: ${JSON.stringify(waveScatteringSamples)}`);
+  if (waveQuadrants.size !== 4) throw new Error("Wave scattering must exercise all four quadrants");
+
+  const reflected = await visit("wavescattering", 0.62, "08:06");
+  const openWave = await page.evaluate(async () => {
+    const api = ChronoSimulations;
+    const draw = api.draw;
+    api.draw = (mode, env) => {
+      if (mode === "wavescattering") env.legendLayout = { ...env.legendLayout, panelWidth: 0 };
+      return draw(mode, env);
+    };
+    try {
+      await window.__chronoCaptureFrame(Number(document.body.dataset.frameNow));
+      return api.getTelemetry("wavescattering");
+    } finally {
+      api.draw = draw;
+    }
+  });
+  if (!reflected.legendObstacle || reflected.legendSolidCellCount < 100
+    || openWave.legendSolidCellCount !== 0 || openWave.headingDegrees !== reflected.headingDegrees
+    || reflected.legendUpstreamEnergy <= 2 * openWave.legendUpstreamEnergy
+    || reflected.legendUpstreamEnergy <= 0.005) {
+    throw new Error(`The external wave must reflect toward the incident side of the legend: ${JSON.stringify({ reflected, openWave })}`);
   }
-  console.log("wavescattering", JSON.stringify(waveScatteringSamples));
+  console.log("external wave: a rigid legend returns pressure to its incident side");
 
   const drivenWaveRest = await visit("drivenwave", 0, "12:08");
   const drivenWave = await visit("drivenwave", 0.45, "12:08");
@@ -688,53 +679,54 @@ try {
   }
   console.log("structural", JSON.stringify(structural));
 
-  const pressInitial = await visit("plasticpress", 0);
-  const pressSliding = await visit("plasticpress", 0.14);
-  const pressPacked = await visit("plasticpress", 0.28);
-  const pressLoaded = await visit("plasticpress", 0.62);
-  const pressReleaseStart = await visit("plasticpress", 0.84);
-  const pressLifting = await visit("plasticpress", 0.92);
-  const pressReleased = await visit("plasticpress", 1);
-  if (pressLoaded.constitutiveModel !== "one-dimensional-bilinear-isotropic-hardening-return-map"
-      || pressLoaded.loadingAxis !== "horizontal-x"
-      || pressLoaded.ramSide !== "left" || pressLoaded.reactionSide !== "right"
-      || pressLoaded.fixtureArrangement !== "single-opposed-platen-pair-around-four-numeral-row"
-      || pressLoaded.deformationCoupling !== "rigid-gap-closure-then-row-global-compression"
-      || pressLoaded.numeralCount !== 4 || pressLoaded.fixtures !== 1
-      || pressLoaded.apparatus.platenCount !== 2 || pressLoaded.apparatus.platenPairCount !== 1
-      || pressInitial.phase !== "ROW ASSEMBLY" || pressInitial.assemblyFraction !== 0
-      || pressInitial.stressMPa !== 0 || pressInitial.contactNodeCount !== 0
-      || pressSliding.phase !== "ROW ASSEMBLY"
-      || !(pressSliding.assemblyFraction > 0 && pressSliding.assemblyFraction < 1)
-      || pressSliding.stressMPa !== 0 || pressSliding.contactNodeCount !== 0
-      || pressPacked.assemblyFraction !== 1 || pressPacked.stressMPa !== 0
-      || pressPacked.contactNodeCount !== 0
-      || pressLoaded.packedRowWidthPx >= pressLoaded.initialRowWidthPx
-      || pressLoaded.initialInterDigitGapsPx.length !== 3
-      || !pressLoaded.initialInterDigitGapsPx.every(gap => gap > pressLoaded.packedInterDigitGapPx)
-      || !(pressSliding.apparatus.rightContact - pressSliding.apparatus.leftContact
-        < pressInitial.apparatus.rightContact - pressInitial.apparatus.leftContact)
-      || !(pressPacked.apparatus.rightContact - pressPacked.apparatus.leftContact
-        < pressSliding.apparatus.rightContact - pressSliding.apparatus.leftContact)
-      || !(pressLoaded.apparatus.rightContact - pressLoaded.apparatus.leftContact
-        < pressPacked.apparatus.rightContact - pressPacked.apparatus.leftContact)
-      || pressLoaded.contactNodeCount < 3 || pressLoaded.contactArrowCount < 2
-      || pressLoaded.contactResultantN <= 0 || pressLoaded.reactionResultantN <= 0
-      || Math.abs(pressLoaded.forceBalanceResidualN) > 1e-8
-      || pressLoaded.equivalentPlasticStrain <= 0.05
-      || pressReleaseStart.stressMPa !== 0 || pressReleaseStart.contactResultantN !== 0
-      || pressReleaseStart.ramRetractionFraction !== 0 || pressReleaseStart.apparatus.releasedGap !== 0
-      || pressLifting.stressMPa !== 0 || pressLifting.contactResultantN !== 0
-      || pressLifting.ramRetractionFraction <= 0
-      || pressLifting.ramRetractionFraction >= pressReleased.ramRetractionFraction
-      || pressLifting.apparatus.releasedGap <= 0
-      || pressLifting.apparatus.releasedGap >= pressReleased.apparatus.releasedGap
-      || pressReleased.phase !== "PERMANENT SET" || pressReleased.stressMPa !== 0
-      || pressReleased.contactNodeCount !== 0 || pressReleased.contactResultantN !== 0
-      || pressReleased.residualStrain <= 0.05 || pressReleased.maximumDisplacementPx <= 8) {
-    throw new Error(`The horizontal hydraulic press must close the four-numeral row, compress it between one opposed platen pair, distribute balanced outer-face contact, retract continuously, and retain unloaded plastic deformation: ${JSON.stringify({ pressInitial, pressSliding, pressPacked, pressLoaded, pressReleaseStart, pressLifting, pressReleased })}`);
+  for (const clock of ["07:32", "12:34"]) {
+    const initial = await visit("plasticpress", 0, clock);
+    const settled = await visit("plasticpress", 0.16, clock);
+    const squeezing = await visit("plasticpress", 0.45, clock);
+    const loaded = await visit("plasticpress", 0.62, clock);
+    const held = await visit("plasticpress", 0.65, clock);
+    const released = await visit("plasticpress", 1, clock);
+    if (loaded.contactModel !== "deformed-digit-edges-with-friction" || loaded.numeralCount !== 4
+      || loaded.apparatus.platenCount !== 2 || initial.floorContactCount !== 0 || initial.stressMPa !== 0
+      || settled.floorContactCount < 2 || !settled.numeralPoses.every(pose => pose.dy > 10)
+      || !settled.numeralPoses.some(pose => Math.abs(pose.dx) > 3 && Math.abs(pose.angle) > 0.04)
+      || loaded.apparatus.leftPlatenX <= settled.apparatus.leftPlatenX
+      || loaded.apparatus.rightPlatenX >= settled.apparatus.rightPlatenX
+      || loaded.solverBackend !== "rust-wasm" || loaded.deformationModel !== "irreversible-buckling-folds"
+      || squeezing.platenContactCount !== 2 || squeezing.contactArrowCount !== 2
+      || !loaded.loadPath || !held.loadPath || held.platenContactCount !== 2
+      || held.numeralContactPairs.length !== 3 || held.maximumNumeralContactGapPx > 0.15
+      || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
+      || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
+      || loaded.equivalentPlasticStrain < 0.45 || loaded.maximumFoldOffsetPx < 25
+      || loaded.maximumContactPenetrationPx > 2.5 || loaded.stressMPa < 30
+      || released.stressMPa !== 0 || released.platenContactCount !== 0
+      || released.equivalentPlasticStrain < loaded.equivalentPlasticStrain
+      || released.maximumFoldOffsetPx < loaded.maximumFoldOffsetPx * 0.95
+      || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
+      || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {
+      throw new Error(`Canister contact and plastic response at ${clock}: ${JSON.stringify({ initial, settled, squeezing, loaded, held, released })}`);
+    }
+    console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${loaded.stressMPa.toFixed(1)} MPa`);
   }
-  console.log("plasticpress", JSON.stringify({ pressInitial, pressSliding, pressPacked, pressLoaded, pressReleaseStart, pressLifting, pressReleased }));
+
+  const insideLightStart = await visit("optics", 0, "07:32");
+  const insideLightHalf = await visit("optics", 0.5, "07:32");
+  const insideLightEnd = await visit("optics", 1, "07:32");
+  const outsideLight = await visit("opticsfield", 0.45, "07:32");
+  const outsideOtherMinute = await visit("opticsfield", 0.45, "07:33");
+  const outsideReplay = await visit("opticsfield", 0.45, "07:32");
+  if (insideLightStart.exteriorGlass || !outsideLight.exteriorGlass
+    || Math.min(insideLightStart.travel, insideLightEnd.travel) !== 0
+    || Math.max(insideLightStart.travel, insideLightEnd.travel) !== 1
+    || Math.abs(insideLightHalf.travel - 0.5) > 1e-10
+    || insideLightStart.sweepOffset * insideLightEnd.sweepOffset >= 0
+    || outsideLight.beamRayCount < 30
+    || JSON.stringify(outsideLight.beamDirection) === JSON.stringify(outsideOtherMinute.beamDirection)
+    || JSON.stringify(outsideLight.beamDirection) !== JSON.stringify(outsideReplay.beamDirection)
+    || outsideLight.sweepOffset !== outsideReplay.sweepOffset) {
+    throw new Error(`Glass optics seeded sweep: ${JSON.stringify({ insideLightStart, insideLightHalf, insideLightEnd, outsideLight, outsideOtherMinute, outsideReplay })}`);
+  }
 
   const electrostaticZero = await visit("electrostatics", 0);
   const electrostaticMid = await visit("electrostatics", 0.35);
@@ -781,8 +773,11 @@ try {
       || state.unmappedMaterialCellCount !== 0
       || state.materialBoundaryCellCount < 100
       || state.materialRendering !== "rfim-conforming-control-volume-mesh"
-      || state.sourceMomentX * state.magnetization >= 0)
+      || state.sourceMomentX * state.magnetization >= 0
+      || state.meanGapFieldDirectionX * state.magnetization < 0.75)
     || magneticNegative.magnetization > -0.8
+    || magneticStates.some(state => state.northPoleSegments < 30 || state.southPoleSegments < 30)
+    || magneticPositive.northToSouthLineCount < 1
     || magneticPositive.magnetization < 0.8
     || magneticReturn.magnetization > -0.8
     || Math.sign(magneticNegative.sourceMomentX) === Math.sign(magneticPositive.sourceMomentX)
@@ -1112,15 +1107,20 @@ try {
   await checkHourglass("08:08");
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const granularFlow = await visit("granularflow", 0.6);
-  if (granularFlow?.particleCount !== 1500
+  const granularFlow = await visit("granularflow", 0.6, "07:32");
+  const lateGrains = await visit("granularflow", 0.95, "07:32");
+  if (granularFlow.particleCount !== 1500
     || granularFlow.wallGeometry !== "smooth-mask-contour"
     || granularFlow.outlineRenderOrder !== "after-particles"
     || granularFlow.persistentOutlineAlpha < 0.35
-    || granularFlow.contourSegmentCount < 500) {
-    throw new Error(`External grain stream density regression: ${JSON.stringify(granularFlow)}`);
+    || granularFlow.contourSegmentCount < 500
+    || lateGrains.floorY !== 717 || lateGrains.lowestGrainEdge !== lateGrains.floorY
+    || lateGrains.depositedCount <= granularFlow.depositedCount || lateGrains.piledAboveFloorCount < 50
+    || lateGrains.pileHeight < 12 || !(lateGrains.legendHitCount > 0)) {
+    throw new Error(`Granules must collect on the viewport floor and collide with the legend: ${JSON.stringify({ granularFlow, lateGrains })}`);
   }
-  console.log("granularflow", JSON.stringify(granularFlow));
+  console.log("granularflow", JSON.stringify({ granularFlow, lateGrains }));
+
   const foamDensityFixtures = [
     { clock: "12:34", releasedInitial: 44 },
     { clock: "11:11", releasedInitial: 28 },
@@ -1221,17 +1221,18 @@ try {
       const original = api.draw;
       api.draw = (mode, env) => {
         const readout = original(mode, env);
-        const { ctx, mask, w, h } = env;
+        const { ctx, obstacleMask, legendObstacle, w, h } = env;
         const { data, width } = ctx.getImageData(0, 0, w, h);
         const ink = api.COLORS.ink;
         const channels = [1, 3, 5].map(i => Number.parseInt(ink.slice(i, i + 2), 16));
-        let solidSamples = 0, solidPaint = 0, exteriorSamples = 0, dryExterior = 0;
+        let solidSamples = 0, solidPaint = 0, exteriorSamples = 0, dryExterior = 0, legendSamples = 0;
         const pixelIsInk = (x, y) => channels.every((c, i) => data[4 * (y * width + x) + i] === c);
         for (let y = 5; y < h - 5; y += 4) {
           for (let x = 5; x < w - 5; x += 4) {
-            const nearby = [[0, 0], [-3, 0], [3, 0], [0, -3], [0, 3]].map(([dx, dy]) => mask.contains(x + dx, y + dy));
+            const nearby = [[0, 0], [-3, 0], [3, 0], [0, -3], [0, 3]].map(([dx, dy]) => obstacleMask.contains(x + dx, y + dy));
             if (nearby.every(Boolean)) {
               solidSamples++;
+              if (legendObstacle?.contains(x, y)) legendSamples++;
               if (!pixelIsInk(x, y)) solidPaint++;
             } else if (nearby.every(inside => !inside)) {
               exteriorSamples++;
@@ -1240,13 +1241,13 @@ try {
           }
         }
         api.draw = original;
-        resolve({ solidSamples, solidPaint, exteriorSamples, dryExterior, legend: env.legend });
+        resolve({ solidSamples, solidPaint, exteriorSamples, dryExterior, legendSamples, legend: env.legend });
         return readout;
       };
     }));
-    if (paint.solidSamples < 50 || paint.solidPaint || paint.dryExterior / paint.exteriorSamples > 0.001
+    if (paint.solidSamples < 50 || paint.legendSamples < 50 || paint.solidPaint || paint.dryExterior / paint.exteriorSamples > 0.001
         || paint.legend.title !== "Bubble count" || paint.legend.note !== `${early.bubbles} of ${early.initial} bubbles`) {
-      throw new Error(`Exterior foam painted inside a digit or left a dry patch: ${JSON.stringify(paint)}`);
+      throw new Error(`Exterior foam painted inside a wall or left a dry patch in the open bath: ${JSON.stringify(paint)}`);
     }
     console.log(`exterior foam ${viewport.width} × ${viewport.height}: ${early.bubbles} → ${middle.bubbles} → ${late.bubbles}, conserved gas, no solid paint`);
   }
@@ -1312,14 +1313,18 @@ try {
   }
   console.log("solidification: liquid start, cold walls first, warm cores last, and visible late progression");
   const warmBath = await visit("solidificationfield", 0.015, "08:06");
+  const edgeNuclei = await visit("solidificationfield", 0.075, "08:06");
   const chillGrains = await visit("solidificationfield", 0.17, "08:06");
   const frozenBath = await visit("solidificationfield", 1, "08:06");
-  if (warmBath.solid !== 0 || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
+  if (warmBath.solid !== 0 || warmBath.legendNuclei !== 0 || !edgeNuclei.legendObstacle
+    || edgeNuclei.legendNuclei < 4 || edgeNuclei.rimNuclei <= edgeNuclei.legendNuclei
+    || chillGrains.legendNuclei < edgeNuclei.legendNuclei
+    || chillGrains.rimNuclei < 30 || chillGrains.deepestSolid > chillGrains.coolingFront
     || chillGrains.counterChambers !== 0 || frozenBath.solidPercent < 99.9
     || frozenBath.boundaryEdges <= chillGrains.boundaryEdges) {
     throw new Error("The external melt must nucleate at the cold walls, fill the open pockets, and preserve grain boundaries");
   }
-  console.log("external solidification: cold-wall nucleation, connected Tempus Round pockets, and full bath capture");
+  console.log("external solidification: digit and legend nucleation, connected pockets, and full bath capture");
   for (const width of [2240, 640]) {
     await page.setViewportSize({ width, height: width === 2240 ? 1260 : 380 });
     for (const progress of [0, 0.98]) {

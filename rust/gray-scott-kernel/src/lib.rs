@@ -1,3 +1,13 @@
+mod truss;
+
+mod growth;
+
+mod grains;
+
+mod press;
+
+mod field;
+
 use std::mem;
 use std::slice;
 
@@ -479,26 +489,6 @@ fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
     amount * amount * (3.0 - 2.0 * amount)
 }
 
-#[inline(always)]
-fn cell_on_edge(x: usize, y: usize, edge: i32, columns: usize, rows: usize) -> bool {
-    match edge {
-        0 => y == 0,
-        1 => x == columns - 1,
-        2 => y == rows - 1,
-        _ => x == 0,
-    }
-}
-
-#[inline(always)]
-fn edge_cell(edge: i32, offset: usize, inset: usize, columns: usize, rows: usize) -> usize {
-    match edge {
-        0 => inset * columns + offset,
-        2 => (rows - 1 - inset) * columns + offset,
-        3 => offset * columns + inset,
-        _ => offset * columns + columns - 1 - inset,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn lbm_collision(
     populations: &[f32],
@@ -621,20 +611,17 @@ pub unsafe extern "C" fn lbm_advance_external(
     velocity_y_pointer: *mut f32,
     density_pointer: *mut f32,
     fluid_pointer: *const u8,
-    inlet_pointer: *mut u8,
-    open_pointer: *mut u8,
+    inlet_pointer: *const u8,
+    open_pointer: *const u8,
+    outlet_sources_pointer: *const i32,
     columns: usize,
     rows: usize,
     start_step: usize,
     steps: usize,
     relaxation_time: f32,
     maximum_inlet_velocity: f32,
-    inlet_edge: i32,
-    outlet_edge: i32,
-    propagation_x: i32,
-    propagation_y: i32,
-    periodic_x: i32,
-    periodic_y: i32,
+    propagation_x: f32,
+    propagation_y: f32,
 ) {
     let count = columns * rows;
     let population_count = count * 9;
@@ -646,34 +633,25 @@ pub unsafe extern "C" fn lbm_advance_external(
     let velocity_y = unsafe { slice::from_raw_parts_mut(velocity_y_pointer, count) };
     let density = unsafe { slice::from_raw_parts_mut(density_pointer, count) };
     let fluid = unsafe { slice::from_raw_parts(fluid_pointer, count) };
-    let inlet = unsafe { slice::from_raw_parts_mut(inlet_pointer, count) };
-    let open = unsafe { slice::from_raw_parts_mut(open_pointer, count) };
-    for cell in 0..count {
-        let x = cell % columns;
-        let y = cell / columns;
-        inlet[cell] = u8::from(cell_on_edge(x, y, inlet_edge, columns, rows));
-        open[cell] = u8::from(inlet[cell] != 0 || cell_on_edge(x, y, outlet_edge, columns, rows));
-    }
-    let transverse_span = if propagation_y != 0 { columns } else { rows };
+    let inlet = unsafe { slice::from_raw_parts(inlet_pointer, count) };
+    let open = unsafe { slice::from_raw_parts(open_pointer, count) };
+    let outlet_sources = unsafe { slice::from_raw_parts(outlet_sources_pointer, count) };
+    let transverse_span = (columns as f32).hypot(rows as f32);
     for local_step in 0..steps {
         let step = start_step + local_step;
         let ramp = smoothstep(0.0, 650.0, step as f32);
         let speed = maximum_inlet_velocity * ramp;
-        let tangent_x = propagation_y as f32;
-        let tangent_y = -propagation_x as f32;
+        let tangent_x = propagation_y;
+        let tangent_y = -propagation_x;
         let imposed = |x: usize, y: usize| {
-            let transverse = if propagation_y != 0 {
-                x as f32 / columns as f32
-            } else {
-                y as f32 / rows as f32
-            };
+            let transverse = (tangent_x * x as f32 + tangent_y * y as f32) / transverse_span;
             let perturbation = ramp
                 * (0.0045 * (transverse * std::f32::consts::TAU * 3.0 + step as f32 * 0.035).sin()
                     + 0.002
                         * (transverse * std::f32::consts::TAU * 7.0 - step as f32 * 0.019).sin());
             (
-                propagation_x as f32 * speed + tangent_x * perturbation,
-                propagation_y as f32 * speed + tangent_y * perturbation,
+                propagation_x * speed + tangent_x * perturbation,
+                propagation_y * speed + tangent_y * perturbation,
             )
         };
         lbm_collision(
@@ -689,28 +667,19 @@ pub unsafe extern "C" fn lbm_advance_external(
             inlet,
             imposed,
         );
-        lbm_stream(
-            post,
-            next,
-            fluid,
-            open,
-            columns,
-            rows,
-            periodic_x != 0,
-            periodic_y != 0,
-        );
-        for offset in 0..transverse_span {
-            let inlet_cell = edge_cell(inlet_edge, offset, 0, columns, rows);
-            let x = inlet_cell % columns;
-            let y = inlet_cell / columns;
-            let (ux, uy) = imposed(x, y);
-            for direction in 0..9 {
-                next[inlet_cell * 9 + direction] = lbm_equilibrium(direction, 1.0, ux, uy);
+        lbm_stream(post, next, fluid, open, columns, rows, false, false);
+        for (cell, &is_open) in open.iter().enumerate() {
+            if is_open == 0 {
+                continue;
             }
-            let outlet_cell = edge_cell(outlet_edge, offset, 0, columns, rows);
-            let source_cell = edge_cell(outlet_edge, offset, 1, columns, rows);
-            for direction in 0..9 {
-                next[outlet_cell * 9 + direction] = next[source_cell * 9 + direction];
+            if inlet[cell] != 0 {
+                let (ux, uy) = imposed(cell % columns, cell / columns);
+                for direction in 0..9 {
+                    next[cell * 9 + direction] = lbm_equilibrium(direction, 1.0, ux, uy);
+                }
+            } else if outlet_sources[cell] >= 0 {
+                let source = outlet_sources[cell] as usize * 9;
+                next.copy_within(source..source + 9, cell * 9);
             }
         }
         mem::swap(&mut populations, &mut next);

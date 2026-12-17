@@ -308,7 +308,7 @@
     const { mask, w, h } = env;
     const geometry = rest ? { rim: true } : env.geometry;
     let grid, lattice, cells;
-    const rounded = geometry.domainMesh?.contours || geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
+    const rounded = geometry.numeralContours || geometry.domainMesh?.contours || geometry.contourLoops || (!geometry.mesh && !geometry.shiftX
       && (geometry.wall || geometry.rim || !geometry.grid) && mask.contours);
     // A cut-cell rim depicts the design silhouette while retaining the native
     // solver cells for identity transitions. Solver/contact geometry remains

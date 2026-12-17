@@ -284,6 +284,12 @@
     return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
   }
 
+  function seededOrientation(seed, salt) {
+    const selectionSeed = hashString(`${seed}:${salt}`);
+    const angle = 2 * Math.PI * random01(selectionSeed);
+    return { selectionSeed, angle, vector: { x: Math.cos(angle), y: Math.sin(angle) } };
+  }
+
   function intervalMs(cadence) {
     if (cadence === "minute") return 60_000;
     if (cadence === "hour") return 3_600_000;
@@ -529,6 +535,7 @@
     smoothstep,
     hashString,
     random01,
+    seededOrientation,
     intervalMs,
     bucketFor,
     progressFor,
