@@ -17,7 +17,7 @@
   const solverFinalizer = typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry(solver => solver.dispose()) : null;
 
-  function sampleMesh(mask, spacing, seam) {
+  function sampleMesh(mask, spacing, seam, cutSnap = 0) {
     const { left, right, top, bottom } = mask.bounds;
     const seamY = seam?.y ?? null;
     const containsVoid = mask.voidMask?.contours
@@ -60,11 +60,11 @@
         if (inMaterial(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))) inside = t;
         else outside = t;
       }
-      // This intersection is both a solver node and a rendered node. Keep it
-      // on the canonical contour instead of introducing a safer display-only
-      // offset that would make the two geometries disagree.
+      // The solver and renderer share the cut node. The press may collapse
+      // near-coincident cuts onto the inside vertex to avoid thin sliver elements.
       const t = (inside + outside) * 0.5;
-      const id = vertex({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y),
+      const near = a.inside && t < cutSnap ? a : b.inside && 1 - t < cutSnap ? b : null;
+      const id = near ? vertex(near) : vertex({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y),
         level: a.level + t * (b.level - a.level), id: -1 });
       cuts.set(key, id);
       return id;
@@ -76,7 +76,10 @@
         if (from.inside) polygon.push(vertex(from));
         if (from.inside !== to.inside) polygon.push(intersection(from, to));
       }
-      for (let i = 1; i < polygon.length - 1; i++) triangles.push([polygon[0], polygon[i], polygon[i + 1]]);
+      for (let i = 1; i < polygon.length - 1; i++) {
+        const first = polygon[0], second = polygon[i], third = polygon[i + 1];
+        if (first !== second && second !== third && third !== first) triangles.push([first, second, third]);
+      }
     }
     for (let row = 0; row < rows - 1; row++) {
       for (let col = 0; col < columns - 1; col++) {
@@ -132,8 +135,8 @@
     return { edges: [...edges.values()], regions, regionForNode };
   }
 
-  function sampleSurface(mask, spacing) {
-    const mesh = sampleMesh(mask, spacing);
+  function sampleSurface(mask, spacing, cutSnap) {
+    const mesh = sampleMesh(mask, spacing, null, cutSnap);
     const { edges, regions } = topology(mesh.nodes, mesh.triangles);
     return { ...mesh, edges, regions };
   }

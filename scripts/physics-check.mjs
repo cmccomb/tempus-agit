@@ -682,32 +682,35 @@ try {
   for (const clock of ["07:32", "12:34"]) {
     const initial = await visit("plasticpress", 0, clock);
     const settled = await visit("plasticpress", 0.16, clock);
-    const squeezing = await visit("plasticpress", 0.45, clock);
     const loaded = await visit("plasticpress", 0.62, clock);
     const held = await visit("plasticpress", 0.65, clock);
     const released = await visit("plasticpress", 1, clock);
-    if (loaded.contactModel !== "deformed-digit-edges-with-friction" || loaded.numeralCount !== 4
-      || loaded.apparatus.platenCount !== 2 || initial.floorContactCount !== 0 || initial.stressMPa !== 0
-      || settled.floorContactCount < 2 || !settled.numeralPoses.every(pose => pose.dy > 10)
-      || !settled.numeralPoses.some(pose => Math.abs(pose.dx) > 3 && Math.abs(pose.angle) > 0.04)
+    if (loaded.contactModel !== "unilateral-boundary-contact-with-friction"
+      || loaded.deformationModel !== "elastoplastic-edge-and-area-constraints"
+      || loaded.numeralCount !== 4 || loaded.apparatus.platenCount !== 2
+      || initial.floorContactCount !== 0 || initial.meanPlasticStrain !== 0
+      || settled.floorContactCount < 2 || settled.platenContactCount !== 0
       || loaded.apparatus.leftPlatenX <= settled.apparatus.leftPlatenX
       || loaded.apparatus.rightPlatenX >= settled.apparatus.rightPlatenX
-      || loaded.solverBackend !== "rust-wasm" || loaded.deformationModel !== "irreversible-buckling-folds"
-      || squeezing.platenContactCount !== 2 || squeezing.contactArrowCount !== 2
-      || !loaded.loadPath || !held.loadPath || held.platenContactCount !== 2
-      || held.numeralContactPairs.length !== 3 || held.maximumNumeralContactGapPx > 0.15
+      || loaded.platenContactCount !== 2 || held.platenContactCount !== 2
+      || loaded.contactArrowCount !== 2 || loaded.numeralContactPairs.length < 3
+      || loaded.maximumContactPenetrationPx > 2.5
+      || !loaded.platenReactions.every(reaction => reaction > 0)
       || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
       || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
-      || loaded.equivalentPlasticStrain < 0.45 || loaded.maximumFoldOffsetPx < 25
-      || loaded.maximumContactPenetrationPx > 2.5 || loaded.stressMPa < 30
-      || released.stressMPa !== 0 || released.platenContactCount !== 0
-      || released.equivalentPlasticStrain < loaded.equivalentPlasticStrain
-      || released.maximumFoldOffsetPx < loaded.maximumFoldOffsetPx * 0.95
+      || loaded.meanPlasticStrain < settled.meanPlasticStrain + 0.04
+      || loaded.maximumPlasticStrain <= 2 * loaded.meanPlasticStrain
+      || Math.abs(loaded.areaRatio - 1) > 0.10
+      || loaded.invertedElementCount !== 0 || released.invertedElementCount !== 0
+      || released.platenContactCount !== 0 || released.contactArrowCount !== 0
+      || !released.platenReactions.every(reaction => reaction === 0)
+      || released.meanPlasticStrain < loaded.meanPlasticStrain
+      || released.areaRatio <= loaded.areaRatio
       || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
       || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {
-      throw new Error(`Canister contact and plastic response at ${clock}: ${JSON.stringify({ initial, settled, squeezing, loaded, held, released })}`);
+      throw new Error(`Hydraulic press mechanics at ${clock}: ${JSON.stringify({ initial, settled, loaded, held, released })}`);
     }
-    console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${loaded.stressMPa.toFixed(1)} MPa`);
+    console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${(100 * loaded.meanPlasticStrain).toFixed(1)}% mean plastic strain`);
   }
 
   const insideLightStart = await visit("optics", 0, "07:32");

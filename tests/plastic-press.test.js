@@ -4,63 +4,51 @@ const Press = require("../src/plastic-press.js");
 require("../src/numeral-curves");
 require("../src/numeral-geometry");
 
-test("bilinear response reaches yield continuously and then hardens", () => {
-  const { elasticModulusMPa, yieldStressMPa, hardeningModulusMPa } = Press.MATERIAL;
-  const elastic = Press.monotonicResponse(0.01);
-  assert.equal(elastic.yielded, false);
-  assert.equal(elastic.plasticStrain, 0);
-  assert.equal(elastic.stressMPa, 11);
-  const onset = yieldStressMPa / elasticModulusMPa;
-  assert.ok(Math.abs(Press.monotonicResponse(onset).stressMPa - yieldStressMPa) < 1e-10);
-  const yielded = Press.monotonicResponse(0.105);
-  assert.ok(yielded.yielded && yielded.plasticStrain > 0.06);
-  assert.ok(Math.abs(yielded.stressMPa - yieldStressMPa
-    - hardeningModulusMPa * yielded.plasticStrain) < 1e-10);
-});
+function maskFromPolygons(polygons, width, height) {
+  const contours = polygons.map(loop => loop.map(([x, y]) => ({ x, y })));
+  return { contours, contains: globalThis.NumeralGeometry.prepareContains(contours),
+    bounds: { left: 0, right: width, top: 0, bottom: height, height, width } };
+}
 
-test("numeral bodies settle, transmit platen load and retain plastic set on unloading", () => {
-  const contours = [0, 38, 76, 114].map(x => [
-    { x, y: 0 }, { x: x + 24, y: 0 }, { x: x + 26, y: 46 }, { x, y: 50 }
-  ]);
-  const mask = { contours, contains: globalThis.NumeralGeometry.prepareContains(contours),
-    bounds: { left: 0, right: 140, top: 0, bottom: 50, height: 50, width: 140, cx: 70, cy: 25 } };
-  const state = Press.create(mask, 2, 213);
+test("the press loads deformable parts through contact and leaves plastic set", () => {
+  const mask = maskFromPolygons([0, 38, 76, 114].map(x =>
+    [[x, 0], [x + 24, 0], [x + 17, 14], [x + 14, 48], [x, 50], [x + 3, 21]]), 140, 50);
+  const state = Press.create(mask, 2.5, 213);
   const initial = Press.frameAt(state, 0);
+  const falling = Press.frameAt(state, 0.04);
   const settled = Press.frameAt(state, 0.16);
-  const loaded = Press.frameAt(state, 0.61);
+  const loaded = Press.frameAt(state, 0.62);
   const released = Press.frameAt(state, 1);
-  assert.ok(initial.bodies.length === 4 && initial.contacts.length === 0);
-  assert.ok(settled.contacts.some(contact => contact.kind === "floor"));
-  assert.ok(settled.bodies.every(body => body.y > body.originY));
-  assert.ok(settled.bodies.some(body => Math.abs(body.angle) > 0.02));
-  assert.ok(loaded.width < settled.width && released.width > loaded.width);
-  assert.ok(loaded.loadPath && loaded.strain.stressMPa > 0 && loaded.strain.plasticStrain > 0.02);
-  const loadedBodies = loaded.bodies.map((pose, index) => ({ ...state.bodies[index], ...pose }));
-  const measured = state.solver.relax({ ...state, bodies: loadedBodies }, loaded.width, loaded.strain, 0);
-  const digitPairs = new Set(measured.filter(contact => contact.kind === "digit")
-    .map(({ a, b }) => `${loadedBodies.indexOf(a)}-${loadedBodies.indexOf(b)}`));
-  assert.deepEqual(digitPairs, new Set(["0-1", "1-2", "2-3"]));
-  assert.ok(measured.every(contact => Math.abs(contact.depth) < 0.05));
-  assert.ok(released.strain.plasticStrain >= loaded.strain.plasticStrain);
-  assert.equal(released.strain.stressMPa, 0);
+
+  assert.equal(state.bodies.length, 4);
+  assert.equal(initial.meanPlasticStrain, 0);
+  assert.equal(falling.meanPlasticStrain, 0);
+  assert.ok(falling.y.some((position, id) => position > initial.y[id]));
+  assert.equal(settled.walls[2].bodies.length, 4);
+  assert.ok(loaded.width < settled.width);
+  assert.deepEqual(loaded.pairs.map(({ a, b }) => [a, b]), [[0, 1], [1, 2], [2, 3]]);
+  assert.ok(loaded.walls.slice(0, 2).every(wall => wall.reaction > 0));
+  assert.ok(loaded.meanPlasticStrain > settled.meanPlasticStrain + 0.01);
+  assert.ok(loaded.maximumPlasticStrain > loaded.meanPlasticStrain * 2);
+  assert.ok(loaded.pairs.every(pair => pair.depth < state.spacing * 0.3));
+  assert.ok(Math.abs(loaded.areaRatio - 1) < 0.1);
+
+  assert.equal(released.width, initial.width);
+  assert.ok(released.walls.slice(0, 2).every(wall => wall.reaction === 0));
+  assert.ok(released.areaRatio > loaded.areaRatio);
+  assert.ok(state.frames.every(frame => frame.invertedElementCount === 0));
+  assert.ok(released.meanPlasticStrain >= loaded.meanPlasticStrain);
   assert.deepEqual(Press.frameAt(state, 0.16), settled);
 });
 
-test("a digit can sit inside a concavity without transmitting load across the empty space", () => {
-  const contours = [
+test("a digit inside a concavity can fall without transmitting contact across the gap", () => {
+  const polygons = [
     [[0, 0], [44, 0], [44, 8], [10, 8], [10, 42], [44, 42], [44, 50], [0, 50]],
     [[18, 12], [30, 12], [30, 38], [18, 38]]
-  ].map(loop => loop.map(([x, y]) => ({ x, y })));
-  const mask = { contours, contains: globalThis.NumeralGeometry.prepareContains(contours),
-    bounds: { left: 0, right: 44, top: 0, bottom: 50, height: 50, width: 44, cx: 22, cy: 25 } };
-  const state = Press.create(mask, 1, 213);
-  const strain = Press.monotonicResponse(0);
-  const contacts = () => state.solver.relax(state, state.openWidth, strain, 0)
-    .filter(contact => contact.kind === "digit");
-  assert.equal(contacts().length, 0);
-  state.bodies[1].y -= 4.1;
-  const hit = contacts()[0];
-  assert.ok(hit && hit.ny > 0.99);
-  assert.ok(Math.abs(hit.depth - 0.1) < 0.01);
-  assert.ok(Math.abs(hit.y - 7.95) < 0.01);
+  ];
+  const state = Press.create(maskFromPolygons(polygons, 44, 50), 2, 213);
+  const frame = Press.frameAt(state, 0.04);
+  assert.equal(state.bodies.length, 2);
+  assert.equal(frame.pairs.length, 0);
+  assert.equal(frame.meanPlasticStrain, 0);
 });
