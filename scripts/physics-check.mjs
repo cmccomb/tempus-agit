@@ -690,6 +690,7 @@ try {
       || loaded.numeralCount !== 4 || loaded.apparatus.platenCount !== 2
       || initial.floorContactCount !== 0 || initial.meanPlasticStrain !== 0
       || settled.floorContactCount < 2 || settled.platenContactCount !== 0
+      || settled.meanPlasticStrain >= 0.0005 || Math.abs(settled.areaRatio - 1) > 0.008
       || loaded.apparatus.leftPlatenX <= settled.apparatus.leftPlatenX
       || loaded.apparatus.rightPlatenX >= settled.apparatus.rightPlatenX
       || loaded.platenContactCount !== 2 || held.platenContactCount !== 2
@@ -698,7 +699,8 @@ try {
       || !loaded.platenReactions.every(reaction => reaction > 0)
       || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
       || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
-      || loaded.meanPlasticStrain < settled.meanPlasticStrain + 0.04
+      || loaded.meanPlasticStrain < settled.meanPlasticStrain + 0.002
+      || loaded.meanPlasticStrain > 0.03
       || loaded.maximumPlasticStrain <= 2 * loaded.meanPlasticStrain
       || Math.abs(loaded.areaRatio - 1) > 0.10
       || loaded.invertedElementCount !== 0 || released.invertedElementCount !== 0

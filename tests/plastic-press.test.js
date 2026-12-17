@@ -25,10 +25,12 @@ test("the press loads deformable parts through contact and leaves plastic set", 
   assert.equal(falling.meanPlasticStrain, 0);
   assert.ok(falling.y.some((position, id) => position > initial.y[id]));
   assert.equal(settled.walls[2].bodies.length, 4);
+  assert.ok(settled.meanPlasticStrain < 0.0005);
+  assert.ok(Math.abs(settled.areaRatio - 1) < 0.008);
   assert.ok(loaded.width < settled.width);
   assert.deepEqual(loaded.pairs.map(({ a, b }) => [a, b]), [[0, 1], [1, 2], [2, 3]]);
   assert.ok(loaded.walls.slice(0, 2).every(wall => wall.reaction > 0));
-  assert.ok(loaded.meanPlasticStrain > settled.meanPlasticStrain + 0.01);
+  assert.ok(loaded.meanPlasticStrain > settled.meanPlasticStrain + 0.003);
   assert.ok(loaded.maximumPlasticStrain > loaded.meanPlasticStrain * 2);
   assert.ok(loaded.pairs.every(pair => pair.depth < state.spacing * 0.3));
   assert.ok(Math.abs(loaded.areaRatio - 1) < 0.1);

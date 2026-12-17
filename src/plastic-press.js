@@ -12,15 +12,16 @@
 
   const STEPS = 216;
   const DT = 1 / 90;
-  const ITERATIONS = 14;
+  const ITERATIONS = 18;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
   const RELEASE_END = 0.84;
   const FRICTION = 0.32;
-  const ELASTIC_COMPLIANCE = 0.09; // XPBD compliance divided by DT², in mesh units.
-  const YIELD_STRAIN = 0.045;
-  const HARDENING = 0.12;
-  const STRAIN_SCALE = 0.30;
+  const GRAVITY = 1.1; // Digit heights per second squared.
+  const ELASTIC_COMPLIANCE = 0.02; // XPBD compliance divided by DT², in mesh units.
+  const YIELD_STRAIN = 0.065;
+  const HARDENING = 0.28;
+  const STRAIN_SCALE = 0.12;
   const scenes = new WeakMap();
 
   function create(mask, spacing, seed) {
@@ -34,7 +35,8 @@
     const edges = mesh.edges.map(({ from: a, to: b, shared }, index) => {
       edgesByPair.set(Math.min(a, b) * x.length + Math.max(a, b), index);
       const length = Math.hypot(x[b] - x[a], y[b] - y[a]);
-      return { a, b, shared, length, rest: length, multiplier: 0, plastic: 0 };
+      return { a, b, shared, length, rest: length, multiplier: 0, plastic: 0,
+        compliance: ELASTIC_COMPLIANCE };
     });
     const elements = mesh.triangles.map(([a, b, c]) => {
       const area = (x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a]);
@@ -71,7 +73,7 @@
       const originX = ids.reduce((sum, id) => sum + x[id], 0) / ids.length;
       const originY = ids.reduce((sum, id) => sum + y[id], 0) / ids.length;
       const random = purpose => Core.random01(Core.hashString(`${seed}:press:${index}:${purpose}`));
-      const spin = (index % 2 ? 1 : -1) * (0.16 + 0.24 * random("spin"));
+      const spin = (index % 2 ? 1 : -1) * (0.055 + 0.09 * random("spin"));
       const slide = (random("slide") - 0.5) * height * 0.14;
       for (const id of ids) {
         component[id] = index;
@@ -88,26 +90,58 @@
 
     const openWidth = right - left + height * 0.28;
     const looseWidth = regions.reduce((sum, region) => sum + region.right - region.left, 0);
-    const floor = bottom + height * 0.18, roof = top - height * 0.15;
+    const floor = bottom + height * 0.035, roof = top - height * 0.15;
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
-    const closedWidth = Math.max(0.71 * looseWidth, restArea / ((floor - roof) * 0.72));
+    const closedWidth = Math.max(0.72 * looseWidth, restArea / ((floor - roof) * 0.72));
     const state = { ...mesh, seed, spacing, height, x, y, vx, vy, inverseMass, edges, elements,
+      constraints: edges.concat(spanningConstraints(edges, x, y, spacing)),
       bodies, contourLoops, boundaryIds, restArea, openWidth, closedWidth, floor, roof,
       center: (left + right) * 0.5, previousX: x.slice(), previousY: y.slice(), frames: [] };
     state.frames.push(snapshot(state, openWidth, [], []));
     return state;
   }
 
+  function spanningConstraints(edges, x, y, spacing) {
+    // Longer constraints transmit load across several cells in each sweep.
+    // Every span must follow three existing collinear edges through the material.
+    const links = new Map();
+    const tolerance = spacing * 1e-6;
+    for (let { a, b } of edges) {
+      let dx = x[b] - x[a], dy = y[b] - y[a];
+      if (dx < -tolerance || (Math.abs(dx) <= tolerance && dy < 0)) {
+        [a, b] = [b, a];
+        dx = -dx;
+        dy = -dy;
+      }
+      const u = Math.round(dx / spacing), v = Math.round(dy / spacing);
+      if ((!u && !v) || Math.abs(dx - u * spacing) > tolerance
+        || Math.abs(dy - v * spacing) > tolerance) continue;
+      links.set(a * 9 + (u + 1) * 3 + v + 1, b);
+    }
+    const spans = [];
+    for (const [key, b] of links) {
+      const a = Math.floor(key / 9), direction = key % 9;
+      const c = links.get(b * 9 + direction);
+      if (c === undefined) continue;
+      const d = links.get(c * 9 + direction);
+      if (d === undefined) continue;
+      const length = Math.hypot(x[d] - x[a], y[d] - y[a]);
+      spans.push({ a, b: d, length, rest: length, multiplier: 0, plastic: 0,
+        compliance: 0.32 });
+    }
+    return spans;
+  }
+
   // Each compliant distance constraint carries an XPBD multiplier for the current step.
   function solveEdges(state) {
     const { x, y, inverseMass } = state;
-    for (const edge of state.edges) {
-      const { a, b, rest, multiplier } = edge;
+    for (const edge of state.constraints) {
+      const { a, b, rest, multiplier, compliance } = edge;
       const dx = x[b] - x[a], dy = y[b] - y[a], length = Math.sqrt(dx * dx + dy * dy);
       if (length < 1e-8) continue;
-      const change = (rest - length - ELASTIC_COMPLIANCE * multiplier)
-        / (inverseMass[a] + inverseMass[b] + ELASTIC_COMPLIANCE);
+      const change = (rest - length - compliance * multiplier)
+        / (inverseMass[a] + inverseMass[b] + compliance);
       edge.multiplier += change;
       const dxPerMass = change * dx / length, dyPerMass = change * dy / length;
       x[a] -= inverseMass[a] * dxPerMass;
@@ -303,7 +337,7 @@
 
   function updatePlasticity(state) {
     const { x, y } = state;
-    for (const edge of state.edges) {
+    for (const edge of state.constraints) {
       if (edge.length < 1e-5 * state.spacing) continue;
       const length = Math.max(edge.length * 0.2, Math.hypot(x[edge.b] - x[edge.a], y[edge.b] - y[edge.a]));
       const strain = Math.log(length / edge.rest);
@@ -311,7 +345,7 @@
       if (excess <= 0) continue;
       // This reduced material stores a permanent stretch for each edge.
       // The separate signed-area constraints resist both compaction and inversion.
-      const logStretch = Core.clamp(Math.log(edge.rest / edge.length) + Math.sign(strain) * 0.16 * excess, -0.85, 0.70);
+      const logStretch = Core.clamp(Math.log(edge.rest / edge.length) + Math.sign(strain) * 0.10 * excess, -0.85, 0.70);
       const next = edge.length * Math.exp(logStretch);
       edge.plastic += Math.abs(Math.log(next / edge.rest));
       edge.rest = next;
@@ -350,9 +384,9 @@
     previousY.set(y);
     for (let id = 0; id < x.length; id++) {
       x[id] += vx[id] * DT;
-      y[id] += (vy[id] + state.height * 6 * DT) * DT;
+      y[id] += (vy[id] + state.height * GRAVITY * DT) * DT;
     }
-    for (const edge of state.edges) edge.multiplier = 0;
+    for (const edge of state.constraints) edge.multiplier = 0;
     const walls = Array.from({ length: 3 }, () => ({ body: new Set(), reaction: 0, moment: 0 }));
     for (let i = 0; i < ITERATIONS; i++) {
       solveEdges(state);
