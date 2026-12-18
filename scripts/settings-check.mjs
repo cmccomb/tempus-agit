@@ -34,20 +34,10 @@ try {
   const options = await page.locator('input[name="enabled-mode"]').evaluateAll(inputs => inputs.map(input => input.value));
   const enabledChoices = () => page.locator('input[name="enabled-mode"]:checked')
     .evaluateAll(inputs => inputs.map(input => input.value).sort().join(","));
-  const defaultRotation = Catalog.DEFAULT_ROTATION.join(",");
-  const defaultChoiceSet = [...Catalog.DEFAULT_ROTATION].sort().join(",");
+  const fullCatalog = Catalog.MODES.join(",");
   const fullChoiceSet = [...Catalog.MODES].sort().join(",");
-  if (options.sort().join(",") !== fullChoiceSet || await enabledChoices() !== defaultChoiceSet) {
-    throw new Error("A clean launch must list the full catalog and check only the default rotation");
-  }
-  const latticeVoidFracture = page.locator('input[name="enabled-mode"][value="voidfracture"]');
-  const softVoidFracture = page.locator('input[name="enabled-mode"][value="softvoidfracture"]');
-  if (await latticeVoidFracture.isChecked() || !await softVoidFracture.isChecked()) {
-    throw new Error("Only the soft negative-space fracture should start enabled");
-  }
-  await latticeVoidFracture.check();
-  if (await enabledChoices() !== fullChoiceSet) {
-    throw new Error("The lattice negative-space fracture must remain selectable");
+  if (options.sort().join(",") !== fullChoiceSet || await enabledChoices() !== fullChoiceSet) {
+    throw new Error(`Expected all ${Catalog.MODES.length} selectable modes to be checked on a clean launch`);
   }
   await page.selectOption("#color-scheme", "oxide");
   await page.locator("#rotation-minutes").fill("2");
@@ -138,10 +128,10 @@ try {
     stored: JSON.parse(localStorage.getItem("tempus-agit:v0.8:settings") || "null")
   }));
   if (relaunched.scheme !== "oxide" || relaunched.rotation !== "2"
-      || relaunched.enabled !== defaultRotation || await enabledChoices() !== defaultChoiceSet
+      || relaunched.enabled !== fullCatalog || await enabledChoices() !== fullChoiceSet
       || relaunched.stored?.rotationMinutes !== 2 || relaunched.stored?.colorScheme !== "oxide"
       || Object.hasOwn(relaunched.stored, "enabledModes")) {
-    throw new Error(`Relaunch did not restore the default rotation while preserving palette and interval: ${JSON.stringify(relaunched)}`);
+    throw new Error(`Relaunch did not restore the full catalog while preserving palette and interval: ${JSON.stringify(relaunched)}`);
   }
 
   const stalePreferences = [
@@ -155,7 +145,9 @@ try {
       saved: { enabledModes: ["waterfill", "watertank"], rotationMinutes: 1, colorScheme: "oxide",
         paletteOverrides: { oxide: { waterLiquid: "#123456", pocketGas: "#345678", particle: "#abcdef" } } } },
     { key: "chronophysics:v0.6:settings", urlMode: "watertank", scheme: "nocturne", rotation: "1",
-      saved: { selectionCadence: "fixed", fixedMode: "watertank", colorScheme: "nocturne" } }
+      saved: { selectionCadence: "fixed", fixedMode: "watertank", colorScheme: "nocturne" } },
+    { key: "tempus-agit:v0.8:settings", urlMode: "voidfracture", scheme: "mineral", rotation: "1",
+      saved: { enabledModes: ["voidfracture"] } }
   ];
   for (const { key, urlMode, saved, scheme, rotation } of stalePreferences) {
     await page.evaluate(({ storageKey, settings }) => {
@@ -179,9 +171,9 @@ try {
         || JSON.stringify(state.particle) !== '{"particle":"#abcdef"}')) {
       throw new Error(`Retired water color overrides were retained or an active particle override was lost: ${JSON.stringify(state)}`);
     }
-    if (state.enabled !== defaultRotation || await enabledChoices() !== defaultChoiceSet
-        || !Catalog.DEFAULT_ROTATION.includes(state.selected) || state.rotation !== rotation || state.scheme !== scheme) {
-      throw new Error(`Stale preferences did not restore the default rotation while preserving appearance and timing: ${JSON.stringify({ saved, state })}`);
+    if (state.enabled !== fullCatalog || await enabledChoices() !== fullChoiceSet
+        || !Catalog.MODES.includes(state.selected) || state.rotation !== rotation || state.scheme !== scheme) {
+      throw new Error(`Stale preferences did not restore the full catalog while preserving appearance and timing: ${JSON.stringify({ saved, state })}`);
     }
   }
 
@@ -200,7 +192,7 @@ try {
       || !await page.locator("#simulation-legend").isVisible()
       || await page.getAttribute("body", "data-color-scheme") !== "oxide"
       || await page.getAttribute("body", "data-rotation-minutes") !== "3"
-      || await page.getAttribute("body", "data-enabled-modes") !== defaultRotation) {
+      || await page.getAttribute("body", "data-enabled-modes") !== fullCatalog) {
     throw new Error("Legacy View and seconds values changed the current display or discarded valid saved choices");
   }
   if (await page.locator("#fullscreen-hint").isVisible()) throw new Error("Escape hint appeared in a window");
@@ -277,8 +269,8 @@ try {
   await selectNone.click();
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
-  if (await enabledChoices() !== defaultChoiceSet || await page.getAttribute("body", "data-color-scheme") !== "plum") {
-    throw new Error("Relaunch from clock-only mode did not restore the default rotation and saved palette");
+  if (await enabledChoices() !== fullChoiceSet || await page.getAttribute("body", "data-color-scheme") !== "plum") {
+    throw new Error("Relaunch from clock-only mode did not restore the full catalog and saved palette");
   }
 
   const custom = await browser.newPage({ viewport: { width: 640, height: 380 } });
@@ -335,7 +327,7 @@ try {
   await custom.waitForFunction(() => document.body.dataset.playbackReady === "true");
   if (await custom.locator("#palette-foamFilm").inputValue() !== "#e134ca"
       || await custom.locator("#color-scheme").inputValue() !== "plum"
-      || await custom.locator('input[name="enabled-mode"]:checked').count() !== Catalog.DEFAULT_ROTATION.length) {
+      || await custom.locator('input[name="enabled-mode"]:checked').count() !== Catalog.MODES.length) {
     throw new Error("Per-preset overrides or normal launch choices were lost after reload");
   }
   await custom.close();
@@ -356,7 +348,7 @@ try {
   await blockedStorage.close();
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();
-  console.log("Tempus Agit settings passed: default rotation on launch, persistent palettes and intervals, session filtering, legacy recovery, and multi-minute rotation");
+  console.log("Tempus Agit settings passed: full catalog on launch, persistent palettes and intervals, session filtering, legacy recovery, and multi-minute rotation");
 } finally {
   server.kill("SIGTERM");
 }

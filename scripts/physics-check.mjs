@@ -810,115 +810,6 @@ try {
   }
   console.log("magneticfield", JSON.stringify({ magneticStart, magneticQuarter, magneticHalf, magneticEnd }));
 
-  const fracturePixelsConnect = () => page.evaluate(() => {
-    // The Mineral 12:08 plate at 1280 × 720 occupies this crop between
-    // its grips. Classify material above the backdrop in the drawn canvas.
-    const width = 952;
-    const height = 314;
-    const pixels = document.getElementById("simulation").getContext("2d")
-      .getImageData(184, 180, width, height).data;
-    const visited = new Uint8Array(width * height);
-    const queue = [];
-    function add(index) {
-      if (visited[index] || pixels[index * 4 + 1] < 22 || pixels[index * 4 + 2] < 22) return;
-      visited[index] = 1;
-      queue.push(index);
-    }
-    for (let x = 0; x < width; x += 1) add(x);
-    for (let index = 0; index < queue.length; index += 1) {
-      const cell = queue[index];
-      const column = cell % width;
-      if (cell >= width * (height - 1)) return true;
-      if (column > 0) add(cell - 1);
-      if (column < width - 1) add(cell + 1);
-      if (cell >= width) add(cell - width);
-      add(cell + width);
-    }
-    return false;
-  });
-  const voidFractureRest = await visit("voidfracture", 0, "12:08");
-  const restPixelsConnected = await fracturePixelsConnect();
-  const voidFractureLoaded = await visit("voidfracture", 0.999, "12:08");
-  const loadedPixelsConnected = await fracturePixelsConnect();
-  if (voidFractureLoaded.firstSnapSeconds == null || voidFractureLoaded.firstThroughCrackSeconds == null) {
-    throw new Error("The representative plate must nucleate a local crack and later tear through");
-  }
-  const firstFrame = (voidFractureLoaded.firstSnapSeconds + 0.2) / 60;
-  const middleFrame = (voidFractureLoaded.firstSnapSeconds + voidFractureLoaded.firstThroughCrackSeconds) / 120;
-  const voidFractureIsolated = await visit("voidfracture", firstFrame, "12:08");
-  const isolatedPixelsConnected = await fracturePixelsConnect();
-  const voidFractureProgressive = await visit("voidfracture", middleFrame, "12:08");
-  const progressivePixelsConnected = await fracturePixelsConnect();
-  if (!restPixelsConnected || !isolatedPixelsConnected
-      || !voidFractureProgressive.gripConnected || voidFractureProgressive.failedBondCount <= 1
-      || !progressivePixelsConnected || loadedPixelsConnected) {
-    throw new Error(`Fracture pixels must preserve the surviving material until grip disconnection: ${JSON.stringify({
-      restPixelsConnected, isolatedPixelsConnected, progressivePixelsConnected, loadedPixelsConnected
-    })}`);
-  }
-  if (voidFractureRest?.maximumApertureDisplacement !== 0
-    || voidFractureRest.failedFraction !== 0
-    || voidFractureRest.failedBondCount !== 0
-    || voidFractureRest.failedFaceCount !== 0
-    || voidFractureRest.failureEvents.length !== 0
-    || voidFractureRest.firstSnapSeconds !== null
-    || voidFractureRest.firstThroughCrackSeconds !== null
-    || !voidFractureRest.gripConnected
-    || voidFractureRest.throughCrack
-    || voidFractureRest.renderedCrackBondCount !== 0
-    || voidFractureRest.developingCohesiveBondCount !== 0
-    || voidFractureRest.maximumDevelopingCohesiveOpening !== 0
-    || voidFractureRest.maximumFaceSeparationProgress !== 0
-    || voidFractureRest.fullyErodedFaceCount !== 0
-    || voidFractureRest.topReactionN !== 0
-    || voidFractureRest.bottomReactionN !== 0
-    || voidFractureRest.forceEquilibriumResidual !== 0
-    || voidFractureRest.seededWeakBondCount <= 0
-    || voidFractureIsolated.failedBondCount !== 1
-    || voidFractureIsolated.failedPerimeterBondCount !== 1
-    || voidFractureIsolated.renderedCrackBondCount !== 1
-    || voidFractureIsolated.isolatedFailedBondCount !== 1
-    || !voidFractureIsolated.gripConnected
-    || voidFractureIsolated.throughCrack
-    || voidFractureIsolated.maximumRenderedCrackOpening <= 0.1
-    || voidFractureIsolated.developingCohesiveBondCount <= 0
-    || voidFractureIsolated.maximumDevelopingCohesiveOpening <= 0
-    || voidFractureIsolated.maximumFaceSeparationProgress <= 0
-    || voidFractureIsolated.maximumFaceSeparationProgress >= 1
-    || voidFractureIsolated.fullyErodedFaceCount !== 0
-    || voidFractureIsolated.reactionBalanceResidual >= 0.02
-    || voidFractureIsolated.forceEquilibriumResidual >= 0.05
-    || voidFractureIsolated.linearSolverResidual >= 1e-3
-    || voidFractureLoaded?.maximumApertureDisplacement <= 0.1
-    || voidFractureLoaded.materialFaceCount < 10
-    || voidFractureLoaded.failedFraction <= 0
-    || voidFractureLoaded.failedPerimeterBondCount <= 0
-    || voidFractureLoaded.renderedCrackBondCount !== voidFractureLoaded.failedBondCount
-    || voidFractureLoaded.gripConnected
-    || !voidFractureLoaded.throughCrack
-    || voidFractureLoaded.firstThroughCrackSeconds == null
-    || voidFractureLoaded.firstThroughCrackSeconds <= voidFractureLoaded.firstSnapSeconds
-    || voidFractureLoaded.maximumRenderedCrackOpening <= 1
-    || voidFractureLoaded.maximumFaceSeparationProgress !== 1
-    || voidFractureLoaded.fullyErodedFaceCount !== 0
-    || Math.abs(voidFractureLoaded.topReactionN) >= 1
-    || Math.abs(voidFractureLoaded.bottomReactionN) >= 1
-    || voidFractureLoaded.forceEquilibriumResidual >= 1e-6
-    || voidFractureLoaded.failedFaceCount <= 0
-    || voidFractureLoaded.largestTearFaceCount < 2
-    || voidFractureLoaded.failureEvents.length <= 0
-    || voidFractureLoaded.failureEvents.some(event => event.openingStrain < event.failureStrain * 0.92)
-    || voidFractureLoaded.firstSnapSeconds == null
-    || voidFractureLoaded.firstSnapSeconds <= 0) {
-    throw new Error(`Fracture apertures must deform and separate: rest=${JSON.stringify(voidFractureRest)} loaded=${JSON.stringify(voidFractureLoaded)}`);
-  }
-  console.log("voidfracture", JSON.stringify({
-    rest: voidFractureRest,
-    isolated: voidFractureIsolated,
-    progressive: voidFractureProgressive,
-    loaded: voidFractureLoaded
-  }));
-
   const fractureRest = await visit("fracture", 0);
   const fracture = await visit("fracture", 0.99, "14:48");
   const separatedSpecimens = fracture?.specimens?.filter(specimen => !specimen.gripConnected) || [];
@@ -949,7 +840,7 @@ try {
     throw new Error("Compact fracture must separate the loaded glyphs and release valid debris states");
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  const voidFractureLateSeek = await visit("voidfracture", 0.6, "12:08");
+  const fractureLateSeek = await visit("fracture", 0.6, "14:48");
 
   const liveFracturePage = await browser.newPage({
     viewport: { width: 1280, height: 720 },
@@ -959,41 +850,41 @@ try {
   try {
     await liveFracturePage.addInitScript(controlPlaybackFrames);
     // 60% of the 56.4 s experiment, before the final reassembly.
-    const lateStart = encodeURIComponent("2026-01-01T12:08:33.840");
-    await liveFracturePage.goto(`http://127.0.0.1:${port}/?mode=voidfracture&rate=0.000001&ui=0&start=${lateStart}`);
+    const lateStart = encodeURIComponent("2026-01-01T14:48:33.840");
+    await liveFracturePage.goto(`http://127.0.0.1:${port}/?mode=fracture&rate=0.000001&ui=0&start=${lateStart}`);
     await liveFracturePage.waitForFunction(() => window.hasPendingPlaybackFrame(), null, { polling: 25 });
     const entry = await liveFracturePage.evaluate(() => {
       window.takePlaybackFrame();
-      return window.ChronoSimulations.getTelemetry("voidfracture");
+      return window.ChronoSimulations.getTelemetry("fracture");
     });
-    if (!entry?.catchingUp || entry.solvedThroughSeconds !== 0 || entry.failedBondCount !== 0
-        || !entry.gripConnected || entry.topReactionN !== 0) {
+    if (!entry?.catchingUp || entry.solvedThroughSeconds !== 0 || entry.failureEvents.length !== 0
+        || entry.specimens.some(specimen => !specimen.gripConnected) || entry.reactionN !== 0) {
       throw new Error(`Late live fracture entry must immediately show the intact initial equilibrium: ${JSON.stringify(entry)}`);
     }
     const recovered = await liveFracturePage.evaluate(() => {
       let previous = 0;
       for (let frame = 0; frame < 72; frame++) {
         window.takePlaybackFrame();
-        const next = window.ChronoSimulations.getTelemetry("voidfracture");
+        const next = window.ChronoSimulations.getTelemetry("fracture");
         if (next.solvedThroughSeconds <= previous) throw new Error("Live fracture did not advance the equilibrium");
         if (!next.catchingUp) return next;
         previous = next.solvedThroughSeconds;
       }
       throw new Error("Live fracture did not catch up within one frame per mechanical step");
     });
-    const reactionDifference = Math.abs(recovered.topReactionN - voidFractureLateSeek.topReactionN);
-    if (recovered.solvedThroughSeconds !== voidFractureLateSeek.solvedThroughSeconds
-        || recovered.failedBondCount !== voidFractureLateSeek.failedBondCount
-        || recovered.gripConnected !== voidFractureLateSeek.gripConnected
+    const reactionDifference = Math.abs(recovered.reactionN - fractureLateSeek.reactionN);
+    if (recovered.solvedThroughSeconds !== fractureLateSeek.solvedThroughSeconds
+        || JSON.stringify(recovered.failureEvents) !== JSON.stringify(fractureLateSeek.failureEvents)
+        || JSON.stringify(recovered.specimens) !== JSON.stringify(fractureLateSeek.specimens)
         || reactionDifference > 1e-6) {
       throw new Error(`Live fracture must recover the same complete equilibrium: ${JSON.stringify({
-        direct: voidFractureLateSeek,
+        direct: fractureLateSeek,
         recovered,
         reactionDifference
       })}`);
     }
-    console.log("voidfracture-live-catchup", JSON.stringify({
-      direct: voidFractureLateSeek,
+    console.log("fracture-live-catchup", JSON.stringify({
+      direct: fractureLateSeek,
       recovered,
       reactionDifference
     }));

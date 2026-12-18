@@ -26,7 +26,6 @@
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
     seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
-    voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
     fracture: { name: "FRACTURE MECHANICS", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     granular: { name: "GRANULAR MECHANICS", quantity: "MASS TRANSFER", geometry: GEOMETRY.INTERNAL_DOMAIN },
@@ -50,8 +49,5 @@
   });
   Object.values(META).forEach(Object.freeze);
 
-  const MODES = Object.freeze(Object.keys(META));
-  const DEFAULT_ROTATION = Object.freeze(MODES.filter(mode => mode !== "voidfracture"));
-
-  return Object.freeze({ MODES, DEFAULT_ROTATION, META, GEOMETRY });
+  return Object.freeze({ MODES: Object.freeze(Object.keys(META)), META, GEOMETRY });
 });

@@ -21,7 +21,7 @@ const rustBackendModes = new Set([
   "thermal", "thermalfield", "wave", "wavescattering", "drivenwave",
   "reaction", "reactionfield", "electrostatics", "plasticpress", "granular", "granularflow",
   "foam", "foamfield", "solidification", "solidificationfield",
-  "structural", "voidcompression", "fracture", "voidfracture"
+  "structural", "voidcompression", "fracture"
 ]);
 const plans = Object.freeze({
   granular: { progress: 0.03, reverse: 0.01, seekBudgetMs: 5000 },

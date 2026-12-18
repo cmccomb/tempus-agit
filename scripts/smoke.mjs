@@ -37,7 +37,6 @@ const solverSignatures = {
   springchain: "ACTUATED MASS–SPRING CHAIN",
   seismic: "NUMERAL PLANE-STRESS MODES",
   voidcompression: "NUMERAL VOIDS",
-  voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
   softvoidcompression: "ELASTIC PLANE-STRESS CONTINUUM",
   softstructural: "ELASTIC PLANE-STRESS CONTINUUM",

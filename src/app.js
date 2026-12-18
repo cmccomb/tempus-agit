@@ -67,7 +67,7 @@
   let startupEnvelope = null;
   let fractureRecovery = null;
   const fractureRecoveryMs = 3600;
-  const fractureModes = new Set(["fracture", "voidfracture", "softfracture", "softvoidfracture"]);
+  const fractureModes = new Set(["fracture", "softfracture", "softvoidfracture"]);
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -137,7 +137,7 @@
         || localStorage.getItem(PREVIOUS_STORAGE_KEY)
         || localStorage.getItem(LEGACY_STORAGE_KEY)
         || "{}";
-      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.DEFAULTS.enabledModes });
+      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.MODES });
     } catch (_) {
       return Core.sanitizeSettings(Core.DEFAULTS);
     }

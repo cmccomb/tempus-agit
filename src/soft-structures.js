@@ -668,19 +668,25 @@
     };
   }
 
+  function materialSurface(loops, xAt, yAt) {
+    const path = new Path2D();
+    for (const loop of loops) {
+      path.moveTo(xAt(loop[0]), yAt(loop[0]));
+      for (let i = 1; i < loop.length; i++) path.lineTo(xAt(loop[i]), yAt(loop[i]));
+      path.closePath();
+    }
+    return path;
+  }
+
   function paintSurface(ctx, state, pose, stress, limit, opened, colors, w, h) {
     const { x, y } = pose;
-    const surface = new Path2D(), split = new Path2D();
+    const split = new Path2D();
     const topology = opened.map(Number).join("");
     if (state.outlineTopology !== topology) {
       state.outlineTopology = topology;
       state.outlines = surfaceLoops(state, opened);
     }
-    for (const loop of state.outlines) {
-      surface.moveTo(x[loop[0]], y[loop[0]]);
-      for (let i = 1; i < loop.length; i++) surface.lineTo(x[loop[i]], y[loop[i]]);
-      surface.closePath();
-    }
+    const surface = materialSurface(state.outlines, i => x[i], i => y[i]);
     for (let i = 0; i < state.seamEdges.length; i++) {
       if (!opened[i]) continue;
       const { a, b } = state.seamEdges[i];
@@ -889,18 +895,22 @@
     }
     if (geometry) {
       geometry.pitch = Math.max(2, state.spacing * 0.35);
-      if (fracture) geometry.fracturePose = () => {
-        const links = state.seamEdges.flatMap(({ a, b }, index) =>
-          opened[index] ? [] : [[a.upper, a.lower], [b.upper, b.lower]]);
-        const { regionForNode } = topology(state.nodes, state.triangles, links);
-        // Duplicate seam nodes share their rest vertex. Keep both banks of
-        // the loaded plate, and leave the material islands in the counters out.
-        const plate = mask.negativeSpace && new Set(state.fixtures[0]?.region.ids.map(i => state.nodes[i]));
-        const sites = state.nodes.flatMap((node, i) => plate && !plate.has(node) ? [] : [{
-          x: node.x, y: node.y, dx: pose.x[i] - node.x, dy: pose.y[i] - node.y, piece: regionForNode[i]
-        }]);
-        return { sites, spacing: state.spacing };
-      };
+      if (fracture) {
+        let separated, connected;
+        geometry.paintFractureMaterial = (layer, remaining, colors) => {
+          // Reuse the final solver pose and close its seam by returning both
+          // banks to their common rest geometry. Paint only the material fill.
+          const loops = remaining > 0
+            ? (separated ??= surfaceLoops(state, opened))
+            : (connected ??= surfaceLoops(state, opened.map(() => false)));
+          const surface = materialSurface(loops,
+            i => state.nodes[i].x + (pose.x[i] - state.nodes[i].x) * remaining,
+            i => state.nodes[i].y + (pose.y[i] - state.nodes[i].y) * remaining);
+          const { rgb } = stressPalette(state, colors).stops[0];
+          layer.fillStyle = `rgb(${rgb.join(",")})`;
+          layer.fill(surface, "evenodd");
+        };
+      }
       geometry.plateDisplacement = (_, x, y) => {
         let nearest = -1, distance = Infinity;
         for (const [i] of state.boundary) {

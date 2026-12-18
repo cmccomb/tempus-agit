@@ -26,7 +26,7 @@ Start the server described in the [README](../README.md#run-in-a-browser). Add t
 
 ```text
 ?mode=internalflow&view=technical
-?mode=voidfracture&p=0.75&view=technical
+?mode=softvoidfracture&p=0.75&view=technical
 ?start=2026-01-01T12:34:00&rate=7.5
 ```
 

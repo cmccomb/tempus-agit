@@ -6,13 +6,13 @@ const Catalog = require("../src/modes.js");
 test("registers the numeral experiments and the existing physical modes once", () => {
   assert.equal(Core.MODES, Catalog.MODES);
   assert.equal(new Set(Core.MODES).size, Core.MODES.length);
-  assert.ok(!Core.MODES.some(mode => mode === "waterfill" || mode === "watertank"));
+  assert.ok(!Core.MODES.some(mode => ["waterfill", "watertank", "voidfracture"].includes(mode)));
   assert.deepEqual(Core.MODES, Object.keys(Catalog.META));
   for (const { name, quantity, geometry } of Object.values(Catalog.META)) {
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave", "turing", "turingfield",
+  for (const mode of ["aerodynamics", "internalflow", "seismic", "granular", "granularflow", "electrostatics", "drivenwave", "turing", "turingfield",
     "springchain", "optics", "opticsfield", "pendulums", "magneticfield", "foam", "foamfield",
     "solidification", "solidificationfield", "softvoidcompression", "softstructural",
     "softvoidfracture", "softfracture", "softseismic", "plasticpress"]) {
@@ -273,18 +273,16 @@ test("rotation selects only enabled modes and changes when more than one is enab
   assert.ok(selections.slice(1).every((mode, index) => mode !== selections[index]));
 });
 
-test("default rotation keeps soft void fracture and makes its lattice counterpart opt-in", () => {
-  const enabled = Core.sanitizeSettings().enabledModes;
-  assert.deepEqual(enabled, Core.MODES.filter(mode => mode !== "voidfracture"));
-  assert.deepEqual(Core.sanitizeSettings({ enabledModes: ["voidfracture"] }).enabledModes, ["voidfracture"]);
+test("default rotation covers every active mode without retired selections", () => {
   const minuteMs = 60_000;
   const supplied = Date.parse("2026-01-01T12:00:00Z");
   const suppliedBucket = Math.floor(supplied / minuteMs);
-  const cycleStart = supplied - (suppliedBucket % enabled.length) * minuteMs;
-  const selections = Array.from({ length: enabled.length }, (_, index) => (
-    Core.pickEnabledMode(cycleStart + index * minuteMs, 1, enabled)
+  const cycleStart = supplied - (suppliedBucket % Core.MODES.length) * minuteMs;
+  const selections = Array.from({ length: Core.MODES.length }, (_, index) => (
+    Core.pickEnabledMode(cycleStart + index * minuteMs, 1, Core.MODES)
   ));
-  assert.deepEqual(new Set(selections), new Set(enabled));
+  assert.deepEqual(new Set(selections), new Set(Core.MODES));
+  assert.ok(["orbital", "magnetism", "waveguide"].every(mode => !selections.includes(mode)));
 });
 
 test("one enabled mode behaves as a fixed selection", () => {

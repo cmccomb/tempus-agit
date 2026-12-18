@@ -84,7 +84,7 @@ try {
       void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
     });
 
-    const before = from === "fracture" || from === "voidfracture" ? 1.5 : 6.2;
+    const before = from === "fracture" ? 1.5 : 6.2;
     const after = 10 - before;
     const url = pathToFileURL(path.join(repo, "index.html"));
     url.search = new URLSearchParams({
@@ -100,7 +100,7 @@ try {
       }
       const interval = document.getElementById("rotation-minutes");
       interval.value = String(minutes);
-      // Each document starts with the default rotation. Apply this fixture's
+      // Each document starts with the full catalog. Apply this fixture's
       // selection through the controls in the document being recorded.
       interval.dispatchEvent(new Event("change", { bubbles: true }));
     }, { modes: enabledModes, minutes: rotationMinutes });
