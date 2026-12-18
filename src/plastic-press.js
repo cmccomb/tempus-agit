@@ -15,12 +15,11 @@
   const ITERATIONS = 18;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
-  const RELEASE_END = 0.84;
   const FRICTION = 0.32;
   const GRAVITY = 1.1; // Digit heights per second squared.
   const ELASTIC_COMPLIANCE = 0.02; // XPBD compliance divided by DT², in mesh units.
-  const YIELD_STRAIN = 0.065;
-  const HARDENING = 0.28;
+  const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
+  const HARDENING = 0.25;
   const STRAIN_SCALE = 0.12;
   const scenes = new WeakMap();
 
@@ -32,22 +31,34 @@
     const inverseMass = new Float64Array(x.length);
     const vx = new Float64Array(x.length), vy = new Float64Array(x.length);
     const edgesByPair = new Map();
-    const edges = mesh.edges.map(({ from: a, to: b, shared }, index) => {
-      edgesByPair.set(Math.min(a, b) * x.length + Math.max(a, b), index);
-      const length = Math.hypot(x[b] - x[a], y[b] - y[a]);
-      return { a, b, shared, length, rest: length, multiplier: 0, plastic: 0,
-        compliance: ELASTIC_COMPLIANCE };
+    const edgeKey = (a, b) => Math.min(a, b) * x.length + Math.max(a, b);
+    const edges = mesh.edges.map(({ from: a, to: b, shared }) => {
+      const dx = x[b] - x[a], dy = y[b] - y[a];
+      const squared = dx * dx + dy * dy, length = Math.sqrt(squared);
+      const edge = { a, b, shared, length, restLength: length, multiplier: 0,
+        compliance: ELASTIC_COMPLIANCE, adjacent: [],
+        normal: (dx * dx - dy * dy) / squared, shear: 2 * dx * dy / squared };
+      edgesByPair.set(edgeKey(a, b), edge);
+      return edge;
     });
+    const nodeArea = new Float64Array(x.length);
     const elements = mesh.triangles.map(([a, b, c]) => {
-      const area = (x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a]);
-      const mass = area / (6 * spacing * spacing);
-      inverseMass[a] += mass;
-      inverseMass[b] += mass;
-      inverseMass[c] += mass;
-      const edge = (i, j) => edgesByPair.get(Math.min(i, j) * x.length + Math.max(i, j));
-      return { a, b, c, area, edges: [edge(a, b), edge(b, c), edge(c, a)] };
+      const dx1 = x[b] - x[a], dy1 = y[b] - y[a];
+      const dx2 = x[c] - x[a], dy2 = y[c] - y[a];
+      const area = dx1 * dy2 - dy1 * dx2;
+      nodeArea[a] += area;
+      nodeArea[b] += area;
+      nodeArea[c] += area;
+      const invRest = [dy2 / area, -dx2 / area, -dy1 / area, dx1 / area];
+      const element = { a, b, c, area, invRest, plasticNormal: 0, plasticShear: 0, hardening: 0 };
+      for (const key of [edgeKey(a, b), edgeKey(b, c), edgeKey(c, a)]) {
+        edgesByPair.get(key).adjacent.push(element);
+      }
+      return element;
     });
-    for (let id = 0; id < x.length; id++) inverseMass[id] = 1 / Math.max(inverseMass[id], 0.22);
+    for (let id = 0; id < x.length; id++) {
+      inverseMass[id] = 1 / Math.max(nodeArea[id] / (6 * spacing * spacing), 0.22);
+    }
 
     const boundary = edges.filter(edge => !edge.shared);
     const boundaryFrom = new Map(boundary.map(edge => [edge.a, edge.b]));
@@ -94,8 +105,9 @@
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
     const closedWidth = Math.max(0.72 * looseWidth, restArea / ((floor - roof) * 0.72));
+    const spans = spanningConstraints(edges, x, y, spacing);
     const state = { ...mesh, seed, spacing, height, x, y, vx, vy, inverseMass, edges, elements,
-      constraints: edges.concat(spanningConstraints(edges, x, y, spacing)),
+      nodeArea, spans, constraints: edges.concat(spans),
       bodies, contourLoops, boundaryIds, restArea, openWidth, closedWidth, floor, roof,
       center: (left + right) * 0.5, previousX: x.slice(), previousY: y.slice(), frames: [] };
     state.frames.push(snapshot(state, openWidth, [], []));
@@ -107,7 +119,8 @@
     // Every span must follow three existing collinear edges through the material.
     const links = new Map();
     const tolerance = spacing * 1e-6;
-    for (let { a, b } of edges) {
+    for (const edge of edges) {
+      let { a, b } = edge;
       let dx = x[b] - x[a], dy = y[b] - y[a];
       if (dx < -tolerance || (Math.abs(dx) <= tolerance && dy < 0)) {
         [a, b] = [b, a];
@@ -117,18 +130,18 @@
       const u = Math.round(dx / spacing), v = Math.round(dy / spacing);
       if ((!u && !v) || Math.abs(dx - u * spacing) > tolerance
         || Math.abs(dy - v * spacing) > tolerance) continue;
-      links.set(a * 9 + (u + 1) * 3 + v + 1, b);
+      links.set(a * 9 + (u + 1) * 3 + v + 1, { end: b, edge });
     }
     const spans = [];
-    for (const [key, b] of links) {
+    for (const [key, first] of links) {
       const a = Math.floor(key / 9), direction = key % 9;
-      const c = links.get(b * 9 + direction);
-      if (c === undefined) continue;
-      const d = links.get(c * 9 + direction);
-      if (d === undefined) continue;
-      const length = Math.hypot(x[d] - x[a], y[d] - y[a]);
-      spans.push({ a, b: d, length, rest: length, multiplier: 0, plastic: 0,
-        compliance: 0.32 });
+      const second = links.get(first.end * 9 + direction);
+      if (!second) continue;
+      const third = links.get(second.end * 9 + direction);
+      if (!third) continue;
+      const b = third.end;
+      spans.push({ a, b, restLength: Math.hypot(x[b] - x[a], y[b] - y[a]),
+        multiplier: 0, compliance: 0.32, segments: [first.edge, second.edge, third.edge] });
     }
     return spans;
   }
@@ -137,10 +150,10 @@
   function solveEdges(state) {
     const { x, y, inverseMass } = state;
     for (const edge of state.constraints) {
-      const { a, b, rest, multiplier, compliance } = edge;
+      const { a, b, restLength, multiplier, compliance } = edge;
       const dx = x[b] - x[a], dy = y[b] - y[a], length = Math.sqrt(dx * dx + dy * dy);
       if (length < 1e-8) continue;
-      const change = (rest - length - compliance * multiplier)
+      const change = (restLength - length - compliance * multiplier)
         / (inverseMass[a] + inverseMass[b] + compliance);
       edge.multiplier += change;
       const dxPerMass = change * dx / length, dyPerMass = change * dy / length;
@@ -335,44 +348,112 @@
     }
   }
 
-  function updatePlasticity(state) {
-    const { x, y } = state;
-    for (const edge of state.constraints) {
-      if (edge.length < 1e-5 * state.spacing) continue;
-      const length = Math.max(edge.length * 0.2, Math.hypot(x[edge.b] - x[edge.a], y[edge.b] - y[edge.a]));
-      const strain = Math.log(length / edge.rest);
-      const excess = Math.abs(strain) - YIELD_STRAIN - HARDENING * edge.plastic;
-      if (excess <= 0) continue;
-      // This reduced material stores a permanent stretch for each edge.
-      // The separate signed-area constraints resist both compaction and inversion.
-      const logStretch = Core.clamp(Math.log(edge.rest / edge.length) + Math.sign(strain) * 0.10 * excess, -0.85, 0.70);
-      const next = edge.length * Math.exp(logStretch);
-      edge.plastic += Math.abs(Math.log(next / edge.rest));
-      edge.rest = next;
-    }
-  }
-
   function platenWidth(state, progress) {
     const close = Core.smoothstep(0.07, LOAD_END, progress);
     const open = Core.smoothstep(HOLD_END, 1, progress);
     return state.openWidth - (state.openWidth - state.closedWidth) * (close - open);
   }
 
-  function snapshot(state, width, walls, pairs) {
-    const { x, y, restArea } = state;
-    const plastic = new Float32Array(state.elements.length);
-    let plasticIntegral = 0, area = 0, invertedElementCount = 0;
-    for (const [index, { a, b, c, area: reference, edges }] of state.elements.entries()) {
-      const deformed = (x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a]);
-      area += deformed * 0.5;
-      if (deformed <= 0) invertedElementCount++;
-      plastic[index] = edges.reduce((sum, id) => sum + state.edges[id].plastic, 0) / 3;
-      plasticIntegral += plastic[index] * reference * 0.5;
+  function updateRestLengths(state) {
+    for (const edge of state.edges) {
+      if (!edge.length) continue;
+      let normal = 0, shear = 0, weight = 0;
+      for (const element of edge.adjacent) {
+        normal += element.area * element.plasticNormal;
+        shear += element.area * element.plasticShear;
+        weight += element.area;
+      }
+      normal /= weight;
+      shear /= weight;
+      const magnitude = Math.sqrt(normal * normal + shear * shear);
+      // The trace-free plastic log strain exponentiates to a stretch
+      // with unit determinant. Squaring it gives the edge length metric.
+      const metric = magnitude > 0
+        ? Math.cosh(2 * magnitude)
+          + Math.sinh(2 * magnitude) / magnitude * (normal * edge.normal + shear * edge.shear)
+        : 1;
+      edge.restLength = edge.length * Math.sqrt(metric);
     }
-    return { x: Float32Array.from(x), y: Float32Array.from(y), plastic, width, pairs,
-      meanPlasticStrain: plasticIntegral / Math.max(1, restArea),
-      maximumPlasticStrain: plastic.reduce((max, value) => Math.max(max, value), 0),
-      areaRatio: area / Math.max(1, restArea), invertedElementCount,
+    for (const span of state.spans) {
+      span.restLength = span.segments.reduce((length, edge) => length + edge.restLength, 0);
+    }
+  }
+
+  function measureDeformation(state, x, y, advanceMaterial) {
+    const normalAtNode = new Float64Array(x.length), shearAtNode = new Float64Array(x.length);
+    let area = 0, invertedElementCount = 0;
+    for (const { a, b, c, area: reference, invRest } of state.elements) {
+      const dx1 = x[b] - x[a], dy1 = y[b] - y[a];
+      const dx2 = x[c] - x[a], dy2 = y[c] - y[a];
+      const deformed = dx1 * dy2 - dy1 * dx2;
+      area += deformed * 0.5;
+      if (deformed <= 0) {
+        invertedElementCount++;
+        continue;
+      }
+
+      // The two components of the trace-free log strain come from the
+      // principal stretches of F and the material axes of FᵀF.
+      const [r00, r01, r10, r11] = invRest;
+      const f00 = dx1 * r00 + dx2 * r10, f01 = dx1 * r01 + dx2 * r11;
+      const f10 = dy1 * r00 + dy2 * r10, f11 = dy1 * r01 + dy2 * r11;
+      const normal = f00 * f00 + f10 * f10 - f01 * f01 - f11 * f11;
+      const shear = 2 * (f00 * f01 + f10 * f11);
+      const difference = Math.sqrt(normal * normal + shear * shear);
+      if (difference < 1e-12) continue;
+      const largestSquared = (f00 * f00 + f10 * f10 + f01 * f01 + f11 * f11 + difference) * 0.5;
+      const distortion = Math.log(largestSquared / Math.max(1e-12, deformed / reference)) * 0.5;
+      const weight = reference * distortion / difference;
+      normalAtNode[a] += weight * normal;
+      normalAtNode[b] += weight * normal;
+      normalAtNode[c] += weight * normal;
+      shearAtNode[a] += weight * shear;
+      shearAtNode[b] += weight * shear;
+      shearAtNode[c] += weight * shear;
+    }
+
+    // Recover the strain over each vertex patch so small cut triangles
+    // cannot dominate the local material response or the strain colors.
+    for (let id = 0; id < x.length; id++) {
+      if (!state.nodeArea[id]) continue;
+      normalAtNode[id] /= state.nodeArea[id];
+      shearAtNode[id] /= state.nodeArea[id];
+    }
+    const strain = new Float32Array(state.elements.length);
+    let elasticIntegral = 0, plasticIntegral = 0, maximumElasticStrain = 0;
+    let yieldingElementCount = 0, plasticElementCount = 0;
+    for (const [index, element] of state.elements.entries()) {
+      const { a, b, c, area } = element;
+      const normal = (normalAtNode[a] + normalAtNode[b] + normalAtNode[c]) / 3 - element.plasticNormal;
+      const shear = (shearAtNode[a] + shearAtNode[b] + shearAtNode[c]) / 3 - element.plasticShear;
+      const trial = Math.sqrt(normal * normal + shear * shear);
+      const yieldLimit = YIELD_DISTORTION + HARDENING * element.hardening;
+      let increment = 0;
+      if (advanceMaterial && trial > yieldLimit) {
+        // Radial return in normalized deviatoric stress. Elastic unloading
+        // leaves the plastic strain tensor and hardening variable intact.
+        increment = (trial - yieldLimit) / (1 + HARDENING);
+        element.plasticNormal += normal * increment / trial;
+        element.plasticShear += shear * increment / trial;
+        element.hardening += increment;
+        yieldingElementCount++;
+      }
+      if (element.hardening > 0) plasticElementCount++;
+      strain[index] = trial - increment;
+      elasticIntegral += area * strain[index] * 0.5;
+      plasticIntegral += area * element.hardening * 0.5;
+      maximumElasticStrain = Math.max(maximumElasticStrain, strain[index]);
+    }
+    if (yieldingElementCount) updateRestLengths(state);
+    const referenceArea = Math.max(state.restArea, 1e-12);
+    return { strain, maximumElasticStrain, yieldingElementCount, plasticElementCount,
+      meanElasticStrain: elasticIntegral / referenceArea, meanPlasticStrain: plasticIntegral / referenceArea,
+      areaRatio: area / referenceArea, invertedElementCount };
+  }
+
+  function snapshot(state, width, walls, pairs, advanceMaterial = false) {
+    const material = measureDeformation(state, state.x, state.y, advanceMaterial);
+    return { x: Float32Array.from(state.x), y: Float32Array.from(state.y), width, pairs, ...material,
       walls: walls.map(({ body, reaction, moment }) =>
         ({ bodies: [...body], reaction, y: reaction > 0 ? moment / reaction : null })) };
   }
@@ -405,13 +486,12 @@
     for (let i = 0; i < 32 && solveAreas(state, width); i++) {
       contactWalls(state, width, walls);
     }
-    updatePlasticity(state);
     const damping = Math.exp(-3.3 * DT) / DT;
     for (let id = 0; id < x.length; id++) {
       vx[id] = (x[id] - previousX[id]) * damping;
       vy[id] = (y[id] - previousY[id]) * damping;
     }
-    state.frames.push(snapshot(state, width, walls, contactDigits(state, true)));
+    state.frames.push(snapshot(state, width, walls, contactDigits(state, true), true));
   }
 
   function frameAt(state, progress) {
@@ -422,12 +502,13 @@
     if (first === last) return a;
     const t = target - first;
     const mix = (from, to) => from + (to - from) * t;
-    return { ...a, progress, width: mix(a.width, b.width),
-      x: a.x.map((value, id) => mix(value, b.x[id])),
-      y: a.y.map((value, id) => mix(value, b.y[id])),
-      plastic: a.plastic.map((value, id) => mix(value, b.plastic[id])),
+    const x = a.x.map((value, id) => mix(value, b.x[id]));
+    const y = a.y.map((value, id) => mix(value, b.y[id]));
+    return { ...a, x, y, width: mix(a.width, b.width),
+      strain: a.strain.map((value, index) => mix(value, b.strain[index])),
+      meanElasticStrain: mix(a.meanElasticStrain, b.meanElasticStrain),
+      maximumElasticStrain: mix(a.maximumElasticStrain, b.maximumElasticStrain),
       meanPlasticStrain: mix(a.meanPlasticStrain, b.meanPlasticStrain),
-      maximumPlasticStrain: mix(a.maximumPlasticStrain, b.maximumPlasticStrain),
       areaRatio: mix(a.areaRatio, b.areaRatio) };
   }
 
@@ -442,7 +523,7 @@
     return `rgba(${channels.join(", ")}, ${alpha})`;
   }
 
-  function plasticColor(colors, fraction, alpha = 0.82) {
+  function strainColor(colors, fraction, alpha = 0.82) {
     if (fraction < 0.5) return mixColor(colors.rampLow, colors.rampNeutral, fraction * 2, alpha);
     return mixColor(colors.rampNeutral, colors.rampHigh, (fraction - 0.5) * 2, alpha);
   }
@@ -450,7 +531,7 @@
   function paintMaterial(ctx, state, frame, colors) {
     const buckets = Array.from({ length: 12 }, () => new Path2D());
     for (const [index, { a, b, c }] of state.elements.entries()) {
-      const fraction = Core.clamp(frame.plastic[index] / STRAIN_SCALE);
+      const fraction = Core.clamp(frame.strain[index] / STRAIN_SCALE);
       const path = buckets[Math.round(fraction * (buckets.length - 1))];
       path.moveTo(frame.x[a], frame.y[a]);
       path.lineTo(frame.x[b], frame.y[b]);
@@ -459,7 +540,7 @@
     }
     buckets.forEach((path, level) => {
       const fraction = level / (buckets.length - 1);
-      ctx.fillStyle = plasticColor(colors, fraction, 0.55 + fraction * 0.40);
+      ctx.fillStyle = strainColor(colors, fraction, 0.55 + fraction * 0.40);
       ctx.fill(path);
     });
     ctx.beginPath();
@@ -550,11 +631,12 @@
       }
     });
 
+    const platenContactCount = frame.walls.slice(0, 2).filter(wall => wall.reaction > 0).length;
     const phase = progress < 0.13 ? "GRAVITY SETTLING"
-      : progress <= HOLD_END ? (contactArrowCount ? "CONTACT CRUSHING" : "PLATEN APPROACH")
-        : progress < RELEASE_END ? "UNLOADING" : "PERMANENT SET";
+      : progress <= HOLD_END ? (platenContactCount ? "UNDER LOAD" : "PLATEN APPROACH")
+        : platenContactCount ? "UNLOADING" : "RELEASED";
     const values = {
-      deformationModel: "elastoplastic-edge-and-area-constraints",
+      deformationModel: "local-elastoplastic-edge-and-area-constraints",
       contactModel: "unilateral-boundary-contact-with-friction",
       phase,
       numeralCount: state.bodies.length,
@@ -562,24 +644,28 @@
       numeralContactPairs: frame.pairs.map(({ a, b }) => `${a + 1}–${b + 1}`),
       floorContactCount: frame.walls[2]?.bodies.length ?? 0,
       maximumContactPenetrationPx: Math.max(0, ...frame.pairs.map(pair => pair.depth)),
-      platenContactCount: frame.walls.slice(0, 2).filter(wall => wall.reaction > 0).length,
+      platenContactCount,
       contactArrowCount,
       platenReactions: frame.walls.slice(0, 2).map(wall => wall.reaction / (state.spacing * DT * DT)),
+      meanElasticStrain: frame.meanElasticStrain,
+      maximumElasticStrain: frame.maximumElasticStrain,
       meanPlasticStrain: frame.meanPlasticStrain,
-      maximumPlasticStrain: frame.maximumPlasticStrain,
+      yieldingElementCount: frame.yieldingElementCount,
+      plasticElementCount: frame.plasticElementCount,
+      elementCount: state.elements.length,
       areaRatio: frame.areaRatio,
       invertedElementCount: frame.invertedElementCount,
       apparatus
     };
     const legend = Forces.legend({
-      title: "Accumulated plastic strain",
-      stops: [[0, plasticColor(colors, 0)], [0.5, plasticColor(colors, 0.5)], [1, plasticColor(colors, 1)]],
+      title: "Elastic distortion",
+      stops: [[0, strainColor(colors, 0)], [0.5, strainColor(colors, 0.5)], [1, strainColor(colors, 1)]],
       ticks: ["0", `${50 * STRAIN_SCALE}%`, `≥ ${100 * STRAIN_SCALE}%`]
     }, colors, "Left platen reaction", "Right platen reaction");
     return { values, legend,
       readout: `OPPOSED-PLATEN HORIZONTAL HYDRAULIC PRESS · ${phase}\n`
         + `${values.floorContactCount} FLOOR · ${values.numeralContactCount} NUMERAL · ${values.platenContactCount} PLATEN CONTACTS\n`
-        + `MEAN PLASTIC STRAIN ${(100 * frame.meanPlasticStrain).toFixed(1)}%` };
+        + `MEAN ELASTIC ${(100 * frame.meanElasticStrain).toFixed(1)}% · MEAN PLASTIC ${(100 * frame.meanPlasticStrain).toFixed(1)}%` };
   }
 
   return { create, frameAt, draw };

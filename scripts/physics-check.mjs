@@ -686,10 +686,11 @@ try {
     const held = await visit("plasticpress", 0.65, clock);
     const released = await visit("plasticpress", 1, clock);
     if (loaded.contactModel !== "unilateral-boundary-contact-with-friction"
-      || loaded.deformationModel !== "elastoplastic-edge-and-area-constraints"
+      || loaded.deformationModel !== "local-elastoplastic-edge-and-area-constraints"
       || loaded.numeralCount !== 4 || loaded.apparatus.platenCount !== 2
       || initial.floorContactCount !== 0 || initial.meanPlasticStrain !== 0
       || settled.floorContactCount < 2 || settled.platenContactCount !== 0
+      || !(settled.meanElasticStrain > initial.meanElasticStrain)
       || settled.meanPlasticStrain >= 0.0005 || Math.abs(settled.areaRatio - 1) > 0.008
       || loaded.apparatus.leftPlatenX <= settled.apparatus.leftPlatenX
       || loaded.apparatus.rightPlatenX >= settled.apparatus.rightPlatenX
@@ -700,19 +701,21 @@ try {
       || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
       || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
       || loaded.meanPlasticStrain < settled.meanPlasticStrain + 0.002
-      || loaded.meanPlasticStrain > 0.03
-      || loaded.maximumPlasticStrain <= 2 * loaded.meanPlasticStrain
+      || loaded.meanElasticStrain < 2 * settled.meanElasticStrain
+      || loaded.maximumElasticStrain <= 2 * loaded.meanElasticStrain
+      || loaded.yieldingElementCount === 0 || loaded.plasticElementCount >= loaded.elementCount * 0.5
       || Math.abs(loaded.areaRatio - 1) > 0.10
       || loaded.invertedElementCount !== 0 || released.invertedElementCount !== 0
       || released.platenContactCount !== 0 || released.contactArrowCount !== 0
       || !released.platenReactions.every(reaction => reaction === 0)
+      || released.meanElasticStrain >= 0.65 * loaded.meanElasticStrain
       || released.meanPlasticStrain < loaded.meanPlasticStrain
       || released.areaRatio <= loaded.areaRatio
       || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
       || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {
       throw new Error(`Hydraulic press mechanics at ${clock}: ${JSON.stringify({ initial, settled, loaded, held, released })}`);
     }
-    console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${(100 * loaded.meanPlasticStrain).toFixed(1)}% mean plastic strain`);
+    console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${loaded.plasticElementCount}/${loaded.elementCount} elements yielded · elastic strain fell from ${(100 * loaded.meanElasticStrain).toFixed(1)}% to ${(100 * released.meanElasticStrain).toFixed(1)}%`);
   }
 
   const insideLightStart = await visit("optics", 0, "07:32");

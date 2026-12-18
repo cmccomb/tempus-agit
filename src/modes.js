@@ -46,7 +46,7 @@
     softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     foamfield: { name: "EXTERNAL SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.EXTERNAL_FIELD },
-    plasticpress: { name: "HORIZONTAL HYDRAULIC PRESS", quantity: "ACCUMULATED PLASTIC STRAIN", geometry: GEOMETRY.PROXY_OBJECT }
+    plasticpress: { name: "HORIZONTAL HYDRAULIC PRESS", quantity: "ELASTIC DISTORTION", geometry: GEOMETRY.PROXY_OBJECT }
   });
   Object.values(META).forEach(Object.freeze);
 

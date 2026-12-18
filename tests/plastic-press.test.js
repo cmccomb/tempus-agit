@@ -10,7 +10,7 @@ function maskFromPolygons(polygons, width, height) {
     bounds: { left: 0, right: width, top: 0, bottom: height, height, width } };
 }
 
-test("the press loads deformable parts through contact and leaves plastic set", () => {
+test("the press loads elastically before local yield and recovers elastic strain on release", () => {
   const mask = maskFromPolygons([0, 38, 76, 114].map(x =>
     [[x, 0], [x + 24, 0], [x + 17, 14], [x + 14, 48], [x, 50], [x + 3, 21]]), 140, 50);
   const state = Press.create(mask, 2.5, 213);
@@ -23,15 +23,20 @@ test("the press loads deformable parts through contact and leaves plastic set", 
   assert.equal(state.bodies.length, 4);
   assert.equal(initial.meanPlasticStrain, 0);
   assert.equal(falling.meanPlasticStrain, 0);
+  assert.ok(falling.meanElasticStrain < 1e-4);
   assert.ok(falling.y.some((position, id) => position > initial.y[id]));
   assert.equal(settled.walls[2].bodies.length, 4);
+  assert.ok(settled.meanElasticStrain > falling.meanElasticStrain);
   assert.ok(settled.meanPlasticStrain < 0.0005);
   assert.ok(Math.abs(settled.areaRatio - 1) < 0.008);
   assert.ok(loaded.width < settled.width);
   assert.deepEqual(loaded.pairs.map(({ a, b }) => [a, b]), [[0, 1], [1, 2], [2, 3]]);
   assert.ok(loaded.walls.slice(0, 2).every(wall => wall.reaction > 0));
   assert.ok(loaded.meanPlasticStrain > settled.meanPlasticStrain + 0.003);
-  assert.ok(loaded.maximumPlasticStrain > loaded.meanPlasticStrain * 2);
+  assert.ok(loaded.meanElasticStrain > 2 * settled.meanElasticStrain);
+  assert.ok(loaded.maximumElasticStrain > loaded.meanElasticStrain * 2);
+  assert.ok(loaded.yieldingElementCount > 0);
+  assert.ok(loaded.plasticElementCount < state.elements.length * 0.5);
   assert.ok(loaded.pairs.every(pair => pair.depth < state.spacing * 0.3));
   assert.ok(Math.abs(loaded.areaRatio - 1) < 0.1);
 
@@ -39,6 +44,7 @@ test("the press loads deformable parts through contact and leaves plastic set", 
   assert.ok(released.walls.slice(0, 2).every(wall => wall.reaction === 0));
   assert.ok(released.areaRatio > loaded.areaRatio);
   assert.ok(state.frames.every(frame => frame.invertedElementCount === 0));
+  assert.ok(released.meanElasticStrain < 0.65 * loaded.meanElasticStrain);
   assert.ok(released.meanPlasticStrain >= loaded.meanPlasticStrain);
   assert.deepEqual(Press.frameAt(state, 0.16), settled);
 });
