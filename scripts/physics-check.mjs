@@ -679,9 +679,9 @@ try {
   }
   console.log("structural", JSON.stringify(structural));
 
-  for (const clock of ["07:32", "12:34"]) {
+  for (const clock of ["07:32", "12:34", "11:11"]) {
     const initial = await visit("plasticpress", 0, clock);
-    const sliding = await visit("plasticpress", 0.38, clock);
+    const sliding = await visit("plasticpress", 0.32, clock);
     const loaded = await visit("plasticpress", 0.62, clock);
     const held = await visit("plasticpress", 0.65, clock);
     const released = await visit("plasticpress", 1, clock);
@@ -696,7 +696,7 @@ try {
       || loaded.apparatus.rightPlatenX >= sliding.apparatus.rightPlatenX
       || loaded.platenContactCount !== 2 || held.platenContactCount !== 2
       || loaded.contactArrowCount !== 2 || loaded.numeralContactPairs.length < 3
-      || loaded.maximumContactPenetrationPx > 2.5
+      || loaded.maximumContactPenetrationPx > 1e-4
       || !loaded.platenReactions.every(reaction => reaction > 0)
       || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
       || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
@@ -709,7 +709,7 @@ try {
       || released.platenContactCount !== 0 || released.contactArrowCount !== 0
       || !released.platenReactions.every(reaction => reaction === 0)
       || released.meanElasticStrain >= 0.65 * loaded.meanElasticStrain
-      || released.meanPlasticStrain < Math.max(0.012, loaded.meanPlasticStrain)
+      || released.meanPlasticStrain < Math.max(0.025, loaded.meanPlasticStrain)
       || released.areaRatio <= loaded.areaRatio
       || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
       || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {

@@ -14,8 +14,9 @@
   const ITERATIONS = 38;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
-  const PACKED_COMPRESSION = 0.24;
+  const PACKED_COMPRESSION = 0.30;
   const FRICTION = 0.32;
+  const CONTACT_CLEARANCE = 0.002; // Fraction of the mesh spacing.
   const ELASTIC_COMPLIANCE = 0.004; // Compliance in the scaled relaxation solve.
   const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
   const HARDENING = 0.25;
@@ -100,7 +101,7 @@
     const looseWidth = regions.reduce((sum, region) => sum + region.right - region.left, 0);
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
-    const packing = rigidPacking(bodies, regions, x, y, openWidth, (left + right) * 0.5);
+    const packing = rigidPacking(bodies, regions, x, y, spacing, openWidth, (left + right) * 0.5);
     const closedWidth = Math.max(packing ? (1 - PACKED_COMPRESSION) * packing.width : 0.75 * looseWidth,
       restArea / ((floor - roof) * 0.72));
     const spans = spanningConstraints(edges, x, y, spacing);
@@ -113,10 +114,11 @@
     return state;
   }
 
-  function horizontalGap(left, right, x, y) {
+  function horizontalGap(left, right, x, y, spacing) {
     function extremeAt(body, level, side) {
       let extreme = -Infinity;
-      for (const { a, b } of body.skin) {
+      const edges = spacing ? body.bands[Math.floor((level - body.top) / spacing)] ?? [] : body.skin;
+      for (const { a, b } of edges) {
         if (level < Math.min(y[a], y[b]) || level > Math.max(y[a], y[b])) continue;
         const px = y[a] === y[b] ? Math.max(side * x[a], side * x[b])
           : side * (x[a] + (x[b] - x[a]) * (level - y[a]) / (y[b] - y[a]));
@@ -133,14 +135,15 @@
     return gap;
   }
 
-  function rigidPacking(bodies, regions, x, y, openWidth, center) {
+  function rigidPacking(bodies, regions, x, y, spacing, openWidth, center) {
     if (!regions.length) return null;
     const leftClearance = [regions[0].left - (center - openWidth * 0.5)];
     for (let index = 1; index < regions.length; index++) {
       if (regions[index - 1].right > regions[index].left) return null;
       const gap = horizontalGap(bodies[index - 1], bodies[index], x, y);
       if (!Number.isFinite(gap)) return null;
-      leftClearance.push(leftClearance[index - 1] + gap);
+      // Leave a subpixel gap at rigid contact so rounding cannot cross the skins.
+      leftClearance.push(leftClearance[index - 1] + Math.max(0, gap - CONTACT_CLEARANCE * spacing));
     }
     const rightGap = center + openWidth * 0.5 - regions.at(-1).right;
     const closingTravel = leftClearance.at(-1) + rightGap;
@@ -504,15 +507,115 @@
     const material = measureDeformation(state, state.x, state.y, advanceMaterial);
     const floorContactCount = state.bodies.filter(body =>
       body.rim.some(id => state.y[id] >= state.floor - state.spacing * 1e-4)).length;
-    return { x: Float32Array.from(state.x), y: Float32Array.from(state.y), width, pairs,
-      floorContactCount, ...material,
+    return { x: state.x.slice(), y: state.y.slice(), width, pairs,
+      loaded: state.loaded, floorContactCount, ...material,
       walls: walls.map(({ body, reaction, moment }) =>
         ({ bodies: [...body], reaction, y: reaction > 0 ? moment / reaction : null })) };
+  }
+
+  function projectRowContact(state, width, x = state.x, y = state.y) {
+    if (!state.packing) return;
+    const { spacing, center, bodies } = state;
+    const clearance = Math.min(CONTACT_CLEARANCE * spacing, width / (4 * bodies.length));
+    for (const body of bodies) indexSkin({ x, y, spacing }, body);
+    const gaps = [];
+    for (let index = 1; index < bodies.length; index++) {
+      const left = bodies[index - 1], right = bodies[index];
+      const gap = right.left >= left.right + clearance
+        ? right.left - left.right : horizontalGap(left, right, x, y, spacing);
+      gaps.push(gap);
+    }
+    if (!gaps.some(gap => gap < 0)) return;
+
+    const leftWall = center - width * 0.5, rightWall = center + width * 0.5;
+    const length = bodies.length;
+    // These signed gaps enforce unilateral contact along every shared
+    // horizontal slice. Take up the gaps by translation where possible.
+    // If the row cannot fit by translation alone, admit an axial squeeze
+    // of just the required size. A positive scale preserves mesh orientation.
+    let scale = 1;
+    for (let first = 0; first < length; first++) {
+      let gap = 0;
+      for (let last = first; last < length; last++) {
+        if (last > first) gap += gaps[last - 1];
+        const span = bodies[last].right - bodies[first].left - gap;
+        if (span > 0) scale = Math.min(scale, (width - (last - first) * clearance) / span);
+      }
+    }
+
+    const upper = new Float64Array(length);
+    for (let i = length - 1; i >= 0; i--) {
+      const limit = rightWall - (center + scale * (bodies[i].right - center));
+      upper[i] = i === length - 1 ? limit : Math.min(limit, upper[i + 1] + scale * gaps[i] - clearance);
+    }
+    let shift = 0;
+    for (const [i, body] of bodies.entries()) {
+      const limit = leftWall - (center + scale * (body.left - center));
+      const lower = i === 0 ? limit : Math.max(limit, shift - scale * gaps[i - 1] + clearance);
+      shift = Core.clamp(0, lower, upper[i]);
+      for (const id of body.ids) x[id] = center + scale * (x[id] - center) + shift;
+    }
+  }
+
+  function keepElementsOriented(state, width, referenceWidth, fromX, fromY, x, y) {
+    const inverted = ({ a, b, c }) =>
+      (x[b] - x[a]) * (y[c] - y[a]) <= (y[b] - y[a]) * (x[c] - x[a]);
+    if (!state.elements.some(inverted)) return;
+
+    const scale = Math.min(1, width / referenceWidth);
+    const baseX = fromX.map(value => state.center + scale * (value - state.center));
+    // First backtrack only the vertices of incompatible elements toward
+    // the previous feasible shape, capped by the current platen opening.
+    for (let pass = 0; pass < 16; pass++) {
+      let repaired = false;
+      for (const element of state.elements) {
+        if (!inverted(element)) continue;
+        for (const id of [element.a, element.b, element.c]) {
+          x[id] += (baseX[id] - x[id]) * 0.25;
+          y[id] += (fromY[id] - y[id]) * 0.25;
+        }
+        repaired = true;
+      }
+      if (!repaired) return;
+    }
+
+    let fraction = 1;
+    for (const { a, b, c, area } of state.elements) {
+      const ux = baseX[b] - baseX[a], uy = fromY[b] - fromY[a];
+      const vx = baseX[c] - baseX[a], vy = fromY[c] - fromY[a];
+      const dux = x[b] - x[a] - ux, duy = y[b] - y[a] - uy;
+      const dvx = x[c] - x[a] - vx, dvy = y[c] - y[a] - vy;
+      const start = ux * vy - uy * vx;
+      const linear = ux * dvy + dux * vy - uy * dvx - duy * vx;
+      const quadratic = dux * dvy - duy * dvx;
+      const minimumArea = Math.min(0.04 * area, 0.9 * start);
+      // The signed area along a straight search direction is quadratic.
+      // Check its interior minimum as well as the endpoint.
+      const minimumAt = quadratic > 0
+        ? Core.clamp(-linear / (2 * quadratic), 0, fraction)
+        : fraction;
+      let high = minimumAt;
+      if (start + high * (linear + high * quadratic) >= minimumArea) continue;
+
+      let low = 0;
+      for (let i = 0; i < 12; i++) {
+        const t = (low + high) * 0.5;
+        if (start + t * (linear + t * quadratic) >= minimumArea) low = t;
+        else high = t;
+      }
+      fraction = low;
+    }
+    if (fraction === 1) return;
+    for (let id = 0; id < x.length; id++) {
+      x[id] = baseX[id] + fraction * (x[id] - baseX[id]);
+      y[id] = fromY[id] + fraction * (y[id] - fromY[id]);
+    }
   }
 
   function solveFrame(state, step) {
     const { x, y, previousX, previousY } = state;
     const width = platenWidth(state, step / STEPS);
+    let referenceWidth = state.frames.at(-1).width;
     if (state.packing && !state.loaded) {
       placeRigidDigits(state, Math.max(width, state.packing.width));
       if (width >= state.packing.width) {
@@ -520,6 +623,7 @@
         return;
       }
       state.loaded = true;
+      referenceWidth = state.packing.width;
     }
     // Warm-start from the previous contact equilibrium. These coordinates
     // also anchor incremental friction. No velocity is carried into a new load step.
@@ -544,6 +648,9 @@
     for (let i = 0; i < 32 && solveAreas(state, width); i++) {
       contactWalls(state, width, walls);
     }
+    // Commit the contact-feasible configuration before updating material history.
+    keepElementsOriented(state, width, referenceWidth, previousX, previousY, x, y);
+    projectRowContact(state, width);
     state.frames.push(snapshot(state, width, walls, contactDigits(state, true), true));
   }
 
@@ -557,7 +664,12 @@
     const mix = (from, to) => from + (to - from) * t;
     const x = a.x.map((value, id) => mix(value, b.x[id]));
     const y = a.y.map((value, id) => mix(value, b.y[id]));
-    return { ...a, x, y, width: mix(a.width, b.width),
+    const width = mix(a.width, b.width);
+    if (state.packing && (a.loaded || b.loaded)) {
+      keepElementsOriented(state, width, a.width, a.x, a.y, x, y);
+      projectRowContact(state, width, x, y);
+    }
+    return { ...a, x, y, width,
       strain: a.strain.map((value, index) => mix(value, b.strain[index])),
       meanElasticStrain: mix(a.meanElasticStrain, b.meanElasticStrain),
       maximumElasticStrain: mix(a.maximumElasticStrain, b.maximumElasticStrain),

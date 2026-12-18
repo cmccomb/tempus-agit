@@ -80,3 +80,52 @@ test("a digit inside a concavity keeps its clearance as the jaws approach", () =
   assert.equal(frame.meanPlasticStrain, 0);
   assert.ok(frame.meanElasticStrain < 1e-10);
 });
+
+test("the 11:11 glyphs remain separate through a 30% stroke and release", () => {
+  const fontSize = 243.2;
+  const em = fontSize / globalThis.ChronoNumeralCurves.unitsPerEm;
+  // Tempus Round metrics from fonts/tempus-round/centerlines.svg.
+  const advance = 825 * em, space = 280 * em;
+  const left = (1280 - 4 * advance - space) * 0.5;
+  const slots = Array.from({ length: 4 }, (_, i) => ({
+    char: "1", left: left + i * advance + (i >= 2 ? space : 0)
+  }));
+  const contours = globalThis.NumeralGeometry.contours(slots, fontSize, 451.23);
+  const xs = contours.flat().map(point => point.x);
+  const ys = contours.flat().map(point => point.y);
+  const bounds = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  bounds.width = bounds.right - bounds.left;
+  bounds.height = bounds.bottom - bounds.top;
+  const state = Press.create({ contours, bounds }, bounds.height / 32);
+  const peak = Press.frameAt(state, 0.62), released = Press.frameAt(state, 1);
+  assert.ok(1 - peak.width / state.packing.width >= 0.299);
+  assert.ok(peak.yieldingElementCount > 0);
+  assert.ok(released.meanPlasticStrain >= peak.meanPlasticStrain);
+
+  // Check the actual polygon edges independently of the solver's vertex/edge
+  // depth measurement, which can miss a crossing between thin contours.
+  function crosses({ x, y }, { a, b }, { a: c, b: d }) {
+    if (Math.max(x[a], x[b]) <= Math.min(x[c], x[d]) || Math.max(x[c], x[d]) <= Math.min(x[a], x[b])
+      || Math.max(y[a], y[b]) < Math.min(y[c], y[d]) || Math.max(y[c], y[d]) < Math.min(y[a], y[b])) return false;
+    const dx = x[b] - x[a], dy = y[b] - y[a], ex = x[d] - x[c], ey = y[d] - y[c];
+    const determinant = dx * ey - dy * ex;
+    if (Math.abs(determinant) < 1e-10) return false;
+    const rx = x[c] - x[a], ry = y[c] - y[a];
+    const t = (rx * ey - ry * ex) / determinant, u = (rx * dy - ry * dx) / determinant;
+    return t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6;
+  }
+
+  const steps = 2 * (state.frames.length - 1);
+  for (let step = 0; step <= steps; step++) {
+    const frame = Press.frameAt(state, step / steps);
+    const { x, y } = frame;
+    assert.ok(state.elements.every(({ a, b, c }) =>
+      (x[b] - x[a]) * (y[c] - y[a]) > (y[b] - y[a]) * (x[c] - x[a])), `inversion at step ${step}`);
+    for (let left = 0; left < state.bodies.length; left++) {
+      for (let right = left + 1; right < state.bodies.length; right++) {
+        assert.ok(!state.bodies[left].skin.some(edge =>
+          state.bodies[right].skin.some(other => crosses(frame, edge, other))), `contact crossing at step ${step}`);
+      }
+    }
+  }
+});
