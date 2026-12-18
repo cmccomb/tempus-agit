@@ -68,7 +68,7 @@
   const magneticFinalizer = typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry(solver => solver.dispose()) : null;
   const samplesPerTurn = 720;
-  const iterations = 320;
+  const iterations = 200;
   const relaxation = 1.94;
 
   function poleLoops(mask, cell) {
