@@ -681,27 +681,27 @@ try {
 
   for (const clock of ["07:32", "12:34"]) {
     const initial = await visit("plasticpress", 0, clock);
-    const settled = await visit("plasticpress", 0.16, clock);
+    const sliding = await visit("plasticpress", 0.40, clock);
     const loaded = await visit("plasticpress", 0.62, clock);
     const held = await visit("plasticpress", 0.65, clock);
     const released = await visit("plasticpress", 1, clock);
     if (loaded.contactModel !== "unilateral-boundary-contact-with-friction"
-      || loaded.deformationModel !== "local-elastoplastic-edge-and-area-constraints"
+      || loaded.deformationModel !== "quasi-static-elastoplastic-contact"
       || loaded.numeralCount !== 4 || loaded.apparatus.platenCount !== 2
-      || initial.floorContactCount !== 0 || initial.meanPlasticStrain !== 0
-      || settled.floorContactCount < 2 || settled.platenContactCount !== 0
-      || !(settled.meanElasticStrain > initial.meanElasticStrain)
-      || settled.meanPlasticStrain >= 0.0005 || Math.abs(settled.areaRatio - 1) > 0.008
-      || loaded.apparatus.leftPlatenX <= settled.apparatus.leftPlatenX
-      || loaded.apparatus.rightPlatenX >= settled.apparatus.rightPlatenX
+      || initial.floorContactCount !== 4 || initial.meanPlasticStrain !== 0
+      || sliding.floorContactCount !== 4 || sliding.platenContactCount !== 0
+      || sliding.meanElasticStrain > 1e-10 || sliding.meanPlasticStrain !== 0
+      || sliding.numeralContactCount === 0 || Math.abs(sliding.areaRatio - 1) > 1e-8
+      || loaded.apparatus.leftPlatenX <= sliding.apparatus.leftPlatenX
+      || loaded.apparatus.rightPlatenX >= sliding.apparatus.rightPlatenX
       || loaded.platenContactCount !== 2 || held.platenContactCount !== 2
       || loaded.contactArrowCount !== 2 || loaded.numeralContactPairs.length < 3
       || loaded.maximumContactPenetrationPx > 2.5
       || !loaded.platenReactions.every(reaction => reaction > 0)
       || Math.abs(held.apparatus.leftPlatenX - loaded.apparatus.leftPlatenX) > 0.1
       || Math.abs(held.apparatus.rightPlatenX - loaded.apparatus.rightPlatenX) > 0.1
-      || loaded.meanPlasticStrain < settled.meanPlasticStrain + 0.002
-      || loaded.meanElasticStrain < 2 * settled.meanElasticStrain
+      || loaded.meanPlasticStrain < 0.001
+      || loaded.meanElasticStrain <= 0
       || loaded.maximumElasticStrain <= 2 * loaded.meanElasticStrain
       || loaded.yieldingElementCount === 0 || loaded.plasticElementCount >= loaded.elementCount * 0.5
       || Math.abs(loaded.areaRatio - 1) > 0.10

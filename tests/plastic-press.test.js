@@ -10,30 +10,35 @@ function maskFromPolygons(polygons, width, height) {
     bounds: { left: 0, right: width, top: 0, bottom: height, height, width } };
 }
 
-test("the press loads elastically before local yield and recovers elastic strain on release", () => {
+test("the jaws pack rigid digits before local elastoplastic compression", () => {
   const mask = maskFromPolygons([0, 38, 76, 114].map(x =>
     [[x, 0], [x + 24, 0], [x + 17, 14], [x + 14, 48], [x, 50], [x + 3, 21]]), 140, 50);
-  const state = Press.create(mask, 2.5, 213);
+  const state = Press.create(mask, 2.5);
   const initial = Press.frameAt(state, 0);
-  const falling = Press.frameAt(state, 0.04);
-  const settled = Press.frameAt(state, 0.16);
+  const approach = Press.frameAt(state, 0.16);
+  const sliding = Press.frameAt(state, 0.35);
   const loaded = Press.frameAt(state, 0.62);
   const released = Press.frameAt(state, 1);
 
   assert.equal(state.bodies.length, 4);
-  assert.equal(initial.meanPlasticStrain, 0);
-  assert.equal(falling.meanPlasticStrain, 0);
-  assert.ok(falling.meanElasticStrain < 1e-4);
-  assert.ok(falling.y.some((position, id) => position > initial.y[id]));
-  assert.equal(settled.walls[2].bodies.length, 4);
-  assert.ok(settled.meanElasticStrain > falling.meanElasticStrain);
-  assert.ok(settled.meanPlasticStrain < 0.0005);
-  assert.ok(Math.abs(settled.areaRatio - 1) < 0.008);
-  assert.ok(loaded.width < settled.width);
+  assert.equal(initial.floorContactCount, 4);
+  assert.deepEqual(approach.x, initial.x);
+  assert.deepEqual(approach.y, initial.y);
+  assert.ok(sliding.width < approach.width);
+  assert.ok(sliding.x.some((position, id) => position !== initial.x[id]));
+  assert.deepEqual(sliding.y, initial.y);
+  for (const { ids } of state.bodies) {
+    const displacement = sliding.x[ids[0]] - initial.x[ids[0]];
+    assert.ok(ids.every(id => Math.abs(sliding.x[id] - initial.x[id] - displacement) < 1e-4));
+  }
+  assert.ok(sliding.walls.every(wall => wall.reaction === 0));
+  assert.ok(sliding.meanElasticStrain < 1e-10);
+  assert.equal(sliding.meanPlasticStrain, 0);
+  assert.ok(loaded.width < sliding.width);
   assert.deepEqual(loaded.pairs.map(({ a, b }) => [a, b]), [[0, 1], [1, 2], [2, 3]]);
   assert.ok(loaded.walls.slice(0, 2).every(wall => wall.reaction > 0));
-  assert.ok(loaded.meanPlasticStrain > settled.meanPlasticStrain + 0.003);
-  assert.ok(loaded.meanElasticStrain > 2 * settled.meanElasticStrain);
+  assert.ok(loaded.meanPlasticStrain > 0.001);
+  assert.ok(loaded.meanElasticStrain > 0);
   assert.ok(loaded.maximumElasticStrain > loaded.meanElasticStrain * 2);
   assert.ok(loaded.yieldingElementCount > 0);
   assert.ok(loaded.plasticElementCount < state.elements.length * 0.5);
@@ -47,7 +52,7 @@ test("the press loads elastically before local yield and recovers elastic strain
   assert.ok(released.meanElasticStrain < 0.65 * loaded.meanElasticStrain);
   assert.ok(released.meanPlasticStrain >= loaded.meanPlasticStrain);
 
-  // The released specimen should settle rather than keep ringing.
+  // Look for slow relaxation after the jaws let go.
   const lateFrames = state.frames.slice(Math.ceil(0.8 * (state.frames.length - 1)));
   let squaredMotion = 0;
   for (let step = 1; step < lateFrames.length; step++) {
@@ -57,19 +62,20 @@ test("the press loads elastically before local yield and recovers elastic strain
     }
   }
   const rmsMotion = Math.sqrt(squaredMotion / ((lateFrames.length - 1) * state.nodes.length));
-  assert.ok(rmsMotion < 0.0012 * mask.bounds.height);
+  assert.ok(rmsMotion < 0.0006 * mask.bounds.height);
 
-  assert.deepEqual(Press.frameAt(state, 0.16), settled);
+  assert.deepEqual(Press.frameAt(state, 0.16), approach);
 });
 
-test("a digit inside a concavity can fall without transmitting contact across the gap", () => {
+test("a digit inside a concavity keeps its clearance as the jaws approach", () => {
   const polygons = [
     [[0, 0], [44, 0], [44, 8], [10, 8], [10, 42], [44, 42], [44, 50], [0, 50]],
     [[18, 12], [30, 12], [30, 38], [18, 38]]
   ];
-  const state = Press.create(maskFromPolygons(polygons, 44, 50), 2, 213);
+  const state = Press.create(maskFromPolygons(polygons, 44, 50), 2);
   const frame = Press.frameAt(state, 0.04);
   assert.equal(state.bodies.length, 2);
   assert.equal(frame.pairs.length, 0);
   assert.equal(frame.meanPlasticStrain, 0);
+  assert.ok(frame.meanElasticStrain < 1e-10);
 });

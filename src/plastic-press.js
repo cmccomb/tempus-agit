@@ -11,27 +11,22 @@
   "use strict";
 
   const STEPS = 216;
-  const DT = 1 / 90;
-  const ITERATIONS = 22;
+  const ITERATIONS = 38;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
   const FRICTION = 0.32;
-  const GRAVITY = 1.1; // Digit heights per second squared.
-  const VELOCITY_DAMPING = 10; // Inverse seconds.
-  const DEFORMATION_DAMPING = 70;
-  const ELASTIC_COMPLIANCE = 0.004; // XPBD compliance divided by DT², in mesh units.
+  const ELASTIC_COMPLIANCE = 0.004; // Compliance in the scaled relaxation solve.
   const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
   const HARDENING = 0.25;
   const STRAIN_SCALE = 0.12;
   const scenes = new WeakMap();
 
-  function create(mask, spacing, seed) {
+  function create(mask, spacing) {
     const mesh = SoftStructures.sampleSurface(mask, spacing, 0.24);
     const { left, right, top, bottom, height } = mask.bounds;
     const x = Float64Array.from(mesh.nodes, point => point.x);
     const y = Float64Array.from(mesh.nodes, point => point.y);
     const inverseMass = new Float64Array(x.length);
-    const vx = new Float64Array(x.length), vy = new Float64Array(x.length);
     const edgesByPair = new Map();
     const edgeKey = (a, b) => Math.min(a, b) * x.length + Math.max(a, b);
     const edges = mesh.edges.map(({ from: a, to: b, shared }) => {
@@ -79,21 +74,20 @@
       if (id === start && loop.length >= 3) contourLoops.push(loop);
     }
 
+    const floor = bottom, roof = top - height * 0.15;
     const component = new Int32Array(x.length);
     const regions = [...mesh.regions].sort((a, b) => a.left - b.left);
     const bodies = regions.map((region, index) => {
-      const { ids } = region;
-      const originX = ids.reduce((sum, id) => sum + x[id], 0) / ids.length;
-      const originY = ids.reduce((sum, id) => sum + y[id], 0) / ids.length;
-      const random = purpose => Core.random01(Core.hashString(`${seed}:press:${index}:${purpose}`));
-      const spin = (index % 2 ? 1 : -1) * (0.012 + 0.025 * random("spin"));
-      const slide = (random("slide") - 0.5) * height * 0.045;
-      for (const id of ids) {
+      // Seat separate digits without changing their shape. Keep the original
+      // relative pose of bodies whose horizontal projections already overlap.
+      const isolated = regions.every(other => other === region
+        || other.right <= region.left || other.left >= region.right);
+      const offset = isolated ? floor - region.bottom : 0;
+      for (const id of region.ids) {
         component[id] = index;
-        vx[id] = slide - spin * (y[id] - originY);
-        vy[id] = spin * (x[id] - originX);
+        y[id] += offset;
       }
-      return { ids, skin: [], rim: [], bands: [] };
+      return { ids: region.ids, skin: [], rim: [], bands: [] };
     });
     for (const edge of boundary) {
       const body = bodies[component[edge.a]];
@@ -103,17 +97,66 @@
 
     const openWidth = right - left + height * 0.28;
     const looseWidth = regions.reduce((sum, region) => sum + region.right - region.left, 0);
-    const floor = bottom + height * 0.010, roof = top - height * 0.15;
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
-    const closedWidth = Math.max(0.75 * looseWidth, restArea / ((floor - roof) * 0.72));
+    const packing = rigidPacking(bodies, regions, x, y, openWidth, (left + right) * 0.5);
+    const closedWidth = Math.max(packing ? 0.87 * packing.width : 0.75 * looseWidth,
+      restArea / ((floor - roof) * 0.72));
     const spans = spanningConstraints(edges, x, y, spacing);
-    const state = { ...mesh, seed, spacing, height, x, y, vx, vy, inverseMass, edges, elements,
+    const state = { ...mesh, spacing, height, x, y, inverseMass, edges, elements,
       nodeArea, spans, constraints: edges.concat(spans),
-      bodies, contourLoops, boundaryIds, restArea, openWidth, closedWidth, floor, roof,
+      bodies, contourLoops, boundaryIds, restArea, openWidth, closedWidth, floor, roof, packing,
+      loaded: false,
       center: (left + right) * 0.5, previousX: x.slice(), previousY: y.slice(), frames: [] };
-    state.frames.push(snapshot(state, openWidth, [], []));
+    state.frames.push(snapshot(state, openWidth, wallContacts(), contactDigits(state, true)));
     return state;
+  }
+
+  function horizontalGap(left, right, x, y) {
+    function extremeAt(body, level, side) {
+      let extreme = -Infinity;
+      for (const { a, b } of body.skin) {
+        if (level < Math.min(y[a], y[b]) || level > Math.max(y[a], y[b])) continue;
+        const px = y[a] === y[b] ? Math.max(side * x[a], side * x[b])
+          : side * (x[a] + (x[b] - x[a]) * (level - y[a]) / (y[b] - y[a]));
+        extreme = Math.max(extreme, px);
+      }
+      return extreme;
+    }
+    let gap = Infinity;
+    // Each contour is linear between vertex heights. The minimum gap
+    // between the two facing envelopes is attained at one of those heights.
+    for (const id of [...left.rim, ...right.rim]) {
+      gap = Math.min(gap, -extremeAt(left, y[id], 1) - extremeAt(right, y[id], -1));
+    }
+    return gap;
+  }
+
+  function rigidPacking(bodies, regions, x, y, openWidth, center) {
+    if (!regions.length) return null;
+    const leftClearance = [regions[0].left - (center - openWidth * 0.5)];
+    for (let index = 1; index < regions.length; index++) {
+      if (regions[index - 1].right > regions[index].left) return null;
+      const gap = horizontalGap(bodies[index - 1], bodies[index], x, y);
+      if (!Number.isFinite(gap)) return null;
+      leftClearance.push(leftClearance[index - 1] + gap);
+    }
+    const rightGap = center + openWidth * 0.5 - regions.at(-1).right;
+    const closingTravel = leftClearance.at(-1) + rightGap;
+    const rightClearance = leftClearance.map(clearance => closingTravel - clearance);
+    return { leftClearance, rightClearance, width: openWidth - closingTravel };
+  }
+
+  function placeRigidDigits(state, width) {
+    const travel = (state.openWidth - width) * 0.5;
+    for (const [index, { ids }] of state.bodies.entries()) {
+      const left = travel - state.packing.leftClearance[index];
+      const right = state.packing.rightClearance[index] - travel;
+      // A jaw can translate a digit once it reaches it, or push it through a
+      // chain of neighboring contacts. There is no compression before jamming.
+      const shift = Core.clamp(0, left, right);
+      for (const id of ids) state.x[id] = state.nodes[id].x + shift;
+    }
   }
 
   function spanningConstraints(edges, x, y, spacing) {
@@ -344,7 +387,6 @@
           y[id] += dy;
           const friction = FRICTION * Math.abs(dy);
           x[id] = Core.clamp(x[id] - Core.clamp(x[id] - previousX[id], -friction, friction), left, right);
-          if (dy < 0) walls[2].body.add(index);
         }
       }
     }
@@ -453,62 +495,37 @@
       areaRatio: area / referenceArea, invertedElementCount };
   }
 
+  function wallContacts() {
+    return Array.from({ length: 2 }, () => ({ body: new Set(), reaction: 0, moment: 0 }));
+  }
+
   function snapshot(state, width, walls, pairs, advanceMaterial = false) {
     const material = measureDeformation(state, state.x, state.y, advanceMaterial);
-    return { x: Float32Array.from(state.x), y: Float32Array.from(state.y), width, pairs, ...material,
+    const floorContactCount = state.bodies.filter(body =>
+      body.rim.some(id => state.y[id] >= state.floor - state.spacing * 1e-4)).length;
+    return { x: Float32Array.from(state.x), y: Float32Array.from(state.y), width, pairs,
+      floorContactCount, ...material,
       walls: walls.map(({ body, reaction, moment }) =>
         ({ bodies: [...body], reaction, y: reaction > 0 ? moment / reaction : null })) };
   }
 
-  // Damp deformation velocities more strongly than the mass-weighted
-  // translation and rotation that the contacts impart to each digit.
-  function updateVelocities(state) {
-    const { x, y, vx, vy, previousX, previousY, inverseMass } = state;
-    const retention = Math.exp(-VELOCITY_DAMPING * DT) / DT;
-    const deformationRetention = Math.exp(-DEFORMATION_DAMPING * DT);
-    for (const { ids } of state.bodies) {
-      let mass = 0, cx = 0, cy = 0, dx = 0, dy = 0;
-      for (const id of ids) {
-        const weight = 1 / inverseMass[id];
-        mass += weight;
-        cx += weight * x[id];
-        cy += weight * y[id];
-        dx += weight * (x[id] - previousX[id]);
-        dy += weight * (y[id] - previousY[id]);
+  function solveFrame(state, step) {
+    const { x, y, previousX, previousY } = state;
+    const width = platenWidth(state, step / STEPS);
+    if (state.packing && !state.loaded) {
+      placeRigidDigits(state, Math.max(width, state.packing.width));
+      if (width >= state.packing.width) {
+        state.frames.push(snapshot(state, width, wallContacts(), contactDigits(state, true)));
+        return;
       }
-      cx /= mass;
-      cy /= mass;
-      dx /= mass;
-      dy /= mass;
-
-      let rotation = 0, inertia = 0;
-      for (const id of ids) {
-        const rx = x[id] - cx, ry = y[id] - cy;
-        const weight = 1 / inverseMass[id];
-        rotation += weight * (rx * (y[id] - previousY[id] - dy) - ry * (x[id] - previousX[id] - dx));
-        inertia += weight * (rx * rx + ry * ry);
-      }
-      const turn = rotation / Math.max(inertia, 1e-12);
-      for (const id of ids) {
-        const rigidX = dx - turn * (y[id] - cy);
-        const rigidY = dy + turn * (x[id] - cx);
-        vx[id] = retention * (rigidX + deformationRetention * (x[id] - previousX[id] - rigidX));
-        vy[id] = retention * (rigidY + deformationRetention * (y[id] - previousY[id] - rigidY));
-      }
+      state.loaded = true;
     }
-  }
-
-  function simulateFrame(state, step) {
-    const { x, y, vx, vy, previousX, previousY } = state;
-    const progress = step / STEPS, width = platenWidth(state, progress);
+    // Warm-start from the previous contact equilibrium. These coordinates
+    // also anchor incremental friction. No velocity is carried into a new load step.
     previousX.set(x);
     previousY.set(y);
-    for (let id = 0; id < x.length; id++) {
-      x[id] += vx[id] * DT;
-      y[id] += (vy[id] + state.height * GRAVITY * DT) * DT;
-    }
     for (const edge of state.constraints) edge.multiplier = 0;
-    const walls = Array.from({ length: 3 }, () => ({ body: new Set(), reaction: 0, moment: 0 }));
+    const walls = wallContacts();
     for (let i = 0; i < ITERATIONS; i++) {
       solveEdges(state);
       solveAreas(state);
@@ -526,14 +543,13 @@
     for (let i = 0; i < 32 && solveAreas(state, width); i++) {
       contactWalls(state, width, walls);
     }
-    updateVelocities(state);
     state.frames.push(snapshot(state, width, walls, contactDigits(state, true), true));
   }
 
   function frameAt(state, progress) {
     const target = Core.clamp(progress) * STEPS;
     const first = Math.floor(target), last = Math.ceil(target);
-    while (state.frames.length <= last) simulateFrame(state, state.frames.length);
+    while (state.frames.length <= last) solveFrame(state, state.frames.length);
     const a = state.frames[first], b = state.frames[last];
     if (first === last) return a;
     const t = target - first;
@@ -635,10 +651,10 @@
   }
 
   function draw(env, colors) {
-    const { mask, progress, ctx, fg, geometry, seed, w, h } = env;
+    const { mask, progress, ctx, fg, geometry, w, h } = env;
     let state = scenes.get(mask);
-    if (!state || state.seed !== seed) {
-      state = create(mask, Math.max(3.4, mask.bounds.height / 24), seed);
+    if (!state) {
+      state = create(mask, Math.max(3.4, mask.bounds.height / 24));
       scenes.set(mask, state);
     }
     const frame = frameAt(state, progress);
@@ -668,21 +684,20 @@
     });
 
     const platenContactCount = frame.walls.slice(0, 2).filter(wall => wall.reaction > 0).length;
-    const phase = progress < 0.13 ? "GRAVITY SETTLING"
-      : progress <= HOLD_END ? (platenContactCount ? "UNDER LOAD" : "PLATEN APPROACH")
-        : platenContactCount ? "UNLOADING" : "RELEASED";
+    const phase = progress <= HOLD_END ? (platenContactCount ? "UNDER LOAD" : "PLATEN APPROACH")
+      : platenContactCount ? "UNLOADING" : "RELEASED";
     const values = {
-      deformationModel: "local-elastoplastic-edge-and-area-constraints",
+      deformationModel: "quasi-static-elastoplastic-contact",
       contactModel: "unilateral-boundary-contact-with-friction",
       phase,
       numeralCount: state.bodies.length,
       numeralContactCount: frame.pairs.length,
       numeralContactPairs: frame.pairs.map(({ a, b }) => `${a + 1}–${b + 1}`),
-      floorContactCount: frame.walls[2]?.bodies.length ?? 0,
+      floorContactCount: frame.floorContactCount,
       maximumContactPenetrationPx: Math.max(0, ...frame.pairs.map(pair => pair.depth)),
       platenContactCount,
       contactArrowCount,
-      platenReactions: frame.walls.slice(0, 2).map(wall => wall.reaction / (state.spacing * DT * DT)),
+      platenReactions: frame.walls.slice(0, 2).map(wall => wall.reaction / state.spacing),
       meanElasticStrain: frame.meanElasticStrain,
       maximumElasticStrain: frame.maximumElasticStrain,
       meanPlasticStrain: frame.meanPlasticStrain,
