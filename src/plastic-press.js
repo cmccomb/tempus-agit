@@ -12,12 +12,14 @@
 
   const STEPS = 216;
   const DT = 1 / 90;
-  const ITERATIONS = 18;
+  const ITERATIONS = 22;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
   const FRICTION = 0.32;
   const GRAVITY = 1.1; // Digit heights per second squared.
-  const ELASTIC_COMPLIANCE = 0.02; // XPBD compliance divided by DT², in mesh units.
+  const VELOCITY_DAMPING = 10; // Inverse seconds.
+  const DEFORMATION_DAMPING = 70;
+  const ELASTIC_COMPLIANCE = 0.004; // XPBD compliance divided by DT², in mesh units.
   const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
   const HARDENING = 0.25;
   const STRAIN_SCALE = 0.12;
@@ -84,8 +86,8 @@
       const originX = ids.reduce((sum, id) => sum + x[id], 0) / ids.length;
       const originY = ids.reduce((sum, id) => sum + y[id], 0) / ids.length;
       const random = purpose => Core.random01(Core.hashString(`${seed}:press:${index}:${purpose}`));
-      const spin = (index % 2 ? 1 : -1) * (0.055 + 0.09 * random("spin"));
-      const slide = (random("slide") - 0.5) * height * 0.14;
+      const spin = (index % 2 ? 1 : -1) * (0.012 + 0.025 * random("spin"));
+      const slide = (random("slide") - 0.5) * height * 0.045;
       for (const id of ids) {
         component[id] = index;
         vx[id] = slide - spin * (y[id] - originY);
@@ -101,10 +103,10 @@
 
     const openWidth = right - left + height * 0.28;
     const looseWidth = regions.reduce((sum, region) => sum + region.right - region.left, 0);
-    const floor = bottom + height * 0.035, roof = top - height * 0.15;
+    const floor = bottom + height * 0.010, roof = top - height * 0.15;
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
-    const closedWidth = Math.max(0.72 * looseWidth, restArea / ((floor - roof) * 0.72));
+    const closedWidth = Math.max(0.75 * looseWidth, restArea / ((floor - roof) * 0.72));
     const spans = spanningConstraints(edges, x, y, spacing);
     const state = { ...mesh, seed, spacing, height, x, y, vx, vy, inverseMass, edges, elements,
       nodeArea, spans, constraints: edges.concat(spans),
@@ -141,7 +143,7 @@
       if (!third) continue;
       const b = third.end;
       spans.push({ a, b, restLength: Math.hypot(x[b] - x[a], y[b] - y[a]),
-        multiplier: 0, compliance: 0.32, segments: [first.edge, second.edge, third.edge] });
+        multiplier: 0, compliance: 0.09, segments: [first.edge, second.edge, third.edge] });
     }
     return spans;
   }
@@ -458,6 +460,44 @@
         ({ bodies: [...body], reaction, y: reaction > 0 ? moment / reaction : null })) };
   }
 
+  // Damp deformation velocities more strongly than the mass-weighted
+  // translation and rotation that the contacts impart to each digit.
+  function updateVelocities(state) {
+    const { x, y, vx, vy, previousX, previousY, inverseMass } = state;
+    const retention = Math.exp(-VELOCITY_DAMPING * DT) / DT;
+    const deformationRetention = Math.exp(-DEFORMATION_DAMPING * DT);
+    for (const { ids } of state.bodies) {
+      let mass = 0, cx = 0, cy = 0, dx = 0, dy = 0;
+      for (const id of ids) {
+        const weight = 1 / inverseMass[id];
+        mass += weight;
+        cx += weight * x[id];
+        cy += weight * y[id];
+        dx += weight * (x[id] - previousX[id]);
+        dy += weight * (y[id] - previousY[id]);
+      }
+      cx /= mass;
+      cy /= mass;
+      dx /= mass;
+      dy /= mass;
+
+      let rotation = 0, inertia = 0;
+      for (const id of ids) {
+        const rx = x[id] - cx, ry = y[id] - cy;
+        const weight = 1 / inverseMass[id];
+        rotation += weight * (rx * (y[id] - previousY[id] - dy) - ry * (x[id] - previousX[id] - dx));
+        inertia += weight * (rx * rx + ry * ry);
+      }
+      const turn = rotation / Math.max(inertia, 1e-12);
+      for (const id of ids) {
+        const rigidX = dx - turn * (y[id] - cy);
+        const rigidY = dy + turn * (x[id] - cx);
+        vx[id] = retention * (rigidX + deformationRetention * (x[id] - previousX[id] - rigidX));
+        vy[id] = retention * (rigidY + deformationRetention * (y[id] - previousY[id] - rigidY));
+      }
+    }
+  }
+
   function simulateFrame(state, step) {
     const { x, y, vx, vy, previousX, previousY } = state;
     const progress = step / STEPS, width = platenWidth(state, progress);
@@ -486,11 +526,7 @@
     for (let i = 0; i < 32 && solveAreas(state, width); i++) {
       contactWalls(state, width, walls);
     }
-    const damping = Math.exp(-3.3 * DT) / DT;
-    for (let id = 0; id < x.length; id++) {
-      vx[id] = (x[id] - previousX[id]) * damping;
-      vy[id] = (y[id] - previousY[id]) * damping;
-    }
+    updateVelocities(state);
     state.frames.push(snapshot(state, width, walls, contactDigits(state, true), true));
   }
 

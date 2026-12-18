@@ -46,6 +46,19 @@ test("the press loads elastically before local yield and recovers elastic strain
   assert.ok(state.frames.every(frame => frame.invertedElementCount === 0));
   assert.ok(released.meanElasticStrain < 0.65 * loaded.meanElasticStrain);
   assert.ok(released.meanPlasticStrain >= loaded.meanPlasticStrain);
+
+  // The released specimen should settle rather than keep ringing.
+  const lateFrames = state.frames.slice(Math.ceil(0.8 * (state.frames.length - 1)));
+  let squaredMotion = 0;
+  for (let step = 1; step < lateFrames.length; step++) {
+    const before = lateFrames[step - 1], after = lateFrames[step];
+    for (let id = 0; id < after.x.length; id++) {
+      squaredMotion += (after.x[id] - before.x[id]) ** 2 + (after.y[id] - before.y[id]) ** 2;
+    }
+  }
+  const rmsMotion = Math.sqrt(squaredMotion / ((lateFrames.length - 1) * state.nodes.length));
+  assert.ok(rmsMotion < 0.0012 * mask.bounds.height);
+
   assert.deepEqual(Press.frameAt(state, 0.16), settled);
 });
 
