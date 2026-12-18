@@ -137,7 +137,7 @@
         || localStorage.getItem(PREVIOUS_STORAGE_KEY)
         || localStorage.getItem(LEGACY_STORAGE_KEY)
         || "{}";
-      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.MODES });
+      return Core.sanitizeSettings({ ...JSON.parse(stored), enabledModes: Core.DEFAULTS.enabledModes });
     } catch (_) {
       return Core.sanitizeSettings(Core.DEFAULTS);
     }

@@ -241,7 +241,7 @@
     view: "museum",
     colorScheme: "mineral",
     paletteOverrides: Object.freeze({}),
-    enabledModes: MODES,
+    enabledModes: Catalog.DEFAULT_ROTATION,
     rotationMinutes: 1
   });
 
@@ -364,7 +364,7 @@
     const enabled = MODES.filter((mode) => supplied.includes(mode));
     if (enabled.length) return enabled;
     if (MODES.includes(fallbackMode)) return [fallbackMode];
-    return [...MODES];
+    return [...DEFAULTS.enabledModes];
   }
 
   function sanitizeRotationMinutes(value, legacyCadence) {
@@ -509,7 +509,7 @@
       ? sanitizeEnabledModes(value.enabledModes)
       : legacyCadence === "fixed"
         ? sanitizeEnabledModes([value.fixedMode], "structural")
-        : [...MODES];
+        : [...DEFAULTS.enabledModes];
     return {
       clockFormat: DEFAULTS.clockFormat,
       view: DEFAULTS.view,

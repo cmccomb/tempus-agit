@@ -50,5 +50,8 @@
   });
   Object.values(META).forEach(Object.freeze);
 
-  return Object.freeze({ MODES: Object.freeze(Object.keys(META)), META, GEOMETRY });
+  const MODES = Object.freeze(Object.keys(META));
+  const DEFAULT_ROTATION = Object.freeze(MODES.filter(mode => mode !== "voidfracture"));
+
+  return Object.freeze({ MODES, DEFAULT_ROTATION, META, GEOMETRY });
 });
