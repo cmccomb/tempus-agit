@@ -14,7 +14,7 @@
   const ITERATIONS = 38;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
-  const PACKED_COMPRESSION = 0.18;
+  const PACKED_COMPRESSION = 0.24;
   const FRICTION = 0.32;
   const ELASTIC_COMPLIANCE = 0.004; // Compliance in the scaled relaxation solve.
   const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
@@ -655,7 +655,7 @@
     const { mask, progress, ctx, fg, geometry, w, h } = env;
     let state = scenes.get(mask);
     if (!state) {
-      state = create(mask, Math.max(3.4, mask.bounds.height / 24));
+      state = create(mask, Math.max(3.4, mask.bounds.height / 32));
       scenes.set(mask, state);
     }
     const frame = frameAt(state, progress);

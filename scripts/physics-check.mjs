@@ -681,7 +681,7 @@ try {
 
   for (const clock of ["07:32", "12:34"]) {
     const initial = await visit("plasticpress", 0, clock);
-    const sliding = await visit("plasticpress", 0.40, clock);
+    const sliding = await visit("plasticpress", 0.38, clock);
     const loaded = await visit("plasticpress", 0.62, clock);
     const held = await visit("plasticpress", 0.65, clock);
     const released = await visit("plasticpress", 1, clock);
@@ -709,7 +709,7 @@ try {
       || released.platenContactCount !== 0 || released.contactArrowCount !== 0
       || !released.platenReactions.every(reaction => reaction === 0)
       || released.meanElasticStrain >= 0.65 * loaded.meanElasticStrain
-      || released.meanPlasticStrain < Math.max(0.006, loaded.meanPlasticStrain)
+      || released.meanPlasticStrain < Math.max(0.012, loaded.meanPlasticStrain)
       || released.areaRatio <= loaded.areaRatio
       || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
       || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {

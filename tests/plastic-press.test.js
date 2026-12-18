@@ -35,7 +35,7 @@ test("the jaws pack rigid digits before local elastoplastic compression", () => 
   assert.ok(sliding.meanElasticStrain < 1e-10);
   assert.equal(sliding.meanPlasticStrain, 0);
   assert.ok(loaded.width < sliding.width);
-  assert.ok(loaded.width < 0.83 * state.packing.width);
+  assert.ok(loaded.width < 0.79 * state.packing.width);
   assert.deepEqual(loaded.pairs.map(({ a, b }) => [a, b]), [[0, 1], [1, 2], [2, 3]]);
   assert.ok(loaded.walls.slice(0, 2).every(wall => wall.reaction > 0));
   assert.ok(loaded.meanPlasticStrain > 0.001);
