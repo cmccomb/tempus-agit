@@ -111,26 +111,6 @@ pub unsafe extern "C" fn dealloc_i32(pointer: *mut i32, length: usize) {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn alloc_i8(length: usize) -> *mut i8 {
-    let mut buffer = Vec::<i8>::with_capacity(length);
-    let pointer = buffer.as_mut_ptr();
-    mem::forget(buffer);
-    pointer
-}
-
-/// Releases an `i8` buffer created by [`alloc_i8`].
-///
-/// # Safety
-///
-/// `pointer` and `length` must identify one live allocation from [`alloc_i8`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dealloc_i8(pointer: *mut i8, length: usize) {
-    if !pointer.is_null() {
-        unsafe { drop(Vec::from_raw_parts(pointer, 0, length)) };
-    }
-}
-
 #[inline(always)]
 fn neighbor(
     field: &[f32],
@@ -767,55 +747,32 @@ pub unsafe extern "C" fn lbm_advance_internal(
     }
 }
 
-/// Builds div(M) and performs the fixed-iteration SOR scalar-potential solve.
+/// Solves the magnetic scalar potential for a prescribed Poisson source by SOR.
 ///
 /// # Safety
-///
-/// Grid buffers must contain `columns * rows` elements. `spins_pointer` must
-/// contain `spin_count` elements and mutable buffers must not overlap.
+/// Grid buffers must contain `columns * rows` elements and must not overlap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn magnetic_solve(
-    material_index_pointer: *const i32,
-    spins_pointer: *const i8,
-    spin_count: usize,
-    magnetization_pointer: *mut f64,
-    source_pointer: *mut f64,
+    source_pointer: *const f64,
     potential_pointer: *mut f64,
     columns: usize,
     rows: usize,
+    weight_x: f64,
+    weight_y: f64,
     omega: f64,
     iterations: usize,
 ) {
     let count = columns * rows;
-    let material_index = unsafe { slice::from_raw_parts(material_index_pointer, count) };
-    let spins = unsafe { slice::from_raw_parts(spins_pointer, spin_count) };
-    let magnetization = unsafe { slice::from_raw_parts_mut(magnetization_pointer, count) };
-    let source = unsafe { slice::from_raw_parts_mut(source_pointer, count) };
+    let source = unsafe { slice::from_raw_parts(source_pointer, count) };
     let potential = unsafe { slice::from_raw_parts_mut(potential_pointer, count) };
-    for index in 0..count {
-        let material = material_index[index];
-        magnetization[index] = if material >= 0 {
-            spins[material as usize] as f64
-        } else {
-            0.0
-        };
-    }
-    source.fill(0.0);
-    for row in 1..rows - 1 {
-        for column in 1..columns - 1 {
-            let index = row * columns + column;
-            source[index] = 0.5 * (magnetization[index + 1] - magnetization[index - 1]);
-        }
-    }
+    let scale = 0.5 / (weight_x + weight_y);
     for _ in 0..iterations {
         for row in 1..rows - 1 {
             for column in 1..columns - 1 {
                 let index = row * columns + column;
-                let relaxed = 0.25
-                    * (potential[index - 1]
-                        + potential[index + 1]
-                        + potential[index - columns]
-                        + potential[index + columns]
+                let relaxed = scale
+                    * (weight_x * (potential[index - 1] + potential[index + 1])
+                        + weight_y * (potential[index - columns] + potential[index + columns])
                         - source[index]);
                 potential[index] += omega * (relaxed - potential[index]);
             }
@@ -828,7 +785,7 @@ pub unsafe extern "C" fn magnetic_solve(
 /// # Safety
 ///
 /// Grid buffers must contain `columns * rows` elements, the metrics buffer
-/// must contain eight elements, and mutable buffers must not overlap.
+/// must contain seven elements, and mutable buffers must not overlap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn magnetic_measure(
     solid_pointer: *const u8,
@@ -839,6 +796,8 @@ pub unsafe extern "C" fn magnetic_measure(
     metrics_pointer: *mut f64,
     columns: usize,
     rows: usize,
+    weight_x: f64,
+    weight_y: f64,
 ) {
     let count = columns * rows;
     let solid = unsafe { slice::from_raw_parts(solid_pointer, count) };
@@ -846,12 +805,14 @@ pub unsafe extern "C" fn magnetic_measure(
     let potential = unsafe { slice::from_raw_parts(potential_pointer, count) };
     let field_x = unsafe { slice::from_raw_parts_mut(field_x_pointer, count) };
     let field_y = unsafe { slice::from_raw_parts_mut(field_y_pointer, count) };
-    let metrics = unsafe { slice::from_raw_parts_mut(metrics_pointer, 8) };
+    let metrics = unsafe { slice::from_raw_parts_mut(metrics_pointer, 7) };
     field_x.fill(0.0);
     field_y.fill(0.0);
     let mut net_source = 0.0;
     let mut source_moment_x = 0.0;
-    let mut maximum_potential: f64 = 0.0;
+    let mut source_moment_y = 0.0;
+    let derivative_x = 0.5 * weight_x.sqrt();
+    let derivative_y = 0.5 * weight_y.sqrt();
     let mut maximum_field: f64 = 0.0;
     let mut residual_sum = 0.0;
     let mut residual_count = 0_usize;
@@ -864,9 +825,9 @@ pub unsafe extern "C" fn magnetic_measure(
             let index = row * columns + column;
             net_source += source[index];
             source_moment_x += source[index] * (column as f64 + 0.5 - columns as f64 * 0.5);
-            maximum_potential = maximum_potential.max(potential[index].abs());
-            let hx = -0.5 * (potential[index + 1] - potential[index - 1]);
-            let hy = -0.5 * (potential[index + columns] - potential[index - columns]);
+            source_moment_y += source[index] * (row as f64 + 0.5 - rows as f64 * 0.5);
+            let hx = -derivative_x * (potential[index + 1] - potential[index - 1]);
+            let hy = -derivative_y * (potential[index + columns] - potential[index - columns]);
             field_x[index] = if solid[index] != 0 { 0.0 } else { hx };
             field_y[index] = if solid[index] != 0 { 0.0 } else { hy };
             if solid[index] != 0 {
@@ -887,11 +848,9 @@ pub unsafe extern "C" fn magnetic_measure(
                 far_count += 1;
             }
             if !adjacent && source[index].abs() < 1e-12 {
-                residual_sum += (potential[index - 1]
-                    + potential[index + 1]
-                    + potential[index - columns]
-                    + potential[index + columns]
-                    - 4.0 * potential[index])
+                let middle = 2.0 * potential[index];
+                residual_sum += (weight_x * (potential[index - 1] + potential[index + 1] - middle)
+                    + weight_y * (potential[index - columns] + potential[index + columns] - middle))
                     .abs();
                 residual_count += 1;
             }
@@ -899,10 +858,9 @@ pub unsafe extern "C" fn magnetic_measure(
     }
     metrics[0] = net_source;
     metrics[1] = source_moment_x;
-    metrics[2] = maximum_potential;
+    metrics[2] = source_moment_y;
     metrics[3] = maximum_field;
     metrics[4] = residual_sum / usize::max(1, residual_count) as f64;
     metrics[5] = near_sum / usize::max(1, near_count) as f64;
     metrics[6] = far_sum / usize::max(1, far_count) as f64;
-    metrics[7] = 1.0;
 }

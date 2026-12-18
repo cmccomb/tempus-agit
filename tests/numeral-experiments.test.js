@@ -157,22 +157,6 @@ function chamber() {
   );
 }
 
-test("a magnetic field cycle retains opposite magnetization at the same zero field and replays on seek", () => {
-  const magnet = materials.newMagnet(chamber(), 47);
-  const mean = () => magnet.spins.reduce((a, b) => a + b, 0) / magnet.spins.length;
-  materials.advanceMagnet(magnet, 6);
-  assert.equal(Math.abs(magnet.field), 0);
-  assert.ok(mean() < -0.75);
-  materials.advanceMagnet(magnet, 36);
-  assert.equal(Math.abs(magnet.field), 0);
-  assert.ok(mean() > 0.75);
-  const before = magnet.spins.slice();
-  materials.advanceMagnet(magnet, 60);
-  assert.ok(mean() < -0.99);
-  materials.advanceMagnet(magnet, 36);
-  assert.deepEqual(magnet.spins, before);
-});
-
 test("foam loses bubbles while preserving area and gas in each sealed chamber", () => {
   const grid = chamber();
   const model = foam.newFoam(grid, 17);

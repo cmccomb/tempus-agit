@@ -6499,7 +6499,7 @@
     },
     magneticfield: {
       keys: [["line", "rampHigh", "North pole"], ["line", "rampLow", "South pole"], ["arrow", "paper", "Direction"]],
-      note: "Stray field runs north to south"
+      note: "Equal poles rotate along each numeral"
     },
     solidification: solidificationKey,
     solidificationfield: { keys: solidificationKey.keys }

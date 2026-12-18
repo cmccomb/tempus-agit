@@ -69,7 +69,6 @@
   const f32 = length => allocation(Float32Array, length, "alloc_f32", "dealloc_f32");
   const f64 = length => allocation(Float64Array, length, "alloc_f64", "dealloc_f64");
   const u8 = length => allocation(Uint8Array, length, "alloc_u8", "dealloc_u8");
-  const i8 = length => allocation(Int8Array, length, "alloc_i8", "dealloc_i8");
   const u32 = length => allocation(Uint32Array, length, "alloc_u32", "dealloc_u32");
   const i32 = length => allocation(Int32Array, length, "alloc_i32", "dealloc_i32");
   const disposeAll = buffers => buffers.forEach(buffer => buffer.dispose());
@@ -298,33 +297,26 @@
     });
   }
 
-  function createMagneticSolver(materialIndex, solid, spinCount) {
+  function createMagneticSolver(solid) {
     if (!physicsAvailable) return null;
-    const count = materialIndex.length;
-    const materials = i32(count);
+    const count = solid.length;
     const solidBuffer = u8(count);
-    const spins = i8(spinCount);
-    const magnetization = f64(count);
     const source = f64(count);
     const potential = f64(count);
     const fieldX = f64(count);
     const fieldY = f64(count);
-    const metrics = f64(8);
-    const buffers = [materials, solidBuffer, spins, magnetization, source, potential, fieldX, fieldY, metrics];
-    materials.view().set(materialIndex);
+    const metrics = f64(7);
+    const buffers = [solidBuffer, source, potential, fieldX, fieldY, metrics];
     solidBuffer.view().set(solid);
     let disposed = false;
     return {
       backend: "rust-wasm",
-      solve(spinValues, field, omega = 1.82, iterations = 280) {
+      solve(field, omega, iterations) {
         if (disposed) throw new Error("Magnetic WASM state was disposed");
-        spins.view().set(spinValues);
+        source.view().set(field.source);
         potential.view().set(field.potential);
-        wasm.magnetic_solve(materials.pointer, spins.pointer, spinCount,
-          magnetization.pointer, source.pointer, potential.pointer,
-          field.columns, field.rows, omega, iterations);
-        field.magnetizationX.set(magnetization.view());
-        field.source.set(source.view());
+        wasm.magnetic_solve(source.pointer, potential.pointer, field.columns, field.rows,
+          field.weightX, field.weightY, omega, iterations);
         field.potential.set(potential.view());
         counters.magneticSolves += 1;
       },
@@ -333,13 +325,14 @@
         source.view().set(field.source);
         potential.view().set(field.potential);
         wasm.magnetic_measure(solidBuffer.pointer, source.pointer, potential.pointer,
-          fieldX.pointer, fieldY.pointer, metrics.pointer, field.columns, field.rows);
+          fieldX.pointer, fieldY.pointer, metrics.pointer, field.columns, field.rows,
+          field.weightX, field.weightY);
         field.fieldX.set(fieldX.view());
         field.fieldY.set(fieldY.view());
         const values = metrics.view();
         counters.magneticMeasures += 1;
         return {
-          netSource: values[0], sourceMomentX: values[1], maximumPotential: values[2],
+          netSource: values[0], sourceMomentX: values[1], sourceMomentY: values[2],
           maximumField: values[3], meanLaplaceResidual: values[4],
           meanStrayNearField: values[5], meanStrayFarField: values[6]
         };

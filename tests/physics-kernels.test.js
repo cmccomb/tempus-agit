@@ -236,59 +236,52 @@ test("the Rust/WASM internal D2Q9 kernel matches the prior manifold algorithm", 
   solver.dispose();
 });
 
-test("the Rust/WASM magnetic kernel matches the prior SOR and field recovery", () => {
+test("the Rust/WASM magnetic kernel solves a balanced boundary source on rectangular cells", () => {
   const columns = 10;
   const rows = 8;
   const count = columns * rows;
+  const weightX = 0.64;
+  const weightY = 1;
   const solid = new Uint8Array(count);
-  const materialIndex = new Int32Array(count).fill(-1);
-  const spins = Int8Array.from([-1, 1, 1, -1]);
-  let material = 0;
   for (let y = 2; y <= 5; y += 1) {
-    for (let x = 3; x <= 6; x += 1) {
-      const index = y * columns + x;
-      solid[index] = 1;
-      materialIndex[index] = material++ % spins.length;
-    }
+    for (let x = 3; x <= 6; x += 1) solid[y * columns + x] = 1;
   }
-  const expected = {
-    columns, rows, solid, materialIndex,
-    magnetizationX: new Float64Array(count), source: new Float64Array(count),
-    potential: new Float64Array(count), fieldX: new Float64Array(count), fieldY: new Float64Array(count)
-  };
-  for (let index = 0; index < count; index += 1) {
-    expected.magnetizationX[index] = materialIndex[index] >= 0 ? spins[materialIndex[index]] : 0;
+  const source = new Float64Array(count);
+  for (let y = 2; y <= 5; y += 1) {
+    source[y * columns + 3] = -1;
+    source[y * columns + 6] = 1;
   }
-  for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
-    const index = y * columns + x;
-    expected.source[index] = 0.5 * (expected.magnetizationX[index + 1] - expected.magnetizationX[index - 1]);
-  }
-  for (let iteration = 0; iteration < 64; iteration += 1) {
+  const expected = new Float64Array(count);
+  for (let iteration = 0; iteration < 96; iteration += 1) {
     for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
       const index = y * columns + x;
-      const relaxed = 0.25 * (expected.potential[index - 1] + expected.potential[index + 1]
-        + expected.potential[index - columns] + expected.potential[index + columns] - expected.source[index]);
-      expected.potential[index] += 1.82 * (relaxed - expected.potential[index]);
+      const relaxed = (weightX * (expected[index - 1] + expected[index + 1])
+        + weightY * (expected[index - columns] + expected[index + columns]) - source[index])
+        / (2 * (weightX + weightY));
+      expected[index] += 1.82 * (relaxed - expected[index]);
     }
   }
-  for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
-    const index = y * columns + x;
-    expected.fieldX[index] = solid[index] ? 0 : -0.5 * (expected.potential[index + 1] - expected.potential[index - 1]);
-    expected.fieldY[index] = solid[index] ? 0 : -0.5 * (expected.potential[index + columns] - expected.potential[index - columns]);
-  }
   const actual = {
-    columns, rows, solid, materialIndex,
-    magnetizationX: new Float64Array(count), source: new Float64Array(count),
+    columns, rows, source, weightX, weightY,
     potential: new Float64Array(count), fieldX: new Float64Array(count), fieldY: new Float64Array(count)
   };
-  const solver = Kernels.createMagneticSolver(materialIndex, solid, spins.length);
+  const solver = Kernels.createMagneticSolver(solid);
   const beforeSolve = Kernels.counters.magneticSolves;
   const beforeMeasure = Kernels.counters.magneticMeasures;
-  solver.solve(spins, actual, 1.82, 64);
-  solver.measure(actual);
-  assert.ok(maximumDifference(actual.potential, expected.potential) < 1e-12);
-  assert.ok(maximumDifference(actual.fieldX, expected.fieldX) < 1e-12);
-  assert.ok(maximumDifference(actual.fieldY, expected.fieldY) < 1e-12);
+  solver.solve(actual, 1.82, 96);
+  const metrics = solver.measure(actual);
+  assert.ok(maximumDifference(actual.potential, expected) < 1e-12);
+  assert.equal(metrics.netSource, 0);
+  assert.equal(metrics.sourceMomentX, 12);
+  assert.equal(metrics.sourceMomentY, 0);
+  assert.ok(metrics.meanLaplaceResidual < 1e-5);
+  for (let y = 1; y < rows - 1; y += 1) for (let x = 1; x < columns - 1; x += 1) {
+    const index = y * columns + x;
+    const hx = solid[index] ? 0 : -0.4 * (expected[index + 1] - expected[index - 1]);
+    const hy = solid[index] ? 0 : -0.5 * (expected[index + columns] - expected[index - columns]);
+    assert.ok(Math.abs(actual.fieldX[index] - hx) < 1e-12);
+    assert.ok(Math.abs(actual.fieldY[index] - hy) < 1e-12);
+  }
   assert.equal(Kernels.counters.magneticSolves, beforeSolve + 1);
   assert.equal(Kernels.counters.magneticMeasures, beforeMeasure + 1);
   solver.dispose();

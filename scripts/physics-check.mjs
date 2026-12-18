@@ -765,42 +765,50 @@ try {
   }
   console.log("electrostatics", JSON.stringify({ electrostaticZero, electrostaticMid, electrostaticLate, electrostaticWide }));
 
-  const magneticNegative = await visit("magneticfield", 0, "12:08");
-  const magneticPositive = await visit("magneticfield", 0.5, "12:08");
-  const magneticReturn = await visit("magneticfield", 0.95, "12:08");
-  const magneticStates = [magneticNegative, magneticPositive, magneticReturn];
-  if (magneticStates.some((state) => state?.solver !== "magnetic-scalar-potential-poisson"
-      || state.solverIterations < 200
+  const magneticStart = await visit("magneticfield", 0, "12:08");
+  const magneticQuarter = await visit("magneticfield", 0.25, "12:08");
+  const magneticHalf = await visit("magneticfield", 0.5, "12:08");
+  const magneticEnd = await visit("magneticfield", 1, "12:08");
+  const magneticStates = [magneticStart, magneticQuarter, magneticHalf, magneticEnd];
+  if (magneticStates.some(state => state?.solver !== "magnetic-scalar-potential-poisson"
+      || state.solverBackend !== "rust-wasm"
       || Math.abs(state.netMagneticCharge) > 1e-8
-      || state.maximumStrayField <= 0
       || state.meanLaplaceResidual > 1e-4
+      || state.maximumStrayField <= 0
       || state.meanNearField <= state.meanFarField
-      || state.fieldLineCount < 6
-      || Math.sign(state.appliedFieldLattice) !== Math.sign(state.appliedField)
-      || state.appliedToSaturationStrayRatio !== 0.08
-      || state.unmappedMaterialCellCount !== 0
-      || state.materialBoundaryCellCount < 100
-      || state.materialRendering !== "rfim-conforming-control-volume-mesh"
-      || state.sourceMomentX * state.magnetization >= 0
-      || state.meanGapFieldDirectionX * state.magnetization < 0.75)
-    || magneticNegative.magnetization > -0.8
-    || magneticStates.some(state => state.northPoleSegments < 30 || state.southPoleSegments < 30)
-    || magneticPositive.northToSouthLineCount < 1
-    || magneticPositive.magnetization < 0.8
-    || magneticReturn.magnetization > -0.8
-    || Math.sign(magneticNegative.sourceMomentX) === Math.sign(magneticPositive.sourceMomentX)
-    || Math.sign(magneticPositive.sourceMomentX) === Math.sign(magneticReturn.sourceMomentX)) {
-    throw new Error(`External magnetostatic field must follow RFIM reversal and remain source-free outside: ${JSON.stringify({ magneticNegative, magneticPositive, magneticReturn })}`);
+      || state.fieldLineCount < 8 || state.northToSouthLineCount < 3
+      || state.digitPoles.length !== 4
+      || state.digitPoles.some(({ north, south }) => north <= 0 || Math.abs(north - south) > 1e-6))) {
+    throw new Error(`Each numeral must have equal rotating poles and a source-free exterior: ${JSON.stringify(magneticStates)}`);
   }
-  const risingMixed = await visit("magneticfield", 1 / 3);
-  const fallingMixed = await visit("magneticfield", 5 / 6);
-  if ([risingMixed, fallingMixed].some(state => state.digitMagnetization.length !== 4
-      || state.gapLineCount < 3 || Math.abs(state.netMagneticCharge) > 1e-8 || state.meanLaplaceResidual > 1e-4)
-    || risingMixed.digitMagnetization[0] < 0.5 || risingMixed.digitMagnetization[3] > -0.5
-    || fallingMixed.digitMagnetization[0] > -0.5 || fallingMixed.digitMagnetization[3] < 0.5) {
-    throw new Error(`External field must trace the gaps while soft and hard digits oppose one another: ${JSON.stringify({ risingMixed, fallingMixed })}`);
+  const momentDistance = (a, b) => Math.hypot(a.sourceMomentX - b.sourceMomentX, a.sourceMomentY - b.sourceMomentY);
+  if (magneticStart.poleTurn !== 0 || magneticQuarter.poleTurn !== 0.25
+    || magneticHalf.poleTurn !== 0.5 || magneticEnd.poleTurn !== 0
+    || momentDistance(magneticStart, magneticQuarter) < 10
+    || Math.hypot(magneticStart.sourceMomentX + magneticHalf.sourceMomentX,
+      magneticStart.sourceMomentY + magneticHalf.sourceMomentY) > 1e-8
+    || momentDistance(magneticStart, magneticEnd) > 1e-8) {
+    throw new Error(`Rotating poles must change the field, reverse it after half a turn and return after a full turn: ${JSON.stringify(magneticStates)}`);
   }
-  console.log("magneticfield", JSON.stringify({ magneticNegative, magneticPositive, magneticReturn, risingMixed, fallingMixed }));
+  const magneticTime = Date.parse("2026-01-01T12:08:00-05:00");
+  await page.goto(
+    `http://127.0.0.1:${port}/?mode=magneticfield&start=${encodeURIComponent(new Date(magneticTime).toISOString())}&rate=0.000001&view=technical&ui=0`,
+    { waitUntil: "networkidle", timeout: 180_000 }
+  );
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true", null, { timeout: 180_000 });
+  const captureMagnetic = async seconds => {
+    await page.evaluate(time => window.__chronoCaptureFrame(time), magneticTime + seconds * 1000);
+    return page.evaluate(() => window.ChronoSimulations.getTelemetry("magneticfield"));
+  };
+  const magneticForward = await captureMagnetic(23.123);
+  const magneticBack = await captureMagnetic(4.567);
+  const magneticReplay = await captureMagnetic(23.123);
+  if (momentDistance(magneticForward, magneticBack) < 10
+    || momentDistance(magneticForward, magneticReplay) > 1e-8
+    || magneticForward.fieldLineCount !== magneticReplay.fieldLineCount) {
+    throw new Error("The magnetic field must replay the same solution after a backward seek");
+  }
+  console.log("magneticfield", JSON.stringify({ magneticStart, magneticQuarter, magneticHalf, magneticEnd }));
 
   const fracturePixelsConnect = () => page.evaluate(() => {
     // The Mineral 12:08 plate at 1280 × 720 occupies this crop between
