@@ -709,11 +709,11 @@ try {
       || released.platenContactCount !== 0 || released.contactArrowCount !== 0
       || !released.platenReactions.every(reaction => reaction === 0)
       || released.meanElasticStrain >= 0.65 * loaded.meanElasticStrain
-      || released.meanPlasticStrain < loaded.meanPlasticStrain
+      || released.meanPlasticStrain < Math.max(0.006, loaded.meanPlasticStrain)
       || released.areaRatio <= loaded.areaRatio
       || released.apparatus.leftPlatenX !== initial.apparatus.leftPlatenX
       || released.apparatus.rightPlatenX !== initial.apparatus.rightPlatenX) {
-      throw new Error(`Hydraulic press mechanics at ${clock}: ${JSON.stringify({ initial, settled, loaded, held, released })}`);
+      throw new Error(`Hydraulic press mechanics at ${clock}: ${JSON.stringify({ initial, sliding, loaded, held, released })}`);
     }
     console.log(`plasticpress ${clock} · ${loaded.numeralContactCount} digit contacts · ${loaded.plasticElementCount}/${loaded.elementCount} elements yielded · elastic strain fell from ${(100 * loaded.meanElasticStrain).toFixed(1)}% to ${(100 * released.meanElasticStrain).toFixed(1)}%`);
   }

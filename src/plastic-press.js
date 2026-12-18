@@ -14,6 +14,7 @@
   const ITERATIONS = 38;
   const LOAD_END = 0.62;
   const HOLD_END = 0.68;
+  const PACKED_COMPRESSION = 0.18;
   const FRICTION = 0.32;
   const ELASTIC_COMPLIANCE = 0.004; // Compliance in the scaled relaxation solve.
   const YIELD_DISTORTION = 0.10; // Yield stress in units of twice the shear modulus.
@@ -100,7 +101,7 @@
     const restArea = elements.reduce((sum, element) => sum + element.area * 0.5, 0);
     // Leave free volume in the chamber for the material to shear and buckle.
     const packing = rigidPacking(bodies, regions, x, y, openWidth, (left + right) * 0.5);
-    const closedWidth = Math.max(packing ? 0.87 * packing.width : 0.75 * looseWidth,
+    const closedWidth = Math.max(packing ? (1 - PACKED_COMPRESSION) * packing.width : 0.75 * looseWidth,
       restArea / ((floor - roof) * 0.72));
     const spans = spanningConstraints(edges, x, y, spacing);
     const state = { ...mesh, spacing, height, x, y, inverseMass, edges, elements,
