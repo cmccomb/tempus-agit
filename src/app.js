@@ -13,11 +13,7 @@
   const stage = document.getElementById("stage");
   const clockFont = getComputedStyle(document.documentElement).getPropertyValue("--clock-font").trim();
   const clock = document.getElementById("clock");
-  const modeName = document.getElementById("mode-name");
-  const telemetry = document.getElementById("telemetry");
   const progressBar = document.getElementById("progress-bar");
-  const phaseLabel = document.getElementById("phase-label");
-  const elapsedLabel = document.getElementById("elapsed-label");
   const technicalReadout = document.getElementById("technical-readout");
   const settingsPanel = document.getElementById("settings");
   const settingsToggle = document.getElementById("settings-toggle");
@@ -46,11 +42,11 @@
   let width = 0;
   let height = 0;
   let dpr = 1;
+  let legendLayout = null;
   let maskCache = null;
   const digitAtlas = NumeralVoxels.atlas(NumeralGeometry.contours);
   let currentMaskKey = "";
   let lastClockText = "";
-  let lastMode = "";
   let lastFrame = performance.now();
   let lastRenderedNowMs = -Infinity;
   let uiTimer = null;
@@ -65,6 +61,13 @@
   let transitionState = null;
   let steadyEdge = null;
   let plannedSelection = null;
+  let nativeFrameOffsetMs = null;
+  let wallClockOffsetMs = null;
+  let experimentClock = null;
+  let startupEnvelope = null;
+  let fractureRecovery = null;
+  const fractureRecoveryMs = 3600;
+  const fractureModes = new Set(["fracture", "softfracture", "softvoidfracture"]);
 
   const runtimeStart = performance.now();
   const suppliedStart = Date.parse(params.get("start") || "");
@@ -74,6 +77,7 @@
   const progressOverride = params.has("p") && Number.isFinite(suppliedProgress)
     ? Core.clamp(suppliedProgress)
     : null;
+  if (!params.has("start") && progressOverride === null) startupEnvelope = { startFrameTime: null };
 
   window.__chronoCaptureFrame = (nextNowMs) => new Promise((resolve) => {
     manualNowMs = Number.isFinite(Number(nextNowMs)) ? Number(nextNowMs) : null;
@@ -92,6 +96,7 @@
   syncControls();
   resize();
   installEvents();
+  window.ChronoNumeralSnake.prewarm();
   function animate(frameTime) {
     frame(frameTime);
     requestAnimationFrame(animate);
@@ -104,6 +109,21 @@
   }).catch(error => {
     console.warn("Tempus Round could not load. Using the fallback clock font.", error);
   }).then(() => {
+    if (window.__tempusNativeDisplayLink || window.__tempusNativeScreenSaver) {
+      const advanceNativeFrame = (displayTimeMs) => {
+        const displayTick = Number(displayTimeMs);
+        let frameTime = performance.now();
+        if (Number.isFinite(displayTick)) {
+          if (nativeFrameOffsetMs === null) nativeFrameOffsetMs = frameTime - displayTick;
+          frameTime = displayTick + nativeFrameOffsetMs;
+        }
+        frame(frameTime);
+        return renderedFrames;
+      };
+      window.__tempusAdvanceNativeFrame = advanceNativeFrame;
+      if (window.__tempusNativeScreenSaver) window.__tempusAdvanceScreenSaver = advanceNativeFrame;
+      return;
+    }
     requestAnimationFrame(animate);
     window.setInterval(() => {
       const now = performance.now();
@@ -206,6 +226,25 @@
 
   function buildModeOptions() {
     modeOptions.innerHTML = "";
+    const groups = [
+      ["internal-domain", "Inside the numerals"],
+      ["external-field", "Around the numerals"],
+      ["proxy-object", "Structures & mechanisms"]
+    ];
+    const containers = new Map();
+    for (const [geometry, title] of groups) {
+      const section = document.createElement("section");
+      section.className = "mode-option-group";
+      section.dataset.geometry = geometry;
+      const heading = document.createElement("h2");
+      heading.className = "mode-group-title";
+      heading.textContent = title;
+      const options = document.createElement("div");
+      options.className = "mode-group-options";
+      section.append(heading, options);
+      modeOptions.append(section);
+      containers.set(geometry, options);
+    }
     for (const mode of Core.MODES) {
       const label = document.createElement("label");
       label.className = "mode-option";
@@ -216,7 +255,8 @@
       const text = document.createElement("span");
       text.textContent = Simulations.META[mode].name.replace("–", "-");
       label.append(input, text);
-      modeOptions.append(label);
+      const geometry = Simulations.META[mode].geometry;
+      (containers.get(geometry) || modeOptions).append(label);
     }
   }
 
@@ -240,8 +280,8 @@
     for (const [role, value] of Object.entries({
       ink: colors.ink, outline: colors.outline,
       "ramp-low": colors.rampLow, "ramp-neutral": colors.rampNeutral, "ramp-high": colors.rampHigh,
-      paper: colors.paper, "paper-rgb": rgb(colors.paper),
-      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`,
+      paper: colors.paper, "paper-rgb": rgb(colors.paper), "ink-rgb": rgb(colors.ink),
+      muted: ui.muted, panel: `rgba(${rgb(ui.panel)}, 0.94)`, "panel-rgb": rgb(ui.panel),
       control: ui.control, accent: colors[ui.accent], "stage-glow": `rgba(${rgb(ui.glow)}, 0.25)`
     })) root.style.setProperty(`--${role}`, value);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colors.ink);
@@ -351,7 +391,6 @@
     });
     saveSettings();
     syncControls();
-    lastMode = "";
     currentMaskKey = "";
     selectionBucket = null;
     selectionContract = "";
@@ -363,6 +402,8 @@
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
     dpr = Math.min(window.devicePixelRatio || 1, 1.6);
+    legendLayout = window.ChronoLegends.layout(width, height);
+    for (const [property, value] of Object.entries(legendLayout.style)) stage.style.setProperty(property, value);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     foreground.width = Math.round(width * dpr);
@@ -377,6 +418,8 @@
 
   function invalidateScene() {
     endTransition();
+    fractureRecovery = null;
+    experimentClock = null;
     plannedSelection = null;
     lastScene = null;
     steadyEdge = null;
@@ -385,7 +428,13 @@
   function virtualNow(frameTime) {
     if (Number.isFinite(manualNowMs)) return manualNowMs;
     if (Number.isFinite(suppliedStart)) return suppliedStart + (frameTime - runtimeStart) * timeRate;
-    return Date.now();
+    // Use the display timestamp for motion. Arrival times can vary as the
+    // frame callback crosses into WebKit. Re-sync after a wall-clock change.
+    const offset = Date.now() - performance.now();
+    if (wallClockOffsetMs === null || Math.abs(offset - wallClockOffsetMs) > 250) {
+      wallClockOffsetMs = offset;
+    }
+    return wallClockOffsetMs + frameTime;
   }
 
   function bucketAt(time) {
@@ -412,8 +461,9 @@
     }
     const clockOnly = settings.enabledModes.length === 0;
     document.body.classList.toggle("is-clock-only", clockOnly);
-    telemetry.hidden = clockOnly;
     if (clockOnly) {
+      startupEnvelope = null;
+      stage.style.opacity = "";
       selectedMode = "";
       legend(null, null);
       technicalReadout.hidden = true;
@@ -437,17 +487,31 @@
 
     const minute = Math.floor(nowMs / 60_000) * 60_000;
     const upcoming = minute + 60_000;
+    let startupActive = false;
+    if (startupEnvelope) {
+      if (startupEnvelope.startFrameTime === null) startupEnvelope.startFrameTime = frameTime;
+      const startupElapsed = Math.max(0, frameTime - startupEnvelope.startFrameTime);
+      if (startupElapsed < Transitions.startupDurationMs) {
+        startupActive = true;
+        const opacity = Core.smoothstep(Transitions.freezeMs, Transitions.startupDurationMs, startupElapsed);
+        stage.style.opacity = String(opacity);
+        document.body.dataset.startupPhase = startupElapsed < Transitions.freezeMs ? "hold" : "reveal";
+      } else {
+        experimentClock = { minute, startMs: nowMs };
+        startupEnvelope = null;
+        stage.style.opacity = "";
+        delete document.body.dataset.startupPhase;
+      }
+    }
     if (transitionState && (nowMs < transitionState.startMs
       || nowMs >= transitionState.startMs + transitionState.durationMs)) endTransition();
     if (lastScene && !transitionState && !forcedMode
       && lastScene.selectionContract === selectionContract) {
       if (changedBucket && lastScene.mode !== selectedMode
         && lastScene.nowMs >= minute - 60_000 && nowMs - minute < Transitions.revealMs) {
-        // Keep the final fractured frame, including a break on the last
-        // displayed step. Also handles a renderer that missed the lead-in.
         beginTransition(minute, minute, lastScene, selectedMode);
       } else if (upcoming - nowMs <= Transitions.revealMs
-        && lastScene.mode === selectedMode && !/^(?:soft)?(?:void)?fracture$/.test(selectedMode)) {
+        && lastScene.mode === selectedMode && !fractureModes.has(selectedMode)) {
         const nextBucket = bucketAt(upcoming);
         if (!plannedSelection && nextBucket !== bucket) {
           plannedSelection = {
@@ -469,16 +533,61 @@
     }
 
     const elapsed = transitionState ? nowMs - transitionState.startMs : 0;
-    const isModeChange = transitionState && !transitionState.digits;
     const mode = transitionState?.toMode || selectedMode;
     if (steadyEdge?.mode !== mode) steadyEdge = null;
-    // Capture the incoming domain at its actual initial condition. During
-    // pickup the solver advances on the same source clock as steady playback.
-    const sceneTime = isModeChange && (!transitionState.target || nowMs < transitionState.boundaryMs)
-      ? transitionState.boundaryMs : nowMs;
-    const experiment = Core.experimentState(sceneTime, progressOverride);
+    // A transition owns the experiment clock until every visual fade is
+    // complete. The incoming solver renders its motionless initial condition
+    // beneath the reveal and begins advancing afterward.
+    const sceneTime = startupActive ? minute : transitionState?.boundaryMs ?? nowMs;
+    const sceneMinute = Math.floor(sceneTime / 60_000) * 60_000;
+    const fracture = fractureModes.has(mode);
+    const windowStart = experimentClock?.minute === sceneMinute ? experimentClock.startMs : sceneMinute;
+    const windowEnd = sceneMinute + 60_000 - (fracture ? fractureRecoveryMs
+      : chooseMode(sceneMinute + 60_000) !== mode ? Transitions.revealMs : 0);
+    const experiment = Core.experimentState(sceneTime, progressOverride, { start: windowStart, end: windowEnd });
+    const recoveryProgress = fracture && !transitionState && progressOverride === null
+      ? Core.clamp((sceneTime - windowEnd) / (fractureRecoveryMs - 250)) : 0;
     const sceneText = sceneTime === nowMs
       ? physicalText : Core.formatDisplayClock(new Date(sceneTime), "hhmm");
+
+    // The incoming initial condition was rendered once when the target digit
+    // was captured. Reuse that frame throughout withdrawal, motion, and
+    // reveal: it keeps the cross-fade light and guarantees that no solver can
+    // advance behind the transition.
+    const cachedDigitTransition = Boolean(transitionState?.digits && transitionState.target
+      && transitionState.initialSceneReady && elapsed < transitionState.durationMs);
+    if (cachedDigitTransition) {
+      renderTransition(lastScene, elapsed);
+      const entrance = Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed);
+      transitionCanvas.style.opacity = transitionOpacity(entrance);
+      const withdrawing = 1 - Core.smoothstep(
+        Transitions.freezeMs, Transitions.withdrawalEnd(transitionState), elapsed);
+      const apparatusOpacity = withdrawing + entrance;
+      stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
+      const quiet = apparatusOpacity === 0;
+      document.body.classList.toggle("transition-outlines-only", quiet);
+      if (elapsed >= transitionState.revealMs) {
+        legend(mode, lastScene.legend, lastScene.legendObstacle);
+        showTechnicalReadout(lastScene.readout);
+      } else if (quiet) legend(null, null);
+      document.body.dataset.renderProfile = "digit-transition";
+      publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
+      return;
+    }
+    delete document.body.dataset.renderProfile;
+
+    // Solvers receive a new seed each real minute regardless of rotation dwell.
+    const experimentBucket = Core.bucketFor(sceneTime, "minute");
+    const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
+    if (recoveryProgress > 0 && fractureRecovery?.seed === seed) {
+      renderFractureRecovery(recoveryProgress);
+      publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
+      return;
+    }
+    if (fractureRecovery) {
+      fractureRecovery = null;
+      endTransition();
+    }
 
     const mask = digitMask(sceneText);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -487,10 +596,6 @@
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
     fg.clearRect(0, 0, width, height);
 
-    // Solvers always receive a new seed and a complete progression each real
-    // minute. Rotation dwell changes only which mode owns those experiments.
-    const experimentBucket = Core.bucketFor(sceneTime, "minute");
-    const seed = Core.hashString(`${mode}:${experimentBucket}:${sceneText}`);
     const entrance = transitionState
       ? Core.smoothstep(transitionState.revealMs, transitionState.durationMs, elapsed) : 1;
     const scene = {
@@ -499,7 +604,7 @@
       w: width,
       h: height,
       dpr,
-      nowMs: sceneTime,
+      nowMs: progressOverride === null ? sceneMinute + experiment.elapsedMs : sceneTime,
       deltaMs: Math.min(50, frameTime - lastFrame),
       progress: experiment.progress,
       durationMs: experiment.durationMs,
@@ -513,38 +618,44 @@
       seek: manualNowMs !== null || progressOverride !== null,
       edgeContinuity: steadyEdge,
       sharedRim: true,
+      legendFocus: legend.focus(mode),
+      legendLayout,
       geometry: {}
     };
     const readout = Simulations.draw(mode, scene);
+    scene.readout = readout;
     Transitions.paintSteadyEdge(scene, steadyEdge, Simulations.COLORS);
     if (transitionState) {
       renderTransition(scene, elapsed);
-      transitionCanvas.style.opacity = String(1 - entrance);
+      transitionCanvas.style.opacity = transitionOpacity(entrance);
     }
-    const visibleMode = transitionState && elapsed < transitionState.revealMs
-      ? transitionState.fromMode : mode;
-    if (visibleMode !== lastMode) {
-      modeName.textContent = Simulations.META[visibleMode].name;
-      lastMode = visibleMode;
-    }
-
     const withdrawing = transitionState
-      ? 1 - Core.smoothstep(0, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
+      ? 1 - Core.smoothstep(Transitions.freezeMs, Transitions.withdrawalEnd(transitionState), elapsed) : 0;
     const apparatusOpacity = transitionState ? withdrawing + entrance : 1;
     const quiet = Boolean(transitionState && apparatusOpacity === 0);
     stage.style.setProperty("--apparatus-opacity", String(apparatusOpacity));
     document.body.classList.toggle("transition-outlines-only", quiet);
     if (!transitionState || elapsed >= transitionState.revealMs) {
-      legend(mode, scene.legend);
-      updateTelemetry(mode, experiment, readout);
+      legend(mode, scene.legend, scene.legendObstacle);
+      showTechnicalReadout(readout);
     } else if (quiet) {
       legend(null, null);
     }
     lastScene = scene;
+    if (recoveryProgress > 0) {
+      fractureRecovery = { seed, ...Transitions.captureFracture(scene) };
+      renderFractureRecovery(recoveryProgress);
+    }
+    if (transitionState?.digits) transitionState.initialSceneReady = true;
     publishFrame(frameTime, nowMs, physicalClock, experiment.cadence);
   }
 
   function publishFrame(frameTime, nowMs, physicalClock, cadence) {
+    if (cadence) {
+      const fraction = startupEnvelope ? 0 : progressOverride ?? Core.progressFor(nowMs, "minute");
+      progressBar.style.width = `${(fraction * 100).toFixed(3)}%`;
+      progressBar.parentElement.setAttribute("aria-valuenow", String(Math.floor(fraction * 60)));
+    }
     document.body.dataset.frameNow = String(Math.round(nowMs));
     document.body.dataset.physicalClock = physicalClock;
     document.body.dataset.selectedMode = selectedMode;
@@ -572,14 +683,30 @@
     lastFrame = frameTime;
   }
 
+  function renderFractureRecovery(progress) {
+    transitionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const opacity = Transitions.paintFracture(transitionCtx, fractureRecovery, progress, Simulations.COLORS);
+    transitionCanvas.style.opacity = String(opacity);
+    if (opacity === 1) legend(null, null);
+  }
+
   function beginTransition(startMs, boundaryMs, outgoing, toMode, nextText) {
+    const fracture = fractureModes.has(outgoing.mode);
+    const source = fractureRecovery?.shape || Transitions.capture(outgoing, { rest: fracture });
+    fractureRecovery = null;
     const snapshot = document.createElement("canvas");
     snapshot.width = canvas.width;
     snapshot.height = canvas.height;
     const layer = snapshot.getContext("2d", { alpha: false });
-    layer.drawImage(canvas, 0, 0);
-    layer.drawImage(foreground, 0, 0);
-    const source = Transitions.capture(outgoing);
+    if (fracture) {
+      // A skipped display tick still starts the handoff from the same
+      // canonical outline that ends the reassembly.
+      layer.setTransform(dpr, 0, 0, dpr, 0, 0);
+      Transitions.paintOutline(layer, source, Simulations.COLORS);
+    } else {
+      layer.drawImage(canvas, 0, 0);
+      layer.drawImage(foreground, 0, 0);
+    }
     const digits = Boolean(nextText);
     transitionState = {
       snapshot, startMs, boundaryMs, fromMode: outgoing.mode, toMode, source, digits,
@@ -587,6 +714,10 @@
       revealMs: digits ? Transitions.digitMorphMs : Transitions.revealMs,
       durationMs: digits ? Transitions.digitDurationMs : Transitions.durationMs,
       sourceColors: Transitions.sampleBoundaryColors(source, [snapshot], width, height, Simulations.COLORS, true)
+    };
+    experimentClock = {
+      minute: boundaryMs,
+      startMs: startMs + transitionState.durationMs
     };
     if (!digits) {
       document.body.classList.add("is-transitioning");
@@ -616,6 +747,11 @@
         document.body.dataset.transitionIdentity = transitionState.cross.numerals.representation;
       }
     }
+  }
+
+  function transitionOpacity(entrance) {
+    // Hand the digits directly from the outline to the structural lattice.
+    return transitionState.toMode === "structural" && entrance > 0 ? "0" : String(1 - entrance);
   }
 
   function captureNewDigits(scene, state) {
@@ -651,44 +787,12 @@
     delete document.body.dataset.transitionStage;
     delete document.body.dataset.transitionIdentity;
     delete document.body.dataset.digitTransition;
+    delete document.body.dataset.renderProfile;
   }
 
-  function updateTelemetry(mode, experiment, readout) {
-    const percent = experiment.progress * 100;
-    progressBar.style.width = `${percent.toFixed(3)}%`;
-    let label = "EXPERIMENT";
-    let measuredPercent = percent;
-    if (mode === "structural") {
-      label = "COMPRESSION";
-      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
-    }
-    if (mode === "fracture") {
-      label = "TENSION";
-      measuredPercent = Core.smoothstep(0, 1, experiment.progress) * 100;
-    }
-    if (mode === "granular") {
-      label = "DISCHARGED";
-      measuredPercent = Simulations.getTelemetry?.(mode)?.dischargedPercent ?? 0;
-    }
-    if (mode === "solidification" || mode === "solidificationfield") {
-      label = "SOLIDIFIED";
-      measuredPercent = Simulations.getTelemetry(mode)?.solidPercent ?? 0;
-    }
-    const soft = mode.startsWith("soft") ? Simulations.getTelemetry(mode) : null;
-    if (soft && (mode === "softvoidcompression" || mode === "softstructural")) {
-      label = soft.boundaryControl ? "FACE LOAD" : "COMPRESSION";
-      measuredPercent = soft.load * 100;
-    }
-    if (soft && mode.endsWith("fracture")) {
-      label = "OPEN INTERFACE";
-      measuredPercent = soft.seamLength ? 100 * soft.openLength / soft.seamLength : 0;
-    }
-    phaseLabel.textContent = `${label} ${Math.round(measuredPercent)}%`;
-    elapsedLabel.textContent = `${Core.formatElapsed(experiment.elapsedMs, experiment.cadence)} / ${Core.formatElapsed(experiment.durationMs, experiment.cadence)}`;
+  function showTechnicalReadout(readout) {
     technicalReadout.hidden = !technical;
-    if (technical) {
-      technicalReadout.textContent = `${readout}\nINTERVAL  ONE FULL MINUTE`;
-    }
+    if (technical) technicalReadout.textContent = readout;
   }
 
   function digitMask(text) {
@@ -708,7 +812,6 @@
     maskCtx.fillText(text, width * 0.5, height * 0.49);
     const pixels = maskCtx.getImageData(0, 0, width, height).data;
     const cache = new Map();
-    let canonicalContours = null;
 
     let left = width;
     let right = 0;
@@ -758,14 +861,6 @@
       return result;
     }
 
-    function contains(x, y) {
-      if (canonicalContours) return NumeralGeometry.contains(x, y, canonicalContours);
-      const px = Math.floor(x);
-      const py = Math.floor(y);
-      if (px < 0 || px >= width || py < 0 || py >= height) return false;
-      return pixels[(py * width + px) * 4 + 3] > 42;
-    }
-
     const textLeft = (width - maskCtx.measureText(text).width) / 2;
     let leftEdge = textLeft;
     let digitIndex = 0;
@@ -780,7 +875,7 @@
     maskCtx.textBaseline = "alphabetic";
     const baseline = height * 0.49 + maskCtx.measureText(text).actualBoundingBoxAscent - middleAscent;
     const contours = NumeralGeometry.contours(slots, fontSize, baseline);
-    canonicalContours = contours;
+    const contains = NumeralGeometry.prepareContains(contours);
     const contourPoints = contours.flat();
     if (contourPoints.length) {
       const xs = contourPoints.map(point => point.x);
@@ -801,7 +896,7 @@
     maskCache = {
       canvas: offscreen, bounds, points, contains, slotAt, slots, text, fontSize, contours,
       voxels: digitAtlas.layout(slots, fontSize, baseline),
-      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline: height * 0.49
+      font: maskCtx.font, pitch: maskCtx.measureText("0").width, baseline
     };
     currentMaskKey = key;
     return maskCache;

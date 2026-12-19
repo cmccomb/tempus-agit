@@ -4,13 +4,15 @@
   const { clamp, presentationSample, random01, smoothstep } = root.ChronoCore;
   const caches = new WeakMap();
   const exteriorCaches = new WeakMap();
+  const solverFinalizer = typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry(solver => solver.dispose()) : null;
   const ambient = 2.2;
   const filmEnergy = 0.85;
   const ring = [0, 4, 1, 5, 2, 6, 3, 7];
   const diagonal = 1 / Math.SQRT2;
   const sweepsPerSecond = 12;
   const stepsPerMinute = 60 * sweepsPerSecond;
-  const timeWeights = [1, 2, 3, 4, 3, 2, 1];
+  const timeWeights = [1, 2, 3, 4, 5, 4, 3, 2, 1];
   const cellsPerBubble = 12;
   const resolution = 46;
   const exteriorSites = 5600;
@@ -151,7 +153,7 @@
       seed,
       random,
       ...partition,
-      epochs: new Uint32Array(chambers),
+      ruptureEpochs: new Uint32Array(chambers),
       contacts: new Map(),
       ruptures: [],
       gas,
@@ -163,7 +165,7 @@
   }
 
   function ruptureFilms(foam) {
-    const { area, labels, gas, initial, contacts, chamberOfBubble, epochs } = foam;
+    const { area, labels, gas, initial, contacts, chamberOfBubble, ruptureEpochs } = foam;
     for (const [key, contact] of contacts) {
       if (contact.length === 0) {
         contacts.delete(key);
@@ -193,7 +195,7 @@
       gas[survivor] = mergedGas;
       area[removed] = 0;
       gas[removed] = 0;
-      epochs[chamberOfBubble[survivor]]++;
+      ruptureEpochs[chamberOfBubble[survivor]]++;
       foam.ruptures.push({
         step: foam.step + 1,
         survivor,
@@ -221,6 +223,27 @@
       contact.y = 0;
     }
     const { neighbors, cells } = grid;
+    function addContact(key, i, j, susceptibility) {
+      let contact = contacts.get(key);
+      if (!contact) {
+        contact = { drained: 0, threshold: 0.47 + (1.55 * susceptibility) / 0.17, length: 0, x: 0, y: 0 };
+        contacts.set(key, contact);
+      }
+      contact.length++;
+      contact.x += (cells[i].x + cells[j].x) * 0.5;
+      contact.y += (cells[i].y + cells[j].y) * 0.5;
+    }
+    if (foam.solver === undefined || foam.solver === null) {
+      foam.solver = root.ChronoGrayScottKernel?.createFoamSolver?.(foam, random.state()) ?? false;
+      if (foam.solver) solverFinalizer?.register(foam, foam.solver, foam);
+    }
+    if (foam.solver) {
+      foam.solver.exchange((key, i, j) =>
+        addContact(key, i, j, random01(foam.seed ^ Math.imul(key + 1, 11373493))));
+      ruptureFilms(foam);
+      foam.solver.relax();
+      return;
+    }
     // Gas transport across shared film segments, equal and opposite on both sides.
     gasFlux.fill(0);
     for (let i = 0; i < cells.length; i++)
@@ -233,16 +256,7 @@
         const key = Math.min(a, b) * initial + Math.max(a, b);
         // A fraction of the films start thin enough to fail during the minute.
         const susceptibility = random01(foam.seed ^ Math.imul(key + 1, 11373493));
-        if (susceptibility < 0.17) {
-          let contact = contacts.get(key);
-          if (!contact) {
-            contact = { drained: 0, threshold: 0.47 + (1.55 * susceptibility) / 0.17, length: 0, x: 0, y: 0 };
-            contacts.set(key, contact);
-          }
-          contact.length++;
-          contact.x += (cells[i].x + cells[j].x) * 0.5;
-          contact.y += (cells[i].y + cells[j].y) * 0.5;
-        }
+        if (susceptibility < 0.17) addContact(key, i, j, susceptibility);
         const flow = 0.185 * (gas[a] / area[a] - gas[b] / area[b]);
         gasFlux[a] -= flow;
         gasFlux[b] += flow;
@@ -287,13 +301,18 @@
       if (vanishes) {
         gas[b] += gas[a];
         gas[a] = 0;
-        foam.epochs[foam.chamberOfBubble[a]]++;
       }
     }
   }
 
   function advanceFoam(foam, target) {
-    if (target < foam.step) Object.assign(foam, newFoam(foam.grid, foam.seed));
+    if (target < foam.step) {
+      if (foam.solver) {
+        solverFinalizer?.unregister(foam);
+        foam.solver.dispose();
+      }
+      Object.assign(foam, newFoam(foam.grid, foam.seed), { solver: null });
+    }
     while (foam.step < target) {
       sweep(foam);
       foam.step++;
@@ -506,6 +525,19 @@
     };
   }
 
+  function recordSample(foam, view, tick) {
+    advanceFoam(foam, tick);
+    view.samples.set(tick, {
+      labels: foam.labels.slice(),
+      ruptureEpochs: foam.ruptureEpochs.slice(),
+      ruptures: foam.ruptures.length,
+      eventHistory: foam.ruptures,
+      area: foam.area.slice(),
+      count: foam.area.filter((a) => a > 0).length,
+      gas: foam.gas.reduce((acc, n) => acc + n, 0)
+    });
+  }
+
   function sampleView(foam, view, lower, upper) {
     const first = Math.max(0, lower - timeRadius);
     const last = Math.min(stepsPerMinute, upper + timeRadius);
@@ -515,12 +547,13 @@
     function field(tick, entry) {
       const { counts, phases, weights } = entry;
       const { slotByPhase } = view;
-      // Clamp independently in each chamber at a rupture or extinction.
-      const epoch = view.samples.get(tick).epochs;
+      // An actual film rupture is abrupt. Ordinary extinction by shrinkage
+      // leaves the neighboring films on the same interpolation timeline.
+      const epoch = view.samples.get(tick).ruptureEpochs;
       const sources = Array.from(epoch, (generation, chamber) => {
         let low = tick, high = tick;
-        while (low > first && view.samples.get(low - 1).epochs[chamber] === generation) low--;
-        while (high < last && view.samples.get(high + 1).epochs[chamber] === generation) high++;
+        while (low > first && view.samples.get(low - 1).ruptureEpochs[chamber] === generation) low--;
+        while (high < last && view.samples.get(high + 1).ruptureEpochs[chamber] === generation) high++;
         const result = new Map();
         for (let j = 0; j < timeWeights.length; j++) {
           const labels = view.samples.get(clamp(tick - timeRadius + j, low, high)).labels;
@@ -549,17 +582,7 @@
       }
     }
     for (let tick = first; tick <= last; tick++) {
-      if (view.samples.has(tick)) continue;
-      advanceFoam(foam, tick);
-      view.samples.set(tick, {
-        labels: foam.labels.slice(),
-        epochs: foam.epochs.slice(),
-        ruptures: foam.ruptures.length,
-        eventHistory: foam.ruptures,
-        area: foam.area.slice(),
-        count: foam.area.filter((a) => a > 0).length,
-        gas: foam.gas.reduce((acc, n) => acc + n, 0)
-      });
+      if (!view.samples.has(tick)) recordSample(foam, view, tick);
     }
     for (const tick of [lower, upper]) {
       if (view.fields.some((entry) => entry.tick === tick)) continue;
@@ -588,8 +611,8 @@
     const before = view.samples.get(lower), after = view.samples.get(upper);
     const left = view.fields.find(field => field.tick === lower);
     const right = view.fields.find(field => field.tick === upper);
-    const mix = Array.from(before.epochs, (epoch, chamber) =>
-      epoch === after.epochs[chamber] ? fraction : 0
+    const mix = Array.from(before.ruptureEpochs, (epoch, chamber) =>
+      epoch === after.ruptureEpochs[chamber] ? fraction : 0
     );
     Object.assign(view, { left, right, mix, chamberOfSite: foam.chamberOfSite });
     const { candidates, blendWeights, anchors, anchorWeights, forcedWeights } = view;
@@ -617,7 +640,7 @@
       }
       for (let j = 0; j < count; j++) {
         const phase = candidates[j], weight = blendWeights[phase];
-        if (weight > bestWeight || (weight === bestWeight && phase < best)) {
+        if (before.area[phase] > 0 && (weight > bestWeight || (weight === bestWeight && phase < best))) {
           best = phase;
           bestWeight = weight;
         }
@@ -635,13 +658,14 @@
   }
 
   function draw(env, colors, exterior = false) {
-    const { ctx, mask, seed, progress, interpolate, seek } = env;
+    const { ctx, seed, progress, interpolate, seek } = env;
+    const mask = exterior ? env.obstacleMask ?? env.mask : env.mask;
     const domains = exterior ? exteriorCaches : caches;
     let instance = domains.get(mask);
     if (!instance || instance.foam.seed !== seed) {
       const grid = exterior ? exteriorGrid(mask, env.w, env.h) : materialGrid(mask, mask.pitch, resolution);
       const foam = newFoam(grid, seed);
-      instance = { foam, view: makeView(foam, env, exterior) };
+      instance = { foam, view: makeView(foam, { ...env, mask }, exterior) };
       domains.set(mask, instance);
     }
     const { foam, view } = instance;
@@ -651,14 +675,19 @@
     }
     let { lower, upper, fraction } = presentationSample(progress, stepsPerMinute, interpolate);
     const first = Math.max(0, lower - timeRadius);
-    // An initial draw late in the minute catches up over a few live frames.
-    // Deterministic capture and explicit seek still solve the requested instant.
-    const deadline = performance.now() + 4;
+    // During live catch-up, show newly solved films as soon as they have the
+    // samples needed for temporal smoothing. A seek solves the exact instant.
     if (seek === false && foam.step < first) {
-      if (view.lower == null) { lower = upper = 0; fraction = 0; }
-      else {
-        while (foam.step < first && performance.now() < deadline) advanceFoam(foam, foam.step + 1);
-        if (foam.step < first) ({ lower, upper, fraction } = view);
+      const last = Math.min(stepsPerMinute, upper + timeRadius);
+      const deadline = performance.now() + 4;
+      if (!view.samples.has(foam.step)) recordSample(foam, view, foam.step);
+      while (foam.step < last && performance.now() < deadline) {
+        recordSample(foam, view, foam.step + 1);
+        view.samples.delete(foam.step - timeWeights.length - 1);
+      }
+      if (foam.step < last) {
+        lower = upper = Math.max(0, foam.step - timeRadius);
+        fraction = 0;
       }
     }
     if (lower !== view.lower || upper !== view.upper || fraction !== view.fraction) {
@@ -701,6 +730,7 @@
     }
     return {
       values: {
+        solverBackend: foam.solver?.backend ?? "javascript",
         bubbles: count,
         visibleBubbles: view.visibleBubbles,
         ruptures,

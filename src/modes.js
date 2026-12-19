@@ -16,15 +16,16 @@
     thermal: { name: "THERMAL DIFFUSION", quantity: "TEMPERATURE", geometry: GEOMETRY.INTERNAL_DOMAIN },
     thermalfield: { name: "EXTERNAL THERMAL FIELD", quantity: "TEMPERATURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     wave: { name: "INTERNAL WAVES · DISTAL LAUNCH", quantity: "DISPLACEMENT", geometry: GEOMETRY.INTERNAL_DOMAIN },
-    wavescattering: { name: "EXTERNAL WAVES · TOP-DOWN SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
+    wavescattering: { name: "EXTERNAL WAVE SCATTERING", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     drivenwave: { name: "NUMERAL-DRIVEN WAVES", quantity: "ACOUSTIC PRESSURE", geometry: GEOMETRY.EXTERNAL_FIELD },
     reaction: { name: "REACTION–DIFFUSION", quantity: "CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    turing: { name: "TURING PATTERN FORMATION", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.INTERNAL_DOMAIN },
+    turingfield: { name: "EXTERNAL TURING FIELD", quantity: "MORPHOGEN CONCENTRATION", geometry: GEOMETRY.EXTERNAL_FIELD },
     reactionfield: { name: "EXTERNAL REACTION FIELD", quantity: "EXCITATION", geometry: GEOMETRY.EXTERNAL_FIELD },
     aerodynamics: { name: "AERODYNAMICS", quantity: "MOMENTUM", geometry: GEOMETRY.EXTERNAL_FIELD },
     internalflow: { name: "INTERNAL PIPE FLOW", quantity: "VELOCITY", geometry: GEOMETRY.INTERNAL_DOMAIN },
     seismic: { name: "SHAKE-TABLE DYNAMICS", quantity: "RELATIVE DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     voidcompression: { name: "NEGATIVE-SPACE COMPRESSION", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
-    voidfracture: { name: "NEGATIVE-SPACE FRACTURE", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     structural: { name: "STRUCTURAL MECHANICS", quantity: "COMPRESSIVE LOAD", geometry: GEOMETRY.PROXY_OBJECT },
     fracture: { name: "FRACTURE MECHANICS", quantity: "DAMAGE", geometry: GEOMETRY.PROXY_OBJECT },
     granular: { name: "GRANULAR MECHANICS", quantity: "MASS TRANSFER", geometry: GEOMETRY.INTERNAL_DOMAIN },
@@ -32,6 +33,7 @@
     electrostatics: { name: "ELECTROSTATICS", quantity: "ELECTRIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
     springchain: { name: "ACTUATED SPRING–DAMPER CHAIN", quantity: "DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     optics: { name: "GLASS-NUMERAL OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
+    opticsfield: { name: "EXTERNAL GLASS OPTICS", quantity: "RAY DIRECTION", geometry: GEOMETRY.EXTERNAL_FIELD },
     pendulums: { name: "COUPLED NUMERAL PENDULUMS", quantity: "ANGULAR DISPLACEMENT", geometry: GEOMETRY.PROXY_OBJECT },
     foam: { name: "SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.INTERNAL_DOMAIN },
     magneticfield: { name: "EXTERNAL MAGNETIC FIELD", quantity: "MAGNETIC FIELD", geometry: GEOMETRY.EXTERNAL_FIELD },
@@ -42,7 +44,8 @@
     softvoidfracture: { name: "SOFT NEGATIVE-SPACE FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softfracture: { name: "SOFT NUMERAL FRACTURE", quantity: "VON MISES STRESS", geometry: GEOMETRY.PROXY_OBJECT },
     softseismic: { name: "SOFT SHAKE TABLE", quantity: "SHEAR STRESS", geometry: GEOMETRY.PROXY_OBJECT },
-    foamfield: { name: "EXTERNAL SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.EXTERNAL_FIELD }
+    foamfield: { name: "EXTERNAL SOAP-FOAM COARSENING", quantity: "BUBBLE COUNT", geometry: GEOMETRY.EXTERNAL_FIELD },
+    plasticpress: { name: "HORIZONTAL HYDRAULIC PRESS", quantity: "ELASTIC DISTORTION", geometry: GEOMETRY.PROXY_OBJECT }
   });
   Object.values(META).forEach(Object.freeze);
 

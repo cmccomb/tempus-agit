@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 require("../src/core.js");
-const { cellMorph, paint, prepare } = require("../src/transitions.js");
+const { cellMorph, paint, prepare, freezeMs } = require("../src/transitions.js");
 
 test("the voxel handoff replaces differing cells one complete row at a time", () => {
   const shape = rows => ({
@@ -47,7 +47,7 @@ test("the voxel handoff replaces differing cells one complete row at a time", ()
     sides = new Set();
     paint(ctx, state, elapsed, 66, 30, { ink: "#080b0e" });
   };
-  draw(2350);
+  draw(freezeMs + 2350);
   // The single-cell counter is outlined on all four sides. An edge shared
   // by occupied cells remains invisible.
   for (const side of ["12:12:12:18", "18:12:18:18", "12:12:18:12", "12:18:18:18"]) assert(sides.has(side));
@@ -55,7 +55,7 @@ test("the voxel handoff replaces differing cells one complete row at a time", ()
   assert.deepEqual(grid.active, source.cells.active);
   const previous = grid.active.slice();
   const removed = [], added = [];
-  for (let elapsed = 2355; elapsed <= 4700; elapsed += 5) {
+  for (let elapsed = freezeMs + 2355; elapsed <= freezeMs + 4700; elapsed += 5) {
     draw(elapsed);
     grid.active.forEach((active, index) => {
       if (previous[index] && !active) {
@@ -68,7 +68,7 @@ test("the voxel handoff replaces differing cells one complete row at a time", ()
       }
       if (index % 11 === 6) assert.equal(active, 0);
       if (grid.from[index] === grid.to[index]) assert.equal(active, grid.from[index]);
-      if (elapsed === 3525) assert.equal(active, grid.from[index] && grid.to[index]);
+      if (elapsed === freezeMs + 3525) assert.equal(active, grid.from[index] && grid.to[index]);
     });
     previous.set(grid.active);
   }
@@ -104,7 +104,7 @@ test("a triangular lattice renders its counter and exterior without interior mem
       previous = [x,y];
     }
   };
-  paint(ctx, state, 3200, 30, 30, { ink: "#080b0e", outline: "#a0a8bc" });
+  paint(ctx, state, freezeMs + 3200, 30, 30, { ink: "#080b0e", outline: "#a0a8bc" });
   assert.equal(sides.size, 16);
   for (const side of ["10:10/10:20", "10:10/20:10", "10:20/20:20", "20:10/20:20"]) assert(sides.has(side));
 });
@@ -142,7 +142,8 @@ test("structural identity erodes and builds complete right-triangle pieces", () 
   };
   function draw(fraction) {
     triangles = [];
-    paint(ctx, state, 2350 + 2350 * fraction, 80, 40, { ink: "#080b0e", cyanDim: "#456789" });
+    paint(ctx, state, freezeMs + 2350 + 2350 * fraction, 80, 40,
+      { ink: "#080b0e", cyanDim: "#456789" });
     for (const points of triangles) {
       assert.equal(points.length, 4);
       const [origin, right, bottom, closure] = points;

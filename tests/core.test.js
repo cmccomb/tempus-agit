@@ -6,18 +6,27 @@ const Catalog = require("../src/modes.js");
 test("registers the numeral experiments and the existing physical modes once", () => {
   assert.equal(Core.MODES, Catalog.MODES);
   assert.equal(new Set(Core.MODES).size, Core.MODES.length);
-  assert.ok(!Core.MODES.some(mode => mode === "waterfill" || mode === "watertank"));
+  assert.ok(!Core.MODES.some(mode => ["waterfill", "watertank", "voidfracture"].includes(mode)));
   assert.deepEqual(Core.MODES, Object.keys(Catalog.META));
   for (const { name, quantity, geometry } of Object.values(Catalog.META)) {
     assert.ok(name && quantity);
     assert.ok(Object.values(Catalog.GEOMETRY).includes(geometry));
   }
-  for (const mode of ["aerodynamics", "internalflow", "seismic", "voidfracture", "granular", "granularflow", "electrostatics", "drivenwave",
-    "springchain", "optics", "pendulums", "magneticfield", "foam", "foamfield",
+  for (const mode of ["aerodynamics", "internalflow", "seismic", "granular", "granularflow", "electrostatics", "drivenwave", "turing", "turingfield",
+    "springchain", "optics", "opticsfield", "pendulums", "magneticfield", "foam", "foamfield",
     "solidification", "solidificationfield", "softvoidcompression", "softstructural",
-    "softvoidfracture", "softfracture", "softseismic"]) {
+    "softvoidfracture", "softfracture", "softseismic", "plasticpress"]) {
     assert.ok(Core.MODES.includes(mode), mode);
   }
+});
+
+test("the reaction family separates excitable waves from diffusion-driven pattern formation", () => {
+  assert.equal(Catalog.META.reaction.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.turing.geometry, Catalog.GEOMETRY.INTERNAL_DOMAIN);
+  assert.equal(Catalog.META.turingfield.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.reactionfield.geometry, Catalog.GEOMETRY.EXTERNAL_FIELD);
+  assert.equal(Catalog.META.turing.quantity, "MORPHOGEN CONCENTRATION");
+  assert.equal(Catalog.META.turingfield.quantity, "MORPHOGEN CONCENTRATION");
 });
 
 test("field-mode labels name the solved quantities that the renderer exposes", () => {
@@ -115,6 +124,17 @@ test("invalid progress overrides fall back to the live interval", () => {
   const now = new Date(2026, 6, 4, 12, 9, 30, 0).getTime();
   const state = Core.experimentState(now, Number.NaN);
   assert.equal(state.progress, 0.5);
+});
+
+test("the experiment and elapsed timer share the transition-free interval", () => {
+  const interval = { start: 7400, end: 54_600 };
+  assert.equal(Core.experimentState(4000, null, interval).progress, 0);
+  const middle = Core.experimentState(31_000, null, interval);
+  assert.equal(middle.progress, 0.5);
+  assert.equal(middle.elapsedMs, 23_600);
+  assert.equal(middle.durationMs, 47_200);
+  assert.equal(Core.experimentState(59_999, null, interval).progress, 1);
+  assert.equal(Core.experimentState(31_000, 0.25, interval).elapsedMs, 15_000);
 });
 
 test("cohesive damage follows its traction-separation thresholds", () => {

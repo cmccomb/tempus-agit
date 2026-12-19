@@ -14,8 +14,8 @@
     mineral: Object.freeze({
       label: "Mineral",
       colors: Object.freeze({
-        paper: "#e7ecee",
-        cyan: "#9bbfca",
+        paper: "#edf2f3",
+        cyan: "#a8cbd4",
         cyanDim: "#54747d",
         blue: "#6689a2",
         orange: "#d9925b",
@@ -25,11 +25,11 @@
         sand: "#cbb88d",
         sandDark: "#806f50",
         violet: "#a59abc",
-        ink: "#080b0e",
-        outline: "#93aeb6",
-        rampLow: "#628eac",
-        rampNeutral: "#4c656d",
-        rampHigh: "#e4a873",
+        ink: "#070b0e",
+        outline: "#a7c0c7",
+        rampLow: "#6c9ab8",
+        rampNeutral: "#58747c",
+        rampHigh: "#edb17d",
         foamFilm: "#abc6ce",
         grainBoundary: "#182325",
         grainAccent: "#cbb88d",
@@ -37,9 +37,9 @@
         liquidCool: "#a59abc",
         phaseFront: "#edf0e3",
         particle: "#cbb88d",
-        foamCell: "#6e919c"
+        foamCell: "#78a0ab"
       }),
-      ui: Object.freeze({ muted: "#8e9aa0", panel: "#0c1013", control: "#11171a", glow: "#1f272b", accent: "cyan" })
+      ui: Object.freeze({ muted: "#96a4aa", panel: "#0c1114", control: "#121a1e", glow: "#27353a", accent: "cyan" })
     }),
     oxide: Object.freeze({
       label: "Oxide",
@@ -284,6 +284,12 @@
     return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
   }
 
+  function seededOrientation(seed, salt) {
+    const selectionSeed = hashString(`${seed}:${salt}`);
+    const angle = 2 * Math.PI * random01(selectionSeed);
+    return { selectionSeed, angle, vector: { x: Math.cos(angle), y: Math.sin(angle) } };
+  }
+
   function intervalMs(cadence) {
     if (cadence === "minute") return 60_000;
     if (cadence === "hour") return 3_600_000;
@@ -309,9 +315,11 @@
   }
 
   function progressFor(nowMs, cadence) {
-    const date = new Date(nowMs);
+    const timeMs = typeof nowMs === "number" ? nowMs : new Date(nowMs).getTime();
+    const date = new Date(Math.floor(timeMs));
     if (cadence === "minute") {
-      return (date.getSeconds() * 1000 + date.getMilliseconds()) / intervalMs("minute");
+      const elapsedMs = date.getSeconds() * 1000 + date.getMilliseconds() + (timeMs - date.getTime());
+      return elapsedMs / intervalMs("minute");
     }
     if (cadence === "hour") {
       return (
@@ -328,12 +336,13 @@
     throw new Error(`Unknown cadence: ${cadence}`);
   }
 
-  function experimentState(nowMs, progressOverride) {
+  function experimentState(nowMs, progressOverride, visibleWindow) {
     const suppliedProgress = Number(progressOverride);
-    const progress = progressOverride == null || !Number.isFinite(suppliedProgress)
-      ? progressFor(nowMs, "minute")
-      : clamp(suppliedProgress);
-    const durationMs = intervalMs("minute");
+    const explicitSeek = progressOverride != null && Number.isFinite(suppliedProgress);
+    const durationMs = !explicitSeek && visibleWindow
+      ? visibleWindow.end - visibleWindow.start : intervalMs("minute");
+    const progress = explicitSeek ? clamp(suppliedProgress) : visibleWindow
+      ? clamp((nowMs - visibleWindow.start) / durationMs) : progressFor(nowMs, "minute");
     return {
       cadence: "minute",
       durationMs,
@@ -526,6 +535,7 @@
     smoothstep,
     hashString,
     random01,
+    seededOrientation,
     intervalMs,
     bucketFor,
     progressFor,

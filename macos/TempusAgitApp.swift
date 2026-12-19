@@ -1,17 +1,34 @@
 import Cocoa
+import QuartzCore
 import WebKit
 
 final class TempusAgitWindow: NSWindow {
+    var allowsOffscreenPlacement = false
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        allowsOffscreenPlacement ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: TempusAgitWindow?
     private var webView: WKWebView?
     private var keyMonitor: Any?
+    private var presenterPowerActivity: NSObjectProtocol?
+    private var frameBuffer: LatestFrameBuffer<DisplayFrameTick>?
+    private var stopDisplayLink: (() -> Void)?
+    private var usesNativeDisplayLink = false
     private var nativeFullscreen = true
     private var windowedFrame: NSRect?
+    private var presenterMode: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "TempusPresenterMode") as? Bool == true
+    }
+    private var backgroundPresenterMode: Bool {
+        presenterMode && Bundle.main.object(forInfoDictionaryKey: "TempusPresenterBackground") as? Bool == true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.main,
@@ -20,18 +37,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
 
-        NSApp.setActivationPolicy(.accessory)
-        NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+        nativeFullscreen = !presenterMode
+        if #available(macOS 14.0, *) {
+            usesNativeDisplayLink = screen.maximumFramesPerSecond > 0
+        }
+        if presenterMode {
+            presenterPowerActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled],
+                reason: "Keep the Solstice presenter available for capture"
+            )
+        }
+        NSApp.setActivationPolicy(presenterMode ? .regular : .accessory)
+        NSApp.presentationOptions = presenterMode ? [] : [.autoHideDock, .autoHideMenuBar]
         installMainMenu()
 
         let configuration = WKWebViewConfiguration()
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        if #available(macOS 14.0, *), presenterMode {
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         configuration.userContentController.add(self, name: "playback")
         configuration.userContentController.add(self, name: "diagnostics")
         configuration.userContentController.add(self, name: "fullscreen")
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
-            window.__tempusNativeFullscreen = true;
+            window.__tempusNativeFullscreen = \(nativeFullscreen ? "true" : "false");
+            window.__tempusNativeDisplayLink = \(usesNativeDisplayLink ? "true" : "false");
             window.addEventListener('error', (event) => {
               window.webkit.messageHandlers.diagnostics.postMessage({
                 status: 'javascript-error',
@@ -56,8 +87,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.setValue(false, forKey: "drawsBackground")
         self.webView = webView
 
+        let presenterFrame = backgroundPresenterMode
+            ? NSRect(
+                x: screen.frame.maxX - 1,
+                y: screen.frame.maxY - 1,
+                width: screen.frame.width,
+                height: screen.frame.height
+            )
+            : screen.frame
         let appWindow = TempusAgitWindow(
-            contentRect: screen.frame,
+            contentRect: presenterFrame,
             styleMask: [.borderless],
             backing: .buffered,
             defer: false,
@@ -66,11 +105,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         appWindow.backgroundColor = NSColor(red: 8 / 255, green: 11 / 255, blue: 14 / 255, alpha: 1)
         appWindow.title = "Tempus Agit"
         appWindow.contentView = webView
-        appWindow.level = .screenSaver
-        appWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        appWindow.allowsOffscreenPlacement = backgroundPresenterMode
+        if backgroundPresenterMode {
+            appWindow.setFrame(presenterFrame, display: true)
+        }
+        appWindow.level = presenterMode ? .normal : .screenSaver
+        appWindow.collectionBehavior = backgroundPresenterMode
+            ? [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            : (presenterMode ? [.managed] : [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary])
+        appWindow.ignoresMouseEvents = backgroundPresenterMode
+        appWindow.hasShadow = false
         appWindow.isOpaque = true
+        appWindow.isReleasedWhenClosed = false
         appWindow.delegate = self
-        appWindow.makeKeyAndOrderFront(nil)
+        if backgroundPresenterMode {
+            // Leave a one-point intersection under the menu bar so WindowServer
+            // keeps the full backing surface capture-visible without occupying
+            // the user's working desktop.
+            appWindow.orderFrontRegardless()
+        } else {
+            appWindow.makeKeyAndOrderFront(nil)
+        }
         window = appWindow
 
         let webRoot = resources.appendingPathComponent("web", isDirectory: true)
@@ -79,7 +134,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             "status": "loading-document",
             "source": "native-lifecycle"
         ])
-        webView.loadFileURL(index, allowingReadAccessTo: webRoot)
+        let loadDocument: () -> Void = {
+            _ = webView.loadFileURL(index, allowingReadAccessTo: webRoot)
+        }
+        if presenterMode {
+            // Solstice can keep the presenter process alive across app-bundle
+            // replacements. Clear only cached web resources before loading so
+            // the dedicated presenter cannot reuse JavaScript from a prior
+            // build while retaining its local settings.
+            let cacheTypes: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache
+            ]
+            configuration.websiteDataStore.removeData(
+                ofTypes: cacheTypes,
+                modifiedSince: .distantPast,
+                completionHandler: loadDocument
+            )
+        } else {
+            loadDocument()
+        }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 || (event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "q") {
@@ -89,11 +164,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return event
         }
 
-        NSApp.activate(ignoringOtherApps: true)
+        if !backgroundPresenterMode {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        stopDisplayLink?()
+        stopDisplayLink = nil
+        frameBuffer?.cancel()
+        frameBuffer = nil
+        if let presenterPowerActivity {
+            ProcessInfo.processInfo.endActivity(presenterPowerActivity)
+        }
         NSCursor.unhide()
     }
 
@@ -175,11 +259,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishFullscreen()
+        if #available(macOS 14.0, *) {
+            startDisplayLink(for: webView)
+        }
         writePlaybackReceipt([
             "status": "document-loaded",
             "source": "native-lifecycle"
         ])
         verifyPlayback(in: webView, attemptsRemaining: 20)
+    }
+
+    @available(macOS 14.0, *)
+    private func startDisplayLink(for webView: WKWebView) {
+        guard usesNativeDisplayLink, frameBuffer == nil,
+              let screen = window?.screen ?? NSScreen.main,
+              screen.maximumFramesPerSecond > 0 else { return }
+        frameBuffer = LatestFrameBuffer { [weak self, weak webView] tick, completion in
+            guard let self, let webView, self.webView === webView else {
+                completion()
+                return
+            }
+            let timestamp = tick.timestamp * 1_000
+            webView.evaluateJavaScript("window.__tempusAdvanceNativeFrame?.(\(timestamp))") { _, error in
+                if let error {
+                    self.writePlaybackReceipt([
+                        "status": "display-frame-failed",
+                        "error": error.localizedDescription,
+                        "source": "native-display-link"
+                    ])
+                }
+                completion()
+            }
+        }
+        let refreshRate = Float(screen.maximumFramesPerSecond)
+        let link = screen.displayLink(target: self, selector: #selector(displayTick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: refreshRate, maximum: refreshRate, preferred: refreshRate)
+        link.add(to: .main, forMode: .common)
+        stopDisplayLink = { link.invalidate() }
+    }
+
+    @available(macOS 14.0, *)
+    @objc private func displayTick(_ link: CADisplayLink) {
+        frameBuffer?.submit(DisplayFrameTick(timestamp: link.targetTimestamp, source: "display"))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -284,8 +406,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.setActivationPolicy(.accessory)
-app.delegate = delegate
-app.run()
+@main
+struct TempusAgitApplication {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        let presenter = Bundle.main.object(forInfoDictionaryKey: "TempusPresenterMode") as? Bool == true
+        app.setActivationPolicy(presenter ? .regular : .accessory)
+        app.delegate = delegate
+        app.run()
+    }
+}

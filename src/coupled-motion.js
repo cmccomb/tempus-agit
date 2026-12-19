@@ -121,14 +121,16 @@
     return geometry;
   }
 
-  function apparatusOpacity(progress) {
-    return Math.max(0, Math.min(1, progress * 37.5, (1 - progress) * 37.5));
+  function apparatusOpacity() {
+    // The shared transition owns visibility while the solver remains fixed at
+    // its initial or final state. Keep each apparatus fully rendered here.
+    return 1;
   }
 
   function plate(ctx, geometry, glyph, colors, fillOpacity = 1, outline = true) {
     ctx.font = geometry.font;
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
+    ctx.textBaseline = "alphabetic";
     const alpha = ctx.globalAlpha;
     ctx.fillStyle = colors.cyanDim;
     ctx.globalAlpha = alpha * fillOpacity;

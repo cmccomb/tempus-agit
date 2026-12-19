@@ -21,10 +21,13 @@ const solverSignatures = {
   wavescattering: "ACOUSTIC WAVE SCATTERING",
   drivenwave: "VIBRATING NUMERAL BOUNDARIES",
   reaction: "FITZHUGH–NAGUMO",
+  turing: "GRAY–SCOTT TURING PATTERN",
+  turingfield: "EXTERIOR GRAY–SCOTT TURING FIELD",
   reactionfield: "EXCITABLE FIELD",
   aerodynamics: "D2Q9 LATTICE–BOLTZMANN",
   internalflow: "SINGLE SUPPLY",
   optics: "GEOMETRIC OPTICS",
+  opticsfield: "NUMERAL-SHAPED AIR GAPS IN GLASS",
   pendulums: "COUPLED PHYSICAL PENDULUMS",
   magneticfield: "MAGNETOSTATIC POISSON FIELD",
   foam: "2D LATTICE FOAM",
@@ -32,9 +35,8 @@ const solverSignatures = {
   solidification: "DIRECTIONAL SOLIDIFICATION",
   solidificationfield: "EXTERNAL SOLIDIFICATION",
   springchain: "ACTUATED MASS–SPRING CHAIN",
-  seismic: "FIRST-MODE SHEAR CONTINUUM",
+  seismic: "NUMERAL PLANE-STRESS MODES",
   voidcompression: "NUMERAL VOIDS",
-  voidfracture: "NUMERAL-VOID STRESS CONCENTRATIONS",
   structural: "GEOMETRICALLY NONLINEAR NUMERAL TRUSS",
   softvoidcompression: "ELASTIC PLANE-STRESS CONTINUUM",
   softstructural: "ELASTIC PLANE-STRESS CONTINUUM",
@@ -44,7 +46,8 @@ const solverSignatures = {
   fracture: "EQUILIBRATED COHESIVE NUMERAL LATTICES",
   granular: "2D HARD-DISK DEM",
   granularflow: "EXTERNAL 2D HARD-DISK DEM",
-  electrostatics: "DIRICHLET LAPLACE FIELD"
+  electrostatics: "DIRICHLET LAPLACE FIELD",
+  plasticpress: "OPPOSED-PLATEN HORIZONTAL HYDRAULIC PRESS"
 };
 const errors = [];
 const server = spawn("python3", ["-m", "http.server", String(port), "--directory", repo], { stdio: "ignore" });
@@ -68,9 +71,12 @@ try {
     } catch (error) {
       throw new Error(`Playback timeout in ${mode}: ${errors.join(" | ") || error.message}`);
     }
-    const state = await page.evaluate(() => ({
+    const state = await page.evaluate(currentMode => {
+      const legend = document.querySelector("#simulation-legend");
+      const panel = document.querySelector(".playback-key").getBoundingClientRect();
+      const wall = ChronoSimulations.getTelemetry(currentMode)?.legendObstacle;
+      return {
       clock: document.querySelector("#clock")?.textContent,
-      mode: document.querySelector("#mode-name")?.textContent,
       canvasWidth: document.querySelector("#simulation")?.width,
       foregroundWidth: document.querySelector("#foreground")?.width,
       progress: document.querySelector("#progress-bar")?.style.width,
@@ -78,15 +84,21 @@ try {
       playbackReady: document.body.dataset.playbackReady,
       legendCount: document.querySelectorAll(".simulation-legend:not([hidden])").length,
       legendMode: document.querySelector("#simulation-legend").dataset.mode,
-      legendTitle: document.querySelector(".legend-title")?.textContent
-    }));
+      legendTitle: document.querySelector(".legend-title")?.textContent,
+      legendIsPhysical: Boolean(wall) && legend.dataset.obstacle === "true",
+      legendFits: legend.getBoundingClientRect().bottom < panel.bottom,
+      legendMatchesBoundary: !wall || ["left", "top", "right", "bottom"].every(side =>
+        Math.abs(wall[side] - panel[side]) < 0.75)
+      };
+    }, mode);
     if (!/^\d{2} \d{2}$/.test(state.clock || "")) throw new Error(`Clock failed in ${mode}: ${state.clock}`);
-    if (state.mode !== Catalog.META[mode].name) throw new Error(`Mode label failed in ${mode}: ${state.mode}`);
     if (!state.canvasWidth || !state.foregroundWidth) throw new Error(`Canvas failed in ${mode}`);
     if (Math.abs(parseFloat(state.progress || "0") - progress * 100) > 0.001) throw new Error(`Progress failed in ${mode}: ${state.progress}`);
     if (!state.readout?.includes(solverSignatures[mode])) throw new Error(`Active solver signature failed in ${mode}: ${state.readout}`);
     if (state.playbackReady !== "true") throw new Error(`Playback receipt trigger failed in ${mode}`);
-    if (state.legendCount !== 1 || state.legendMode !== mode || !state.legendTitle) {
+    if (state.legendCount !== 1 || state.legendMode !== mode || state.legendTitle !== Catalog.META[mode].name
+      || !state.legendFits || !state.legendMatchesBoundary
+      || state.legendIsPhysical !== (Catalog.META[mode].geometry === Catalog.GEOMETRY.EXTERNAL_FIELD)) {
       throw new Error(`Missing or stale legend on first rendered mode ${mode}: ${JSON.stringify(state)}`);
     }
 
@@ -155,12 +167,15 @@ try {
           finite: loops.every(loop => loop.points.every(p => [p.x, p.y, p.dx, p.dy].every(Number.isFinite))),
           cutCellReady: !env.geometry.grid,
           singleDomain: !env.geometry.domainMesh || Boolean(
-            env.geometry.domainMesh.contours === env.mask.contours
+            (env.geometry.domainMesh.contours === env.mask.contours
+                || env.geometry.numeralContours === env.mask.contours
+                  && env.geometry.domainMesh.contours === env.obstacleMask.contours)
               && !env.geometry.grid && !env.geometry.contourLoops
           ),
           conformingMesh: !env.geometry.domainMesh || Boolean(
             env.geometry.domainMesh.renderedAsElements
-              && env.geometry.domainMesh.renderingModel === "full-control-volumes-plus-boundary-elements"
+              && ["full-control-volumes-plus-boundary-elements", "single-pass-conforming-volume-union"]
+                .includes(env.geometry.domainMesh.renderingModel)
               && env.geometry.domainMesh.boundary.some(Boolean)
               && env.geometry.domainMesh.elements.some(Boolean)
           ),
@@ -191,6 +206,20 @@ try {
     }
   }
 
+  await page.goto(`http://127.0.0.1:${port}/?mode=thermal&view=technical&ui=0`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.body.dataset.startupPhase === "hold"
+    || document.body.dataset.startupPhase === "reveal");
+  const startup = await page.evaluate(() => ({
+    phase: document.body.dataset.startupPhase,
+    opacity: Number(getComputedStyle(document.querySelector("#stage")).opacity),
+    progress: Number.parseFloat(document.querySelector("#progress-bar").style.width)
+  }));
+  if (!(startup.opacity >= 0 && startup.opacity < 1) || startup.progress !== 0) {
+    throw new Error(`Startup did not reveal a stable initial condition: ${JSON.stringify(startup)}`);
+  }
+  await page.waitForFunction(() => !document.body.dataset.startupPhase, null, { timeout: 10_000 });
+  await page.waitForFunction(() => Number.parseFloat(document.querySelector("#progress-bar").style.width) > 0);
+
   await page.goto(`http://127.0.0.1:${port}/?mode=thermal&format=seconds&p=0.55&ui=0&start=${shapeClock}`, { waitUntil: "networkidle" });
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
   const clock = await page.locator("#clock").textContent();
@@ -214,8 +243,7 @@ try {
     const layout = await page.evaluate(() => {
       const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
       const stage = rect("#stage");
-      const identity = rect(".identity");
-      const telemetry = rect("#telemetry");
+      const track = rect(".progress-track");
       const technical = rect("#technical-readout");
       const legend = rect("#simulation-legend");
       const clock = rect("#clock");
@@ -224,8 +252,7 @@ try {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         stage,
-        identity,
-        telemetry,
+        track,
         technical, legend, clock, controls,
         technicalVisible: getComputedStyle(document.querySelector("#technical-readout")).display !== "none"
       };
@@ -236,16 +263,48 @@ try {
       && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
     if (Math.abs(layout.stage.height - layout.viewportHeight) > 0.5
       || Math.abs(layout.stage.width - layout.viewportWidth) > 0.5
-      || !insideViewport(layout.telemetry)
-      || !insideViewport(layout.identity)
+      || Math.abs(layout.track.width - layout.viewportWidth) > 0.5
+      || Math.abs(layout.track.bottom - layout.viewportHeight) > 0.5
+      || layout.track.height <= 0 || layout.clock.width !== 0
       || !insideViewport(layout.legend)
       || layout.legend.width <= 0
-      || [layout.telemetry, layout.clock, layout.controls].some(rect => overlaps(layout.legend, rect))
+      || overlaps(layout.legend, layout.controls)
       || (layout.technicalVisible && (!insideViewport(layout.technical) || overlaps(layout.legend, layout.technical)))) {
       throw new Error(`Responsive chrome escaped ${viewport.width}x${viewport.height}: ${JSON.stringify(layout)}`);
     }
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.goto(
+    `http://127.0.0.1:${port}/?mode=structural&start=2026-01-01T12:08:00&rate=0.000001&ui=0`,
+    { waitUntil: "networkidle" }
+  );
+  await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+  const minuteProgress = await page.evaluate(async () => {
+    const bottom = document.querySelector(".progress-track");
+    const start = Date.parse("2026-01-01T12:08:00");
+    const samples = [];
+    for (const elapsed of [0, 30_000, 59_900, 60_000]) {
+      await __chronoCaptureFrame(start + elapsed);
+      samples.push([parseFloat(bottom.firstElementChild.style.width), Number(bottom.ariaValueNow)]);
+    }
+    return [Number(bottom.ariaValueMax), samples];
+  });
+  const [minuteMaximum, [empty, half, nearlyFull, reset]] = minuteProgress;
+  if (minuteMaximum !== 60 || empty[0] !== 0 || half[0] !== 50 || half[1] !== 30
+    || nearlyFull[0] < 99.8 || nearlyFull[1] !== 59 || reset[0] !== 0) {
+    throw new Error(`Incorrect 60-second progress bar: ${JSON.stringify(minuteProgress)}`);
+  }
+
+  for (const mode of ["granular", "granularflow"]) {
+    await page.goto(`http://127.0.0.1:${port}/?mode=${mode}&p=0.09&start=${shapeClock}&ui=0`);
+    await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
+    const pile = page.getByRole("button", { name: "In pile" });
+    await pile.click();
+    if (await pile.getAttribute("aria-pressed") !== "true") throw new Error(`Granular legend click failed in ${mode}`);
+    await pile.press("Space");
+    if (await pile.getAttribute("aria-pressed") !== "false") throw new Error(`Granular legend keyboard reset failed in ${mode}`);
+  }
 
   const selectForSession = (enabled, minutes) => page.evaluate(({ enabled, minutes }) => {
     for (const checkbox of document.querySelectorAll('input[name="enabled-mode"]')) {
@@ -256,23 +315,38 @@ try {
     interval.dispatchEvent(new Event("change", { bubbles: true }));
   }, { enabled, minutes });
 
-  // Pin a two-mode rotation so catalog additions cannot change this handoff fixture.
+  // Use a mode with an intentional rim for the rim continuity measurement.
+  const rimModes = ["optics", "electrostatics"];
   let boundary = new Date(2026, 0, 1, 12, 1).getTime();
-  while (Core.pickEnabledMode(boundary - 1, 1, ["structural", "electrostatics"]) !== "structural") {
+  while (Core.pickEnabledMode(boundary - 1, 1, rimModes) !== "optics") {
     boundary += 60_000;
   }
   const transitionStart = encodeURIComponent(new Date(boundary - 10_000).toISOString());
   await page.goto(`http://127.0.0.1:${port}/?cadence=minute&view=technical&ui=0&start=${transitionStart}`, { waitUntil: "networkidle" });
-  await selectForSession(["structural", "electrostatics"], 1);
-  await page.waitForFunction(() => document.body.dataset.selectedMode === "structural");
+  await selectForSession(rimModes, 1);
+  await page.waitForFunction(() => document.body.dataset.selectedMode === "optics");
   const originalSelection = await page.evaluate(() => document.body.dataset.selectedMode);
-  const sequenceStart = boundary - 4700;
+  const transitionTiming = await page.evaluate(() => ({
+    freeze: ChronoTransitions.freezeMs,
+    lead: ChronoTransitions.revealMs
+  }));
+  const sequenceStart = boundary - transitionTiming.lead;
   await page.evaluate(() => {
     const draw = ChronoSimulations.draw;
     const paint = ChronoTransitions.paint;
+    const poseAt = ChronoNumeralSnake.poseAt;
     let scene, transition;
+    window.modeExperimentSamples = [];
+    ChronoNumeralSnake.poseAt = (plan, progress) => {
+      const pose = poseAt(plan, progress);
+      if (pose.head) window.snakeHeads.push({ slot: plan.sourceSlot.index, ...pose.head });
+      return pose;
+    };
     ChronoSimulations.draw = (mode, nextScene) => {
-      if (nextScene.ctx.canvas.id === "simulation") scene = nextScene;
+      if (nextScene.ctx.canvas.id === "simulation") {
+        scene = nextScene;
+        window.modeExperimentSamples.push({ mode, nowMs: nextScene.nowMs, progress: nextScene.progress });
+      }
       return draw(mode, nextScene);
     };
     ChronoTransitions.paint = (ctx, state, ...args) => {
@@ -287,6 +361,7 @@ try {
       }
       try {
         transition = state;
+        window.snakeHeads = [];
         return paint(ctx, state, ...args);
       } finally {
         for (const [name, method] of originals) ctx[name] = method;
@@ -299,7 +374,9 @@ try {
       combined.width = scene.ctx.canvas.width;
       combined.height = scene.ctx.canvas.height;
       const ctx = combined.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(scene.ctx.canvas, 0, 0);
+      // Measure the rim on the same ink background as the outline-only phase.
+      ctx.fillStyle = ChronoSimulations.COLORS.ink;
+      ctx.fillRect(0, 0, combined.width, combined.height);
       ctx.drawImage(scene.fg.canvas, 0, 0);
       const layer = document.getElementById("transition");
       ctx.globalAlpha = Number(getComputedStyle(layer).opacity);
@@ -335,7 +412,18 @@ try {
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
   const outgoingContrast = await page.evaluate(() => window.measureRimStrength(false));
   if (!(outgoingContrast > 1)) throw new Error(`Missing outgoing numeral boundary: ${outgoingContrast}`);
-  for (const [elapsed, expected] of [[150, "withdraw"], [1750, "recover"], [3900, "morph"], [6000, "reveal"], [7000, undefined]]) {
+  let previousHeads;
+  let heldIncoming;
+  let runningIncoming;
+  for (const [elapsed, expected] of [
+    [150, "hold"],
+    [transitionTiming.freeze + 150, "withdraw"],
+    [transitionTiming.freeze + 1750, "recover"],
+    [transitionTiming.freeze + 3200, "morph"],
+    [transitionTiming.freeze + 3900, "morph"],
+    [transitionTiming.freeze + 6000, "reveal"],
+    [transitionTiming.freeze + 7000, undefined]
+  ]) {
     await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + elapsed);
     const state = await page.evaluate(() => ({
       ...document.body.dataset,
@@ -346,6 +434,15 @@ try {
       outlinesOnly: document.body.classList.contains("transition-outlines-only")
     }));
     if (expected === "morph") {
+      const heads = await page.evaluate(() => window.snakeHeads);
+      if (state.transitionIdentity !== "snake" || !heads.length || heads.some(head => head.slot === 0)
+        || (previousHeads && heads.every((head, index) => {
+          const previous = previousHeads[index];
+          return previous && Math.hypot(head.x - previous.x, head.y - previous.y) < 2;
+        }))) {
+        throw new Error(`Changed digit strokes did not travel while the first numeral stayed fixed: ${JSON.stringify(heads)}`);
+      }
+      previousHeads = heads;
       const contrast = await page.evaluate(() => window.measureRimStrength(true));
       const relative = contrast / outgoingContrast;
       if (!(relative >= 0.8 && relative <= 1.2)) {
@@ -355,11 +452,20 @@ try {
     if (expected === "reveal") {
       const opacity = await page.locator("#transition").evaluate(layer => Number(getComputedStyle(layer).opacity));
       if (!(opacity > 0 && opacity < 1)) throw new Error(`Expected one fading outline layer, got opacity ${opacity}`);
+      heldIncoming = await page.evaluate(() => window.modeExperimentSamples.at(-1));
+    } else if (!expected) {
+      runningIncoming = await page.evaluate(() => window.modeExperimentSamples.at(-1));
     }
     if (sequenceStart + elapsed < boundary && state.selectedMode !== originalSelection) {
       throw new Error(`Upcoming mode reported before its selection boundary: ${JSON.stringify(state)}`);
     }
-    if (expected === "recover" || expected === "morph") {
+    if (expected === "hold") {
+      const { drawImage } = await page.evaluate(() => window.transitionPrimitives);
+      if (state.outlinesOnly || state.legendOpacity !== 1 || state.outlineOpacity !== 1
+          || state.legendHidden || drawImage !== 1) {
+        throw new Error(`Frozen simulation did not hold before withdrawal: ${JSON.stringify(state)}`);
+      }
+    } else if (expected === "recover" || expected === "morph") {
       const { fillRect, fill, drawImage, stroke } = await page.evaluate(() => window.transitionPrimitives);
       if (!state.outlinesOnly || state.legendOpacity !== 0 || state.outlineOpacity !== 1 || !state.legendHidden
           || fillRect !== 1 || fill || drawImage || !stroke) {
@@ -374,18 +480,25 @@ try {
       throw new Error(`At +${elapsed} ms expected ${expected}, got ${JSON.stringify(state)}`);
     }
   }
+  if (heldIncoming?.mode !== "electrostatics" || heldIncoming.nowMs !== boundary || heldIncoming.progress !== 0
+      || runningIncoming?.mode !== "electrostatics" || runningIncoming.nowMs <= boundary
+      || runningIncoming.progress <= 0) {
+    throw new Error(`Mode transition did not hold its initial condition through the fade: ${JSON.stringify({
+      heldIncoming, runningIncoming
+    })}`);
+  }
 
   // Resize after the new mode takes ownership, while the outgoing outline
   // still overlays it. The new canvas must not inherit the old snapshot.
   await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart - 100);
-  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 3900);
-  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 6000);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + transitionTiming.freeze + 3900);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + transitionTiming.freeze + 6000);
   const beforeResize = await page.evaluate(() => ({ ...document.body.dataset }));
   if (beforeResize.transitionPhase !== "reveal" || beforeResize.selectedMode !== "electrostatics") {
     throw new Error(`Expected an active reveal before resizing: ${JSON.stringify(beforeResize)}`);
   }
   await page.setViewportSize({ width: 800, height: 450 });
-  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + 6000);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), sequenceStart + transitionTiming.freeze + 6000);
   const afterResize = await page.evaluate(() => {
     const layer = document.querySelector("#transition");
     const legend = document.querySelector("#simulation-legend");
@@ -415,9 +528,22 @@ try {
   await page.goto(`http://127.0.0.1:${port}/?start=${start}&ui=0`);
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
   await selectForSession(["wave"], 3);
+  await page.evaluate(() => {
+    const draw = ChronoSimulations.draw;
+    window.digitExperimentSamples = [];
+    ChronoSimulations.draw = (mode, scene) => {
+      if (scene.ctx.canvas.id === "simulation") {
+        window.digitExperimentSamples.push({
+          mode, nowMs: scene.nowMs, progress: scene.progress, displayText: scene.displayText
+        });
+      }
+      return draw(mode, scene);
+    };
+  });
   await page.evaluate(value => window.__chronoCaptureFrame(value), boundary - 250);
   const beforeTick = await page.evaluate(() => document.body.dataset.selectionBucket);
-  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + 250);
+  const digitWithdrawal = await page.evaluate(() => ChronoTransitions.withdrawalEnd({ digits: true }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitWithdrawal + 50);
   const sameMode = await page.evaluate(() => ({
     ...document.body.dataset,
     outlinesOnly: document.body.classList.contains("transition-outlines-only"),
@@ -425,9 +551,35 @@ try {
   }));
   if (sameMode.transitionFrom || sameMode.physicalClock !== "12:01"
     || sameMode.selectedMode !== "wave" || sameMode.rotationMinutes !== "3"
-    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "contours"
+    || sameMode.selectionBucket !== beforeTick || sameMode.digitTransition !== "snake"
     || !sameMode.outlinesOnly || !sameMode.legendHidden) {
-    throw new Error(`Expected a native cell morph during the three-minute dwell: ${JSON.stringify(sameMode)}`);
+    throw new Error(`Expected a snake digit transition during the three-minute dwell: ${JSON.stringify(sameMode)}`);
+  }
+  const digitDuration = await page.evaluate(() => ChronoTransitions.digitDurationMs);
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration - 100);
+  const beforeFadeCompletes = await page.evaluate(() => ({
+    sample: window.digitExperimentSamples.at(-1),
+    digitTransition: document.body.dataset.digitTransition,
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration);
+  const fadeComplete = await page.evaluate(() => ({
+    sample: window.digitExperimentSamples.at(-1),
+    digitTransition: document.body.dataset.digitTransition,
+    outlinesOnly: document.body.classList.contains("transition-outlines-only"),
+    legendHidden: document.querySelector("#simulation-legend").hidden
+  }));
+  await page.evaluate(value => window.__chronoCaptureFrame(value), boundary + digitDuration + 600);
+  const running = await page.evaluate(() => window.digitExperimentSamples.at(-1));
+  if (beforeFadeCompletes.sample?.nowMs !== boundary || beforeFadeCompletes.sample.progress !== 0
+    || beforeFadeCompletes.digitTransition !== "snake" || beforeFadeCompletes.legendHidden
+    || fadeComplete.sample?.nowMs !== boundary || fadeComplete.sample.progress !== 0
+    || fadeComplete.digitTransition || fadeComplete.outlinesOnly || fadeComplete.legendHidden
+    || running?.nowMs !== boundary + 600
+    || Math.abs(running.progress - 600 / (60_000 - digitDuration)) > 1e-8) {
+    throw new Error(`Digit transition advanced its simulation before every fade completed: ${JSON.stringify({
+      digitDuration, beforeFadeCompletes, fadeComplete, running
+    })}`);
   }
   if (errors.length) throw new Error(`Browser errors:\n${errors.join("\n")}`);
   await browser.close();

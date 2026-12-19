@@ -2,7 +2,7 @@
 
 Tempus Agit is a clock whose digits shape live physics experiments. Watch waves scatter around the time, heat spread through its strokes, and loaded numerals crack.
 
-[Watch the gallery](docs/gallery.md) · [Download the v0.9.1 Mac app](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1) · [Run this checkout in a browser](#run-in-a-browser)
+[Watch the gallery](docs/gallery.md) · [Download v0.9.2 for macOS](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.2) · [Run this checkout in a browser](#run-in-a-browser)
 
 <img src="docs/media/tempus-agit-wave-scattering-hero.gif" width="960" alt="Wave fronts travel downward and scatter around four clock digits">
 
@@ -10,14 +10,14 @@ Tempus Agit is a clock whose digits shape live physics experiments. Watch waves 
 
 Browse 30 experiments captured from the v0.9.1 runtime. [Gallery](docs/gallery.md) · [Public release notes](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1)
 
-<a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of all 30 experiments in the current Tempus Agit preview, labeled by mode. Open the gallery to view an individual animation."></a>
+<a href="docs/gallery.md"><img src="docs/media/tempus-agit-animated-contact.gif" width="1080" alt="Animated grid of the 30 experiments in the Tempus Agit 0.9.1 gallery, labeled by mode. Open the gallery to view an individual animation."></a>
 
 ## Install on macOS
 
-The public download is a standalone full-screen app for Apple silicon and Intel Macs running macOS 13 or later.
+The release provides separate universal downloads for the standalone app and screen saver. Both support Apple silicon and Intel Macs running macOS 13 or later.
 
-1. Download the macOS universal ZIP from the [v0.9.1 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.1).
-2. Unzip it, move **Tempus Agit.app** to Applications, and open it.
+1. Download the app or screen saver ZIP from the [v0.9.2 release](https://github.com/cmccomb/tempus-agit/releases/tag/v0.9.2).
+2. Unzip the archive and move **Tempus Agit.app** to Applications or **Tempus Agit.saver** to `~/Library/Screen Savers`.
 
 The public app is signed locally and has no Apple notarization. If macOS prompts you on first launch, see [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
 

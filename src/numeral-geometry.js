@@ -72,16 +72,47 @@
     return true;
   }
 
+  function crossesRay(x, y, a, b) {
+    return (a.y > y) !== (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+  }
+
   function contains(x, y, loops) {
     let inside = false;
     for (const points of loops || []) {
       for (let i = 0; i < points.length; i++) {
         const a = points[i], b = points[(i + 1) % points.length];
-        if ((a.y > y) !== (b.y > y)
-          && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
+        if (crossesRay(x, y, a, b)) inside = !inside;
       }
     }
     return inside;
+  }
+
+  function prepareContains(loops) {
+    const bandHeight = 8;
+    const bands = new Map();
+    for (const points of loops) {
+      for (let index = 0; index < points.length; index++) {
+        const a = points[index], b = points[(index + 1) % points.length];
+        if (a.y === b.y) continue;
+        const first = Math.floor(Math.min(a.y, b.y) / bandHeight);
+        const last = Math.floor(Math.max(a.y, b.y) / bandHeight);
+        const edge = { a, b };
+        // Repeated contact probes need only the exact edges that can cross this ray.
+        for (let band = first; band <= last; band++) {
+          if (!bands.has(band)) bands.set(band, []);
+          bands.get(band).push(edge);
+        }
+      }
+    }
+    return (x, y) => {
+      const edges = bands.get(Math.floor(y / bandHeight));
+      if (!edges) return false;
+      let inside = false;
+      for (const { a, b } of edges) {
+        if (crossesRay(x, y, a, b)) inside = !inside;
+      }
+      return inside;
+    };
   }
 
   const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -113,78 +144,53 @@
     return area / 2;
   }
 
-  function triangulatePolygon(points, keep) {
-    const polygon = [...points];
-    const triangles = [];
-    const orientation = Math.sign(polygonArea(polygon)) || 1;
-    const insideEar = (point, a, b, c) => {
-      const ab = cross(a, b, point) * orientation;
-      const bc = cross(b, c, point) * orientation;
-      const ca = cross(c, a, point) * orientation;
-      return ab > 1e-8 && bc > 1e-8 && ca > 1e-8;
-    };
-    let guard = polygon.length * polygon.length;
-    while (polygon.length > 3 && guard-- > 0) {
-      let clipped = false;
-      for (let i = 0; i < polygon.length; i++) {
-        const a = polygon[(i + polygon.length - 1) % polygon.length];
-        const b = polygon[i];
-        const c = polygon[(i + 1) % polygon.length];
-        if (cross(a, b, c) * orientation <= 1e-8) continue;
-        if (polygon.some((point, index) => index !== i
-          && index !== (i + 1) % polygon.length
-          && index !== (i + polygon.length - 1) % polygon.length
-          && insideEar(point, a, b, c))) continue;
-        const center = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
-        if (keep(center)) triangles.push([a, b, c]);
-        polygon.splice(i, 1);
-        clipped = true;
-        break;
+  function clippedTriangle(triangle, loops, exterior, segments) {
+    // Partition into convex pieces before classifying. Sorting intersections by
+    // angle joins unrelated boundary runs at concave tips and loses triangles.
+    let pieces = [triangle];
+    for (const { a, b } of segments) {
+      if (!pointInTriangle(a, ...triangle) && !pointInTriangle(b, ...triangle)
+        && !triangle.some((point, i) => segmentIntersection(point, triangle[(i + 1) % 3], a, b))) continue;
+      const next = [];
+      for (const polygon of pieces) {
+        const distances = polygon.map(point => cross(a, b, point));
+        if (!distances.some(value => value > 1e-10) || !distances.some(value => value < -1e-10)) {
+          next.push(polygon);
+          continue;
+        }
+        const positive = [], negative = [];
+        for (let i = 0; i < polygon.length; i++) {
+          const point = polygon[i], following = polygon[(i + 1) % polygon.length];
+          const distance = distances[i], after = distances[(i + 1) % polygon.length];
+          if (distance >= 0) positive.push(point);
+          if (distance <= 0) negative.push(point);
+          if ((distance > 0 && after < 0) || (distance < 0 && after > 0)) {
+            const t = distance / (distance - after);
+            const intersection = { x: point.x + t * (following.x - point.x),
+              y: point.y + t * (following.y - point.y) };
+            positive.push(intersection);
+            negative.push(intersection);
+          }
+        }
+        for (const part of [positive, negative]) {
+          if (part.length >= 3 && Math.abs(polygonArea(part)) > 1e-10) next.push(part);
+        }
       }
-      if (!clipped) break;
+      pieces = next;
     }
-    if (polygon.length === 3) {
-      const center = {
-        x: (polygon[0].x + polygon[1].x + polygon[2].x) / 3,
-        y: (polygon[0].y + polygon[1].y + polygon[2].y) / 3
-      };
-      if (keep(center)) triangles.push([polygon[0], polygon[1], polygon[2]]);
+    const triangles = [];
+    for (const polygon of pieces) {
+      const center = polygon.reduce((sum, point) => ({
+        x: sum.x + point.x / polygon.length, y: sum.y + point.y / polygon.length
+      }), { x: 0, y: 0 });
+      if (contains(center.x, center.y, loops) === exterior) continue;
+      for (let i = 1; i < polygon.length - 1; i++) {
+        if (Math.abs(cross(polygon[0], polygon[i], polygon[i + 1])) > 1e-10) {
+          triangles.push([polygon[0], polygon[i], polygon[i + 1]]);
+        }
+      }
     }
     return triangles;
-  }
-
-  function clippedTriangle(triangle, loops, exterior, segments) {
-    const keep = point => contains(point.x, point.y, loops) !== exterior;
-    const candidates = triangle.filter(point => (point.inside ?? keep(point)) !== exterior)
-      .map(({ x, y }) => ({ x, y }));
-    for (const segment of segments) {
-      for (const point of [segment.a, segment.b]) {
-        if (pointInTriangle(point, ...triangle)) candidates.push({ x: point.x, y: point.y });
-      }
-      for (let edge = 0; edge < 3; edge++) {
-        const intersection = segmentIntersection(
-          triangle[edge], triangle[(edge + 1) % 3], segment.a, segment.b
-        );
-        if (intersection) candidates.push(intersection);
-      }
-    }
-    const unique = [];
-    for (const point of candidates) {
-      if (!unique.some(candidate => Math.hypot(candidate.x - point.x, candidate.y - point.y) < 1e-6)) unique.push(point);
-    }
-    if (unique.length < 3) {
-      const center = {
-        x: (triangle[0].x + triangle[1].x + triangle[2].x) / 3,
-        y: (triangle[0].y + triangle[1].y + triangle[2].y) / 3
-      };
-      return keep(center) ? [triangle] : [];
-    }
-    const center = unique.reduce((sum, point) => ({ x: sum.x + point.x, y: sum.y + point.y }), { x: 0, y: 0 });
-    center.x /= unique.length;
-    center.y /= unique.length;
-    unique.sort((a, b) => Math.atan2(a.y - center.y, a.x - center.x)
-      - Math.atan2(b.y - center.y, b.x - center.x));
-    return triangulatePolygon(unique, keep);
   }
 
   // A field value lives on each returned control volume. Full cells remain
@@ -303,75 +309,193 @@
     return exterior ? pair.exterior : pair.material;
   }
 
-  const rasterCaches = new WeakMap();
+  const meshPaths = new WeakMap();
 
-  function rasterCache(mesh) {
-    let cache = rasterCaches.get(mesh);
-    if (cache) return cache;
-    const mask = document.createElement("canvas");
-    mask.width = mesh.columns;
-    mask.height = mesh.rows;
-    const maskContext = mask.getContext("2d");
-    const pixels = maskContext.createImageData(mesh.columns, mesh.rows);
-    for (let cell = 0; cell < mesh.full.length; cell++) {
-      if (mesh.full[cell]) pixels.data[cell * 4 + 3] = 255;
+  function traceCellBoundary(path, triangles) {
+    const key = point => `${Math.round(point.x * 1e7)},${Math.round(point.y * 1e7)}`;
+    const vertices = [...new Map(triangles.flat().map(point => [key(point), point])).values()];
+    const edges = new Map();
+    for (const triangle of triangles) {
+      const points = cross(...triangle) >= 0 ? triangle : [triangle[0], triangle[2], triangle[1]];
+      for (let i = 0; i < 3; i++) {
+        const a = points[i], b = points[(i + 1) % 3];
+        const dx = b.x - a.x, dy = b.y - a.y, length2 = dx * dx + dy * dy;
+        if (length2 < 1e-16) continue;
+        const cuts = vertices.map(point => ({ point,
+          t: ((point.x - a.x) * dx + (point.y - a.y) * dy) / length2 }))
+          .filter(({ point, t }) => t >= -1e-8 && t <= 1 + 1e-8
+            && Math.abs(cross(a, b, point)) < 1e-7 * Math.sqrt(length2))
+          .sort((a, b) => a.t - b.t);
+        for (let j = 1; j < cuts.length; j++) {
+          const from = cuts[j - 1].point, to = cuts[j].point;
+          const first = key(from), last = key(to);
+          if (first === last) continue;
+          if (!edges.delete(`${last}:${first}`)) edges.set(`${first}:${last}`, { from, to, first, last });
+        }
+      }
     }
-    maskContext.putImageData(pixels, 0, 0);
-    const interior = document.createElement("canvas");
-    interior.width = mesh.columns;
-    interior.height = mesh.rows;
-    cache = { mask, interior, context: interior.getContext("2d", { willReadFrequently: true }) };
-    rasterCaches.set(mesh, cache);
-    return cache;
+    const outgoing = new Map([...edges.values()].map(edge => [edge.first, edge]));
+    for (const first of outgoing.values()) {
+      if (first.visited) continue;
+      path.moveTo(first.from.x, first.from.y);
+      let edge = first;
+      do {
+        edge.visited = true;
+        path.lineTo(edge.to.x, edge.to.y);
+        edge = outgoing.get(edge.last);
+      } while (edge && !edge.visited);
+      path.closePath();
+    }
   }
 
   function traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY) {
-    ctx.moveTo(originX + triangle[0].x * scaleX, originY + triangle[0].y * scaleY);
-    ctx.lineTo(originX + triangle[1].x * scaleX, originY + triangle[1].y * scaleY);
-    ctx.lineTo(originX + triangle[2].x * scaleX, originY + triangle[2].y * scaleY);
+    const [a, b, c] = cross(...triangle) >= 0 ? triangle : [triangle[0], triangle[2], triangle[1]];
+    ctx.moveTo(originX + a.x * scaleX, originY + a.y * scaleY);
+    ctx.lineTo(originX + b.x * scaleX, originY + b.y * scaleY);
+    ctx.lineTo(originX + c.x * scaleX, originY + c.y * scaleY);
     ctx.closePath();
   }
 
-  // Paint the Cartesian interior as complete control volumes, then paint every
-  // cut boundary volume from its actual triangles. Nothing is hidden by a
-  // glyph-shaped canvas clip: the visible edge is the mesh edge itself.
-  function paintConformingRaster(ctx, source, mesh, width = mesh.width, height = mesh.height,
-    originX = 0, originY = 0) {
-    if (!mesh || source.width !== mesh.columns || source.height !== mesh.rows) return false;
-    const cache = rasterCache(mesh);
-    cache.context.clearRect(0, 0, mesh.columns, mesh.rows);
-    cache.context.globalCompositeOperation = "source-over";
-    cache.context.drawImage(source, 0, 0);
-    cache.context.globalCompositeOperation = "destination-in";
-    cache.context.drawImage(cache.mask, 0, 0);
-    cache.context.globalCompositeOperation = "source-over";
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(cache.interior, originX, originY, width, height);
-    ctx.restore();
-
-    const pixels = source.getContext("2d", { willReadFrequently: true })
-      .getImageData(0, 0, mesh.columns, mesh.rows).data;
-    const scaleX = width / mesh.width;
-    const scaleY = height / mesh.height;
+  function meshPath(mesh) {
+    if (meshPaths.has(mesh)) return meshPaths.get(mesh);
+    const path = new Path2D();
     let renderedElements = 0;
-    for (let cell = 0; cell < mesh.boundary.length; cell++) {
-      if (!mesh.boundary[cell]) continue;
-      const offset = cell * 4;
-      const alpha = pixels[offset + 3];
-      if (!alpha) continue;
-      ctx.fillStyle = `rgba(${pixels[offset]}, ${pixels[offset + 1]}, ${pixels[offset + 2]}, ${alpha / 255})`;
-      ctx.beginPath();
-      for (const triangle of mesh.elements[cell] || []) {
-        traceTriangle(ctx, triangle, scaleX, scaleY, originX, originY);
-        renderedElements++;
+    for (let row = 0; row < mesh.rows; row++) {
+      let start = -1;
+      for (let column = 0; column <= mesh.columns; column++) {
+        const cell = row * mesh.columns + column;
+        const full = column < mesh.columns && mesh.full[cell];
+        if (full && start < 0) start = column;
+        if (!full && start >= 0) {
+          path.rect(start * mesh.cellWidth, row * mesh.cellHeight,
+            (column - start) * mesh.cellWidth, mesh.cellHeight);
+          start = -1;
+        }
+        if (column === mesh.columns || !mesh.boundary[cell]) continue;
+        const triangles = mesh.elements[cell] || [];
+        // Remove internal edges, including T junctions between partitions,
+        // before Canvas rasterizes the union. Otherwise analytic antialiasing
+        // can leave a partially covered pixel at a triangle junction.
+        traceCellBoundary(path, triangles);
+        renderedElements += triangles.length;
       }
-      ctx.fill();
     }
-    mesh.renderedAsElements = true;
     mesh.renderedBoundaryElementCount = renderedElements;
-    mesh.renderingModel = "full-control-volumes-plus-boundary-elements";
+    meshPaths.set(mesh, path);
+    return path;
+  }
+
+  // A manifold cell owns its whole volume, including any overlapping numeral
+  // fragment. The union is painted and used for streamline coverage only once.
+  function withGridRegion(mesh, region) {
+    const result = { ...mesh, active: mesh.active.slice(), full: mesh.full.slice(),
+      boundary: mesh.boundary.slice(), area: mesh.area.slice(), elements: mesh.elements.slice() };
+    for (let cell = 0; cell < region.length; cell++) {
+      if (!region[cell]) continue;
+      result.active[cell] = result.full[cell] = result.area[cell] = 1;
+      result.boundary[cell] = 0;
+      result.elements[cell] = undefined;
+    }
+    return result;
+  }
+
+  function sharedFaceFractions(mesh) {
+    const { columns, rows, cellWidth, cellHeight, active, full, elements } = mesh;
+    const east = new Float32Array(active.length);
+    const south = new Float32Array(active.length);
+    function coverage(cell, axis, at, lengthAxis, length) {
+      if (full[cell]) return 1;
+      let span = 0;
+      for (const triangle of elements[cell] || []) {
+        for (let i = 0; i < 3; i++) {
+          const a = triangle[i], b = triangle[(i + 1) % 3];
+          if (Math.abs(a[axis] - at) < 1e-7 && Math.abs(b[axis] - at) < 1e-7) {
+            span += Math.abs(a[lengthAxis] - b[lengthAxis]);
+          }
+        }
+      }
+      return Math.min(1, span / length);
+    }
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        const cell = y * columns + x;
+        if (!active[cell]) continue;
+        if (x + 1 < columns && active[cell + 1]) {
+          const at = (x + 1) * cellWidth;
+          east[cell] = Math.min(coverage(cell, "x", at, "y", cellHeight),
+            coverage(cell + 1, "x", at, "y", cellHeight));
+        }
+        if (y + 1 < rows && active[cell + columns]) {
+          const at = (y + 1) * cellHeight;
+          south[cell] = Math.min(coverage(cell, "y", at, "x", cellWidth),
+            coverage(cell + columns, "y", at, "x", cellWidth));
+        }
+      }
+    }
+    return { east, south };
+  }
+
+  const rasterHalos = new WeakMap();
+
+  function extendFieldToWall(mesh, { data }) {
+    let halo = rasterHalos.get(mesh);
+    if (!halo) {
+      const { active, columns, rows } = mesh;
+      halo = [];
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < columns; x++) {
+          const cell = y * columns + x;
+          if (active[cell]) continue;
+          const neighbors = [];
+          for (let ny = Math.max(0, y - 1); ny <= Math.min(rows - 1, y + 1); ny++) {
+            for (let nx = Math.max(0, x - 1); nx <= Math.min(columns - 1, x + 1); nx++) {
+              const adjacent = ny * columns + nx;
+              if (active[adjacent]) neighbors.push(adjacent * 4);
+            }
+          }
+          if (neighbors.length) halo.push([cell * 4, neighbors]);
+        }
+      }
+      rasterHalos.set(mesh, halo);
+    }
+    // Extend color by one sample for interpolation at the wall. The cut-cell
+    // path still clips the final paint at exactly the physical boundary.
+    for (const [offset, neighbors] of halo) {
+      let red = 0, green = 0, blue = 0, alpha = 0;
+      for (const i of neighbors) {
+        const coverage = data[i + 3];
+        red += data[i] * coverage;
+        green += data[i + 1] * coverage;
+        blue += data[i + 2] * coverage;
+        alpha += coverage;
+      }
+      if (alpha > 0) {
+        data[offset] = red / alpha;
+        data[offset + 1] = green / alpha;
+        data[offset + 2] = blue / alpha;
+      }
+      data[offset + 3] = alpha / neighbors.length;
+    }
+  }
+
+  // Apply the mesh's combined coverage once. Separately compositing the raster
+  // interior and translucent edge elements creates antialiasing seams between
+  // control volumes; the compound path has only the physical domain boundary.
+  function paintConformingRaster(ctx, source, mesh, width = mesh.width, height = mesh.height,
+    originX = 0, originY = 0, smoothInterior = true) {
+    if (!mesh || source.width !== mesh.columns || source.height !== mesh.rows) return false;
+    ctx.save();
+    ctx.translate(originX, originY);
+    ctx.scale(width / mesh.width, height / mesh.height);
+    ctx.clip(meshPath(mesh));
+    ctx.imageSmoothingEnabled = smoothInterior;
+    // Interpolate full-screen fields without high-quality resampling at
+    // display resolution. The conforming clip still sets the numeral edge.
+    if (smoothInterior) ctx.imageSmoothingQuality = mesh.exterior ? "low" : "high";
+    ctx.drawImage(source, 0, 0, mesh.width, mesh.height);
+    ctx.restore();
+    mesh.renderedAsElements = true;
+    mesh.renderingModel = "single-pass-conforming-volume-union";
     return true;
   }
 
@@ -409,27 +533,32 @@
     return true;
   }
 
-  // Rectilinear apparatus extensions (headers, trunks, reservoirs) remain
-  // legitimate full grid cells. Draw only explicitly owned runs so they can
-  // join a conforming numeral mesh without a second clipping silhouette.
+  const gridRasterPaths = new WeakMap();
+
+  // The manifold owns whole cells. Clip their union and sample the field
+  // across row and column boundaries in a single pass.
   function paintGridRaster(ctx, source, region, columns, rows, width, height) {
-    const cellWidth = width / columns;
-    const cellHeight = height / rows;
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    for (let row = 0; row < rows; row++) {
-      let start = -1;
-      for (let column = 0; column <= columns; column++) {
-        const active = column < columns && region[row * columns + column];
-        if (active && start < 0) start = column;
-        if (active || start < 0) continue;
-        ctx.drawImage(
-          source, start, row, column - start, 1,
-          start * cellWidth, row * cellHeight, (column - start) * cellWidth, cellHeight
-        );
-        start = -1;
+    let path = gridRasterPaths.get(region);
+    if (!path) {
+      path = new Path2D();
+      for (let row = 0; row < rows; row++) {
+        let start = -1;
+        for (let column = 0; column <= columns; column++) {
+          const active = column < columns && region[row * columns + column];
+          if (active && start < 0) start = column;
+          if (active || start < 0) continue;
+          path.rect(start, row, column - start, 1);
+          start = -1;
+        }
       }
+      gridRasterPaths.set(region, path);
     }
+    ctx.save();
+    ctx.scale(width / columns, height / rows);
+    ctx.clip(path);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.drawImage(source, 0, 0, columns, rows);
     ctx.restore();
   }
 
@@ -498,7 +627,8 @@
   }
 
   root.NumeralGeometry = {
-    contours, proximity, trace, clip, contains, conformingGrid, conformingGridPair, fitLattice,
-    paintConformingRaster, paintConformingCells, paintGridRaster
+    contours, proximity, trace, clip, contains, prepareContains, conformingGrid, conformingGridPair, fitLattice,
+    paintConformingRaster, meshPath, withGridRegion, paintConformingCells, paintGridRaster,
+    sharedFaceFractions, extendFieldToWall
   };
 })(globalThis);

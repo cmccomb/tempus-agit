@@ -36,21 +36,21 @@ const examples = crossDomain ? [
   { ...findChange("wave", "optics", 1, ["wave", "optics"], after => after === "13:00"),
     families: ["stair-step", "rounded"], file: "tempus-agit-stair-step-to-rounded.mp4" },
   { ...findChange("optics", "structural", 1, ["optics", "structural"], after => after === "12:59"),
-    families: ["rounded", "structural"], file: "tempus-agit-rounded-to-structural.mp4" },
+    families: ["rounded", "rounded"], file: "tempus-agit-rounded-to-structural.mp4" },
   { ...findChange("structural", "optics", 1, ["structural", "optics"], after => after === "13:00"),
-    families: ["structural", "rounded"], file: "tempus-agit-structural-to-rounded.mp4" }
+    families: ["rounded", "rounded"], file: "tempus-agit-structural-to-rounded.mp4" }
 ] : progressive ? [
   { ...findChange("structural", "fracture", 3, ["structural", "fracture"], after => after === "13:00"),
-    representation: "lattice", file: "tempus-agit-progressive-lattice.mp4" },
+    file: "tempus-agit-progressive-structural-contours.mp4" },
   { ...findChange("reaction", "wave", 3, ["reaction", "wave"], after => after === "13:00"),
-    representation: "cells", file: "tempus-agit-progressive-voxels.mp4" }
+    file: "tempus-agit-progressive-voxels.mp4" }
 ] : representations ? [
   { ...findChange("structural", "fracture", 5, ["structural", "fracture"], after => after === "13:00"),
-    representation: "lattice", file: "tempus-agit-lattice-transition.mp4" },
+    file: "tempus-agit-structural-contour-transition.mp4" },
   { ...findChange("optics", "pendulums", 5, ["optics", "pendulums"], after => after === "13:00"),
-    representation: "walls", file: "tempus-agit-smooth-transition.mp4" }
+    file: "tempus-agit-smooth-transition.mp4" }
 ] : [
-  { ...findChange("reaction", "wave", 5, ["reaction", "wave"], after => after === "13:00"), representation: "cells" },
+  findChange("reaction", "wave", 5, ["reaction", "wave"], after => after === "13:00"),
   findChange("fracture", "thermal", 5, ["fracture", "thermal"], (_, before) => before.includes("8")),
   findChange("wave", "granular", 5, ["wave", "granular"], after => after.includes("8")),
   findChange("voidcompression", "fracture", 2, ["voidcompression", "fracture"], after => after === "13:00")
@@ -70,7 +70,7 @@ function encode(frames, target) {
   console.log(target);
 }
 try {
-  for (const { boundary, from, to, rotationMinutes, enabledModes, representation, families, file } of examples) {
+  for (const { boundary, from, to, rotationMinutes, enabledModes, families, file } of examples) {
     const time = previewClock(boundary);
     const page = await browser.newPage({
       timezoneId: zone, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1
@@ -84,7 +84,7 @@ try {
       void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
     });
 
-    const before = from === "fracture" || from === "voidfracture" ? 1.5 : 6.2;
+    const before = from === "fracture" ? 1.5 : 6.2;
     const after = 10 - before;
     const url = pathToFileURL(path.join(repo, "index.html"));
     url.search = new URLSearchParams({
@@ -145,11 +145,11 @@ try {
         const state = document.body.dataset;
         return state.transitionFrom === a && state.transitionTo === b && state.transitionPhase === p;
       }, [from, to, phase], { timeout: 15000 });
-      if (phase === "morph" && representation) {
+      if (phase === "morph") {
         await page.waitForFunction(() => Number(document.body.dataset.transitionProgress) >= 55);
         const rendered = await page.evaluate(() =>
           document.body.dataset.transitionIdentity || document.body.dataset.transitionRepresentation);
-        if (rendered !== representation) throw new Error(`Expected ${representation}, got ${rendered}`);
+        if (rendered !== "snake") throw new Error(`Expected snake motion, got ${rendered}`);
       }
       if (phase === "morph" && families) {
         await page.waitForFunction(() => Boolean(window.registeredTransition), null, { timeout: 6000 });
@@ -178,7 +178,7 @@ try {
       while (i < frames.length - 1 && frames[i + 1].seconds <= timestamp) i++;
       clip.push(frames[i].jpeg);
     }
-    console.log(`${time} ${from} → ${to}: ${phases.join(", ")}${representation ? " · " + representation : ""}`);
+    console.log(`${time} ${from} → ${to}: ${phases.join(", ")} · snake`);
     if (file) encode(clip, path.join(output, file));
     else movie.push(...clip);
   }

@@ -33,9 +33,10 @@ try {
 
   const options = await page.locator('input[name="enabled-mode"]').evaluateAll(inputs => inputs.map(input => input.value));
   const enabledChoices = () => page.locator('input[name="enabled-mode"]:checked')
-    .evaluateAll(inputs => inputs.map(input => input.value).join(","));
+    .evaluateAll(inputs => inputs.map(input => input.value).sort().join(","));
   const fullCatalog = Catalog.MODES.join(",");
-  if (options.join(",") !== fullCatalog || await enabledChoices() !== fullCatalog) {
+  const fullChoiceSet = [...Catalog.MODES].sort().join(",");
+  if (options.sort().join(",") !== fullChoiceSet || await enabledChoices() !== fullChoiceSet) {
     throw new Error(`Expected all ${Catalog.MODES.length} selectable modes to be checked on a clean launch`);
   }
   await page.selectOption("#color-scheme", "oxide");
@@ -109,7 +110,7 @@ try {
       return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
         && box.right <= innerWidth && box.bottom <= innerHeight;
     };
-    return ["#stage", ".progress-track", "#elapsed-label", "#clock", "#settings-toggle"]
+    return ["#stage", ".progress-track", "#simulation-legend", "#settings-toggle"]
       .every(withinViewport);
   });
   if (!compact) throw new Error("The compact landscape viewport clips the clock or its controls");
@@ -127,7 +128,7 @@ try {
     stored: JSON.parse(localStorage.getItem("tempus-agit:v0.8:settings") || "null")
   }));
   if (relaunched.scheme !== "oxide" || relaunched.rotation !== "2"
-      || relaunched.enabled !== fullCatalog || await enabledChoices() !== fullCatalog
+      || relaunched.enabled !== fullCatalog || await enabledChoices() !== fullChoiceSet
       || relaunched.stored?.rotationMinutes !== 2 || relaunched.stored?.colorScheme !== "oxide"
       || Object.hasOwn(relaunched.stored, "enabledModes")) {
     throw new Error(`Relaunch did not restore the full catalog while preserving palette and interval: ${JSON.stringify(relaunched)}`);
@@ -144,7 +145,9 @@ try {
       saved: { enabledModes: ["waterfill", "watertank"], rotationMinutes: 1, colorScheme: "oxide",
         paletteOverrides: { oxide: { waterLiquid: "#123456", pocketGas: "#345678", particle: "#abcdef" } } } },
     { key: "chronophysics:v0.6:settings", urlMode: "watertank", scheme: "nocturne", rotation: "1",
-      saved: { selectionCadence: "fixed", fixedMode: "watertank", colorScheme: "nocturne" } }
+      saved: { selectionCadence: "fixed", fixedMode: "watertank", colorScheme: "nocturne" } },
+    { key: "tempus-agit:v0.8:settings", urlMode: "voidfracture", scheme: "mineral", rotation: "1",
+      saved: { enabledModes: ["voidfracture"] } }
   ];
   for (const { key, urlMode, saved, scheme, rotation } of stalePreferences) {
     await page.evaluate(({ storageKey, settings }) => {
@@ -168,7 +171,7 @@ try {
         || JSON.stringify(state.particle) !== '{"particle":"#abcdef"}')) {
       throw new Error(`Retired water color overrides were retained or an active particle override was lost: ${JSON.stringify(state)}`);
     }
-    if (state.enabled !== fullCatalog || await enabledChoices() !== fullCatalog
+    if (state.enabled !== fullCatalog || await enabledChoices() !== fullChoiceSet
         || !Catalog.MODES.includes(state.selected) || state.rotation !== rotation || state.scheme !== scheme) {
       throw new Error(`Stale preferences did not restore the full catalog while preserving appearance and timing: ${JSON.stringify({ saved, state })}`);
     }
@@ -243,11 +246,11 @@ try {
         transition: document.body.dataset.transitionFrom,
         canvas: getComputedStyle(document.querySelector("#simulation")).display,
         hasLegend: !document.querySelector("#simulation-legend").hidden,
-        hasTelemetry: !document.querySelector("#telemetry").hidden
+        hasProgress: getComputedStyle(document.querySelector(".progress-track")).display !== "none"
       };
     });
     if (plain.text !== text || !plain.withinScreen || plain.mode || plain.bucket || plain.transition
-      || plain.canvas !== "none" || plain.hasLegend || plain.hasTelemetry) {
+      || plain.canvas !== "none" || plain.hasLegend || plain.hasProgress) {
       throw new Error(`The standalone clock did not keep the correct visible time: ${JSON.stringify(plain)}`);
     }
   }
@@ -258,7 +261,7 @@ try {
   await thermal.click();
   await page.waitForFunction(() => document.body.classList.contains("is-clock-only"));
   await selectAll.click();
-  if (await enabledChoices() !== fullCatalog
+  if (await enabledChoices() !== fullChoiceSet
       || await selectedCount.textContent() !== `${Catalog.MODES.length} of ${Catalog.MODES.length} selected`) {
     throw new Error("Select all did not restore the full group");
   }
@@ -266,7 +269,7 @@ try {
   await selectNone.click();
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForFunction(() => document.body.dataset.playbackReady === "true");
-  if (await enabledChoices() !== fullCatalog || await page.getAttribute("body", "data-color-scheme") !== "plum") {
+  if (await enabledChoices() !== fullChoiceSet || await page.getAttribute("body", "data-color-scheme") !== "plum") {
     throw new Error("Relaunch from clock-only mode did not restore the full catalog and saved palette");
   }
 

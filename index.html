@@ -14,30 +14,18 @@
     <canvas id="foreground" aria-hidden="true"></canvas>
     <canvas id="transition" aria-hidden="true"></canvas>
 
-    <header class="identity" aria-live="polite">
-      <span class="brand">TEMPUS AGIT</span>
-      <span class="hairline"></span>
-      <span id="mode-name">STRUCTURAL MECHANICS</span>
-      <span class="hairline"></span>
-      <time id="clock" class="compact-clock">00 00</time>
-    </header>
+    <time id="clock">00 00</time>
 
     <footer class="playback-footer">
-      <div class="playback-status">
-        <section id="telemetry" class="telemetry" aria-live="polite">
-          <div class="progress-track"><span id="progress-bar"></span></div>
-          <div class="telemetry-row">
-            <span id="phase-label">LOAD 0%</span>
-            <span id="elapsed-label">00 s / 60 s</span>
-          </div>
-        </section>
-        <p id="fullscreen-hint" class="fullscreen-hint" hidden>ESC to exit full screen</p>
-      </div>
+      <p id="fullscreen-hint" class="fullscreen-hint" hidden>ESC to exit full screen</p>
       <div class="playback-key">
         <div id="technical-readout" class="technical-readout" hidden></div>
         <figure id="simulation-legend" class="simulation-legend" hidden></figure>
       </div>
     </footer>
+
+    <div class="progress-track" role="progressbar" aria-label="Experiment time"
+      aria-valuemin="0" aria-valuemax="60" aria-valuenow="0"><span id="progress-bar"></span></div>
 
     <button id="settings-toggle" class="settings-toggle" type="button" aria-label="Open settings" aria-expanded="false">•••</button>
 
@@ -85,8 +73,11 @@
   </main>
   <script src="src/modes.js"></script>
   <script src="src/core.js"></script>
+  <script src="src/gray-scott-wasm.js"></script>
+  <script src="src/gray-scott-kernel.js"></script>
   <script src="src/numeral-curves.js"></script>
   <script src="src/numeral-geometry.js"></script>
+  <script src="src/numeral-snake.js"></script>
   <script src="src/numeral-voxels.js"></script>
   <script src="src/force-arrows.js"></script>
   <script src="src/coupled-motion.js"></script>
@@ -96,6 +87,7 @@
   <script src="src/foam.js"></script>
   <script src="src/solidification.js"></script>
   <script src="src/soft-structures.js"></script>
+  <script src="src/plastic-press.js"></script>
   <script src="src/simulations.js"></script>
   <script src="src/smooth-contours.js"></script>
   <script src="src/transitions.js"></script>
