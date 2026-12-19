@@ -768,22 +768,23 @@ try {
   const magneticStart = await visit("magneticfield", 0, "12:08");
   const magneticQuarter = await visit("magneticfield", 0.25, "12:08");
   const magneticHalf = await visit("magneticfield", 0.5, "12:08");
+  const magneticThreeQuarter = await visit("magneticfield", 0.75, "12:08");
   const magneticEnd = await visit("magneticfield", 1, "12:08");
-  const magneticStates = [magneticStart, magneticQuarter, magneticHalf, magneticEnd];
+  const magneticStates = [magneticStart, magneticQuarter, magneticHalf, magneticThreeQuarter, magneticEnd];
   if (magneticStates.some(state => state?.solver !== "magnetic-scalar-potential-poisson"
       || state.solverBackend !== "rust-wasm"
       || Math.abs(state.netMagneticCharge) > 1e-8
       || state.meanLaplaceResidual > 1e-4
       || state.maximumStrayField <= 0
       || state.meanNearField <= state.meanFarField
-      || state.fieldLineCount < 8 || state.northToSouthLineCount < 3
+      || state.fieldLineCount < 28 || state.upperFieldLineCount < 8 || state.northToSouthLineCount < 3
       || state.digitPoles.length !== 4
       || state.digitPoles.some(({ north, south }) => north <= 0 || Math.abs(north - south) > 1e-6))) {
-    throw new Error(`Each numeral must have equal rotating poles and a source-free exterior: ${JSON.stringify(magneticStates)}`);
+    throw new Error(`Rotating poles must keep each numeral balanced and trace lines across the upper field: ${JSON.stringify(magneticStates)}`);
   }
   const momentDistance = (a, b) => Math.hypot(a.sourceMomentX - b.sourceMomentX, a.sourceMomentY - b.sourceMomentY);
   if (magneticStart.poleTurn !== 0 || magneticQuarter.poleTurn !== 0.25
-    || magneticHalf.poleTurn !== 0.5 || magneticEnd.poleTurn !== 0
+    || magneticHalf.poleTurn !== 0.5 || magneticThreeQuarter.poleTurn !== 0.75 || magneticEnd.poleTurn !== 0
     || momentDistance(magneticStart, magneticQuarter) < 10
     || Math.hypot(magneticStart.sourceMomentX + magneticHalf.sourceMomentX,
       magneticStart.sourceMomentY + magneticHalf.sourceMomentY) > 1e-8
@@ -805,10 +806,11 @@ try {
   const magneticReplay = await captureMagnetic(23.123);
   if (momentDistance(magneticForward, magneticBack) < 10
     || momentDistance(magneticForward, magneticReplay) > 1e-8
-    || magneticForward.fieldLineCount !== magneticReplay.fieldLineCount) {
+    || magneticForward.fieldLineCount !== magneticReplay.fieldLineCount
+    || magneticForward.upperFieldLineCount !== magneticReplay.upperFieldLineCount) {
     throw new Error("The magnetic field must replay the same solution after a backward seek");
   }
-  console.log("magneticfield", JSON.stringify({ magneticStart, magneticQuarter, magneticHalf, magneticEnd }));
+  console.log("magneticfield", JSON.stringify(magneticStates));
 
   const fractureRest = await visit("fracture", 0);
   const fracture = await visit("fracture", 0.99, "14:48");

@@ -109,7 +109,7 @@
       const slot = mask.slotAt((left + right) * 0.5);
       return {
         edges, perimeter, slot, phase: origin / perimeter + slot / 12,
-        seedCount: Math.max(2, Math.round(perimeter / (mask.pitch * 0.65)))
+        seedCount: Math.max(2, Math.round(perimeter / (mask.pitch * 0.52)))
       };
     }).filter(loop => loop.edges.length > 0);
   }
@@ -334,11 +334,11 @@
     return { x: xField, y: yField, potential: above + ty * (below - above), magnitude: Math.hypot(xField, yField) };
   }
 
-  function traceExternalField(field, seed, inside) {
+  function traceExternalField(field, seed, inside, direction = 1) {
     const points = [{ x: seed.x, y: seed.y }];
     let x = seed.x;
     let y = seed.y;
-    const step = Math.min(field.cellWidth, field.cellHeight) * 0.42;
+    const step = direction * field.cell * 0.42;
     const minimum = field.referenceField * 2e-4;
     let sample = sampleExternalField(field, x, y);
     const endAtWall = (tipX, tipY) => {
@@ -363,7 +363,7 @@
       const nextY = y + middle.y / middle.magnitude * step;
       if (inside(nextX, nextY)) return endAtWall(nextX, nextY);
       const next = sampleExternalField(field, nextX, nextY);
-      if (!next || next.potential >= sample.potential) break;
+      if (!next || direction * (next.potential - sample.potential) >= 0) break;
       x = nextX;
       y = nextY;
       sample = next;
@@ -396,9 +396,52 @@
     return pole;
   }
 
-  function paintFieldLines(ctx, field, patches, inside, colors) {
+  function paintFieldLines(ctx, field, patches, inside, bounds, colors) {
+    const upperY = bounds.top * 0.48;
+    const left = Math.max(field.cellWidth, bounds.left - bounds.width * 0.12);
+    const right = Math.min(field.cellWidth * (field.columns - 1), bounds.right + bounds.width * 0.12);
+    const upperSpacing = Math.max(field.cellWidth * 4, (right - left) / 12);
+    const clearance = upperSpacing * 0.34;
+    const fadeDistance = upperSpacing * 0.18;
+    const coverageRadius = clearance + fadeDistance;
+    const upperPoints = [];
     let fieldLineCount = 0;
     let northToSouthLineCount = 0;
+    let upperFieldLineCount = 0;
+    ctx.strokeStyle = colors.paper;
+    ctx.lineWidth = 0.85;
+
+    function paintLine(points, from, to, visibility = 1) {
+      if (points.length < 4) return;
+      fieldLineCount++;
+      if (from > 0 && to < 0) northToSouthLineCount++;
+      const opacity = visibility * Math.min(1, (points.length - 1) / 18);
+      let reachesUpperBand = false;
+      ctx.globalAlpha = opacity * 0.44;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (const point of points) {
+        if (Math.abs(point.y - upperY) < coverageRadius) {
+          upperPoints.push(point);
+          reachesUpperBand = true;
+        }
+        ctx.lineTo(point.x, point.y);
+      }
+      ctx.stroke();
+      if (reachesUpperBand) upperFieldLineCount++;
+
+      const mid = Math.floor(points.length * 0.45);
+      const tip = points[mid];
+      const next = points[mid + 1];
+      const angle = Math.atan2(next.y - tip.y, next.x - tip.x);
+      ctx.globalAlpha = opacity * 0.64;
+      ctx.beginPath();
+      ctx.moveTo(tip.x - 4 * Math.cos(angle - 0.55), tip.y - 4 * Math.sin(angle - 0.55));
+      ctx.lineTo(tip.x, tip.y);
+      ctx.lineTo(tip.x - 4 * Math.cos(angle + 0.55), tip.y - 4 * Math.sin(angle + 0.55));
+      ctx.stroke();
+    }
+
     for (const { loop, north } of patches) {
       const spacing = loop.perimeter * 0.5 / loop.seedCount;
       let distance = spacing * 0.5;
@@ -413,33 +456,28 @@
           const sample = sampleExternalField(field, seed.x, seed.y);
           if (!sample || sample.x * nx + sample.y * ny <= 0) continue;
           const { points, wall } = traceExternalField(field, seed, inside);
-          if (points.length < 3) continue;
-          if (wallPole(patches, wall) < 0) northToSouthLineCount++;
-          fieldLineCount++;
-          const opacity = Math.min(1, (points.length - 1) / 18);
-          ctx.strokeStyle = colors.paper;
-          ctx.globalAlpha = opacity * 0.44;
-          ctx.lineWidth = 0.85;
-          ctx.beginPath();
-          ctx.moveTo(edge.x, edge.y);
-          for (const point of points) ctx.lineTo(point.x, point.y);
-          ctx.stroke();
-
-          const mid = Math.floor(points.length * 0.45);
-          const tip = points[mid];
-          const next = points[mid + 1];
-          const direction = Math.atan2(next.y - tip.y, next.x - tip.x);
-          ctx.globalAlpha = opacity * 0.64;
-          ctx.beginPath();
-          ctx.moveTo(tip.x - 4 * Math.cos(direction - 0.55), tip.y - 4 * Math.sin(direction - 0.55));
-          ctx.lineTo(tip.x, tip.y);
-          ctx.lineTo(tip.x - 4 * Math.cos(direction + 0.55), tip.y - 4 * Math.sin(direction + 0.55));
-          ctx.stroke();
+          points.unshift(edge);
+          paintLine(points, 1, wallPole(patches, wall));
         }
         start += length;
       }
     }
-    return { fieldLineCount, northToSouthLineCount };
+
+    // Sample open space above the digits as well. Trace both directions so
+    // upper lines can reach either pole as the patches rotate.
+    for (let x = left + upperSpacing * 0.5; x < right; x += upperSpacing) {
+      const seed = { x, y: upperY };
+      if (inside(x, upperY)) continue;
+      const nearestSquared = upperPoints.reduce((nearest, point) => Math.min(nearest,
+        (point.x - x) ** 2 + (point.y - upperY) ** 2), coverageRadius ** 2);
+      const visibility = (Math.sqrt(nearestSquared) - clearance) / fadeDistance;
+      if (visibility <= 0) continue;
+      const backward = traceExternalField(field, seed, inside, -1);
+      const forward = traceExternalField(field, seed, inside);
+      paintLine(backward.points.reverse().concat(forward.points.slice(1)),
+        wallPole(patches, backward.wall), wallPole(patches, forward.wall), visibility);
+    }
+    return { fieldLineCount, northToSouthLineCount, upperFieldLineCount };
   }
 
   function drawMagneticField(env, colors) {
@@ -467,7 +505,7 @@
     ctx.save();
     root.NumeralGeometry.clip(ctx, boundaryMask, w, h, true);
     root.NumeralGeometry.paintConformingRaster(ctx, field.layer, field.mesh, w, h);
-    const lines = paintFieldLines(ctx, field, patches, boundaryMask.contains, colors);
+    const lines = paintFieldLines(ctx, field, patches, boundaryMask.contains, mask.bounds, colors);
     ctx.restore();
     ctx.globalAlpha = 0.19;
     root.NumeralGeometry.paintConformingCells(ctx, field.mesh, () => colors.rampNeutral);
