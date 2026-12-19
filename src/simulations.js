@@ -1873,6 +1873,28 @@
     return `GRAY–SCOTT TURING PATTERN · ${state.regime.name} REGIME · TWO DIFFUSING MORPHOGENS · NO-FLUX CURVED BOUNDARY\nDᵤ ${state.diffusionU.toFixed(2)} · Dᵥ ${state.diffusionV.toFixed(2)} · F ${state.regime.feed.toFixed(4)} · k ${state.regime.kill.toFixed(4)} · t ${(progress * 60).toFixed(1)} s · PATTERNED ${(patternCellCount / Math.max(1, activeCellCount) * 100).toFixed(1)} %`;
   }
 
+  const turingPaletteBins = 2048;
+  const turingPaletteSplit = 0.42;
+  let turingPaletteKey, turingPalette;
+  function turingFieldColors() {
+    const { rampLow, rampNeutral, rampHigh } = COLORS;
+    const key = [rampLow, rampNeutral, rampHigh].join();
+    if (key === turingPaletteKey) return turingPalette;
+    const bytes = new Uint8ClampedArray(turingPaletteBins * 8);
+    for (let i = 0; i < turingPaletteBins; i++) {
+      const fraction = i / (turingPaletteBins - 1);
+      const low = turingPaletteSplit * fraction;
+      const high = turingPaletteSplit + (1 - turingPaletteSplit) * fraction;
+      bytes.set([...mixRgb(rampLow, rampNeutral, Core.smoothstep(0.025, 0.46, low)),
+        255 * (0.035 + low * 0.36)], 4 * i);
+      bytes.set([...mixRgb(rampNeutral, rampHigh, Core.smoothstep(0.42, 0.94, high)),
+        255 * (0.14 + high * 0.72)], 4 * (i + turingPaletteBins));
+    }
+    turingPalette = new Uint32Array(bytes.buffer);
+    turingPaletteKey = key;
+    return turingPalette;
+  }
+
   function drawTuringField(env) {
     const { ctx, w, h, progress, mask, seed } = env;
     prepareScene(env, "turingfield");
@@ -1883,34 +1905,36 @@
       rim: env.sharedRim ? COLORS.outline : null
     });
     const layer = fieldLayer(state, "turingfield");
+    layer.image ??= layer.context.createImageData(state.columns, state.rows);
+    const pixels = layer.pixels ??= new Uint32Array(layer.image.data.buffer);
+    const palette = turingFieldColors();
     let activatorSum = 0;
     let activatorSquareSum = 0;
     let activeCellCount = 0;
     let patternCellCount = 0;
     let boundaryPatternCellCount = 0;
-    for (let y = 0; y < state.rows; y += 1) {
-      for (let x = 0; x < state.columns; x += 1) {
-        const index = y * state.columns + x;
-        if (!state.active[index]) continue;
-        const activator = Core.clamp(state.v[index] / 0.38);
-        const depletion = Core.clamp((1 - state.u[index]) / 0.72);
-        const structure = Core.clamp(Math.max(activator, depletion * 0.82));
-        activatorSum += state.v[index];
-        activatorSquareSum += state.v[index] * state.v[index];
-        activeCellCount += 1;
-        if (state.v[index] > 0.075) {
-          patternCellCount += 1;
-          if (state.mesh.boundary[index]) boundaryPatternCellCount += 1;
-        }
-        if (structure < 0.025) continue;
-        layer.context.fillStyle = structure > 0.42
-          ? mixColor(COLORS.rampNeutral, COLORS.rampHigh,
-            Core.smoothstep(0.42, 0.94, structure), 0.14 + structure * 0.72)
-          : mixColor(COLORS.rampLow, COLORS.rampNeutral,
-            Core.smoothstep(0.025, 0.46, structure), 0.035 + structure * 0.36);
-        layer.context.fillRect(x, y, 1, 1);
+    for (let i = 0; i < pixels.length; i++) {
+      pixels[i] = 0;
+      if (!state.active[i]) continue;
+      const v = state.v[i];
+      const activator = Core.clamp(v / 0.38);
+      const depletion = Core.clamp((1 - state.u[i]) / 0.72);
+      const structure = Math.max(activator, depletion * 0.82);
+      activatorSum += v;
+      activatorSquareSum += v * v;
+      activeCellCount++;
+      if (v > 0.075) {
+        patternCellCount++;
+        if (state.mesh.boundary[i]) boundaryPatternCellCount++;
       }
+      if (structure < 0.025) continue;
+      const high = structure > turingPaletteSplit;
+      const fraction = high ? (structure - turingPaletteSplit) / (1 - turingPaletteSplit)
+        : structure / turingPaletteSplit;
+      const index = Math.round(fraction * (turingPaletteBins - 1));
+      pixels[i] = palette[high ? turingPaletteBins + index : index];
     }
+    layer.context.putImageData(layer.image, 0, 0);
     paintFieldLayer(ctx, layer, w, h, state.mesh, true);
     if (!env.sharedRim) strokeNumeralBoundary(ctx, mask, w, h, rgba(COLORS.outline, 0.78), 0.9);
     const activatorMean = activatorSum / Math.max(1, activeCellCount);

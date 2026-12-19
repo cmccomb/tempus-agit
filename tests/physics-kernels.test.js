@@ -123,6 +123,31 @@ test("the Rust/WASM sparse solver matches a known soft-structure equilibrium", (
   assert.equal(Kernels.counters.softSolves, before + 1);
 });
 
+test("soft equilibria update the cohesive stiffness as an interface damages", () => {
+  const stiffness = {
+    offsets: Uint32Array.from([0, 1, 2, 3, 4]),
+    columns: Uint32Array.from([0, 1, 2, 3]),
+    values: Float64Array.from([4, 4, 3, 3]),
+    diagonal: Float64Array.from([4, 4, 3, 3])
+  };
+  const displacement = new Float64Array(4);
+  const solver = Kernels.createSoftSolver(
+    stiffness, [{ upper: 0, lower: 1, stiffness: 10 }],
+    Uint8Array.from([0, 1, 0, 0]), Float64Array.from([0, 2, 0, 0]), new Float64Array(4)
+  );
+  try {
+    for (const [damage, load] of [[0, 1], [0.3, 0.6], [1, 1]]) {
+      solver.begin(displacement, [damage], load, 50);
+      while (!solver.iterate(1)) { /* exercise the resume path */ }
+      const spring = 10 * (1 - damage);
+      assert.equal(displacement[1], 2 * load);
+      assert.ok(Math.abs(displacement[3] - 2 * load * spring / (3 + spring)) < 1e-10);
+    }
+  } finally {
+    solver.dispose();
+  }
+});
+
 test("the Rust/WASM external D2Q9 kernel matches the JavaScript solver at oblique open boundaries", () => {
   const columns = 12;
   const rows = 8;

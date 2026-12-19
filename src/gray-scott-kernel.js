@@ -127,6 +127,7 @@
     const lower = u32(links.length);
     const linkStiffness = f64(links.length);
     const damage = f64(links.length);
+    const activeStiffness = f64(links.length);
     const fixed = u8(size);
     const prescribedBuffer = f64(size);
     const forceBuffer = f64(size);
@@ -136,7 +137,7 @@
     const inverse = f64(size);
     const product = f64(size);
     const stats = f64(4);
-    const buffers = [offsets, columns, values, diagonal, upper, lower, linkStiffness, damage,
+    const buffers = [offsets, columns, values, diagonal, upper, lower, linkStiffness, damage, activeStiffness,
       fixed, prescribedBuffer, forceBuffer, displacement, residual, direction, inverse, product, stats];
     offsets.view().set(stiffness.offsets);
     columns.view().set(stiffness.columns);
@@ -162,7 +163,7 @@
         damage.view().set(linkDamage);
         wasm.soft_cg_begin(
           offsets.pointer, columns.pointer, values.pointer, values.length, diagonal.pointer,
-          upper.pointer, lower.pointer, linkStiffness.pointer, damage.pointer, links.length,
+          upper.pointer, lower.pointer, linkStiffness.pointer, damage.pointer, activeStiffness.pointer, links.length,
           fixed.pointer, prescribedBuffer.pointer, forceBuffer.pointer,
           displacement.pointer, residual.pointer, direction.pointer, inverse.pointer, product.pointer,
           stats.pointer, size, load
@@ -174,7 +175,7 @@
         const before = stats.view()[3];
         const done = Boolean(wasm.soft_cg_iterate(
           offsets.pointer, columns.pointer, values.pointer, values.length,
-          upper.pointer, lower.pointer, linkStiffness.pointer, damage.pointer, links.length,
+          upper.pointer, lower.pointer, activeStiffness.pointer, links.length,
           fixed.pointer, displacement.pointer, residual.pointer, direction.pointer, inverse.pointer,
           product.pointer, stats.pointer, size, maximumIterations, chunk
         ));
@@ -497,75 +498,79 @@
     }
   }
 
-  function createPressContacts(bodies) {
-    if (!wasm?.press_contacts || !wasm.press_pack || !bodies.length) return null;
-    const count = bodies.length;
-    const offsets = u32(2 * (count + 1));
-    const values = f64(count * 6);
-    const capacity = count * 4 + count * (count - 1);
-    const contacts = f64(capacity * 8);
-    const points = f64(bodies.reduce((sum, body) => sum + body.skin.points.length, 0) * 2);
-    const edgeIndices = u32(bodies.reduce((sum, body) => sum + body.skin.edges.length, 0) * 2);
-    const apparatus = f64(4);
-    const indices = offsets.view();
-    const skin = points.view();
-    const edges = edgeIndices.view();
-    let at = 0, edge = 0;
-    bodies.forEach((body, i) => {
-      indices[2 * i] = at;
-      indices[2 * i + 1] = edge;
-      for (const point of body.skin.points) {
-        skin[at * 2] = point.x;
-        skin[at * 2 + 1] = point.y;
-        at++;
+  function createPressSolver(state, friction) {
+    if (!wasm?.press_solver_create || !state.bodies.length || !state.nodes.length) return null;
+    const nodeCount = state.nodes.length, bodyCount = state.bodies.length;
+    const edgeCount = state.constraints.length, faceCount = state.elements.length;
+    const x = f64(nodeCount), y = f64(nodeCount);
+    const inverse = f64(nodeCount), edgeNodes = u32(2 * edgeCount);
+    const compliance = f64(edgeCount), faceNodes = u32(3 * faceCount), areas = f64(faceCount);
+    const ids = u32(state.bodies.reduce((count, body) => count + body.ids.length, 0));
+    const skin = u32(2 * state.bodies.reduce((count, body) => count + body.skin.length, 0));
+    const nodeOffsets = u32(bodyCount + 1), skinOffsets = u32(bodyCount + 1);
+    const setup = [inverse, edgeNodes, compliance, faceNodes, areas, ids, skin, nodeOffsets, skinOffsets];
+    let solver;
+    try {
+      x.view().set(state.nodes.map(node => node.x));
+      y.view().set(state.nodes.map(node => node.y));
+      inverse.view().set(state.inverseMass);
+      edgeNodes.view().set(state.constraints.flatMap(({ a, b }) => [a, b]));
+      compliance.view().set(state.constraints.map(edge => edge.compliance));
+      faceNodes.view().set(state.elements.flatMap(({ a, b, c }) => [a, b, c]));
+      areas.view().set(state.elements.map(element => element.area));
+      const nodes = ids.view(), contours = skin.view();
+      const nodeStarts = nodeOffsets.view(), skinStarts = skinOffsets.view();
+      let node = 0, edge = 0;
+      for (const [i, body] of state.bodies.entries()) {
+        nodeStarts[i] = node;
+        skinStarts[i] = edge;
+        nodes.set(body.ids, node);
+        node += body.ids.length;
+        for (const { a, b } of body.skin) {
+          contours[2 * edge] = a;
+          contours[2 * edge + 1] = b;
+          edge++;
+        }
       }
-      for (const [from, to] of body.skin.edges) {
-        edges[2 * edge] = from;
-        edges[2 * edge + 1] = to;
-        edge++;
-      }
-    });
-    indices[2 * count] = at;
-    indices[2 * count + 1] = edge;
-    const kinds = ["left", "right", "floor", "roof", "digit"];
-    const importPose = list => {
-      const rows = values.view();
-      list.forEach(({ x, y, angle, inverseMass, inverseInertia, foldPhase }, i) => {
-        rows.set([x, y, angle, inverseMass, inverseInertia, foldPhase], i * 6);
-      });
-    };
-    const exportContacts = (list, active) => {
-      const poses = values.view();
-      list.forEach((body, i) => {
-        body.x = poses[i * 6];
-        body.y = poses[i * 6 + 1];
-        body.angle = poses[i * 6 + 2];
-      });
-      const rows = contacts.view();
-      return Array.from({ length: active }, (_, i) => {
-        const j = i * 8;
-        return { a: list[rows[j]], b: list[rows[j + 1]] ?? null, kind: kinds[rows[j + 2]],
-          x: rows[j + 3], y: rows[j + 4], nx: rows[j + 5], ny: rows[j + 6], depth: rows[j + 7] };
-      });
-    };
+      nodeStarts[bodyCount] = node;
+      skinStarts[bodyCount] = edge;
+      solver = wasm.press_solver_create(x.pointer, y.pointer, inverse.pointer, nodeCount,
+        edgeNodes.pointer, compliance.pointer, edgeCount, faceNodes.pointer, areas.pointer, faceCount,
+        ids.pointer, nodeOffsets.pointer, skin.pointer, skinOffsets.pointer, bodyCount,
+        state.spacing, friction, state.center, state.roof, state.floor);
+    } catch (error) {
+      disposeAll([x, y]);
+      throw error;
+    } finally {
+      disposeAll(setup);
+    }
+    const lengths = f64(edgeCount);
+    const stride = bodyCount + 2;
+    const reactions = f64(2 * stride);
     return {
       backend: "rust-wasm",
-      relax(state, width, strain, iterations) {
-        importPose(state.bodies);
-        const active = wasm.press_contacts(values.pointer, count, points.pointer, edgeIndices.pointer, offsets.pointer,
-          contacts.pointer, capacity, state.center - width / 2, state.center + width / 2,
-          state.floor, state.roof, state.height, strain.totalStrain, strain.plasticStrain, strain.elasticStrain, iterations);
-        return exportContacts(state.bodies, active);
+      step(state, width, iterations, walls) {
+        x.view().set(state.x);
+        y.view().set(state.y);
+        const rest = lengths.view();
+        for (let i = 0; i < edgeCount; i++) rest[i] = state.constraints[i].restLength;
+        wasm.press_solver_step(solver, x.pointer, y.pointer, lengths.pointer, reactions.pointer, width, iterations);
+        state.x.set(x.view());
+        state.y.set(y.view());
+        const totals = reactions.view();
+        for (const [side, wall] of walls.entries()) {
+          const start = side * stride;
+          wall.reaction = totals[start];
+          wall.moment = totals[start + 1];
+          for (let i = start + 2; i < start + stride && totals[i] >= 0; i++) wall.body.add(totals[i]);
+        }
       },
-      pack(state, list, strain) {
-        importPose(list);
-        apparatus.view().set([state.center, state.floor, state.roof, state.height * 0.004]);
-        const active = wasm.press_pack(values.pointer, count, points.pointer, edgeIndices.pointer, offsets.pointer,
-          contacts.pointer, capacity, apparatus.pointer, state.height, strain.totalStrain,
-          strain.plasticStrain, strain.elasticStrain);
-        return exportContacts(list, active);
-      },
-      dispose() { disposeAll([offsets, values, contacts, points, edgeIndices, apparatus]); }
+      dispose() {
+        if (!solver) return;
+        wasm.press_solver_dispose(solver);
+        solver = 0;
+        disposeAll([x, y, lengths, reactions]);
+      }
     };
   }
 
@@ -882,7 +887,7 @@
     createWaveSolver,
     createReactionSolver,
     solveElectricField,
-    createPressContacts,
+    createPressSolver,
     createGrainSolver,
     createFoamSolver,
     growSolidification,

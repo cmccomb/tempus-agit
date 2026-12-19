@@ -218,28 +218,32 @@ pub unsafe extern "C" fn gray_scott_advance(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn soft_multiply(
+fn soft_multiply<const FREE_ROWS_ONLY: bool>(
     offsets: &[u32],
     columns: &[u32],
     values: &[f64],
     link_upper: &[u32],
     link_lower: &[u32],
-    link_stiffness: &[f64],
-    link_damage: &[f64],
+    stiffness: &[f64],
+    dofs: &[u8],
     input: &[f64],
     output: &mut [f64],
 ) {
-    for row in 0..input.len() {
-        let mut result = 0.0;
-        for cursor in offsets[row] as usize..offsets[row + 1] as usize {
-            result += values[cursor] * input[columns[cursor] as usize];
+    for (row, result) in output.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        // CG operates on free rows. Prescribed values only enter the initial
+        // residual, so fixed rows can be omitted from every subsequent product.
+        if !FREE_ROWS_ONLY || dofs[row] == 0 {
+            let range = offsets[row] as usize..offsets[row + 1] as usize;
+            for (&value, &column) in values[range.clone()].iter().zip(&columns[range]) {
+                sum += value * input[column as usize];
+            }
         }
-        output[row] = result;
+        *result = sum;
     }
-    for link in 0..link_upper.len() {
-        let upper = 2 * link_upper[link] as usize;
-        let lower = 2 * link_lower[link] as usize;
-        let stiffness = link_stiffness[link] * (1.0 - link_damage[link]);
+    for ((&upper, &lower), &stiffness) in link_upper.iter().zip(link_lower).zip(stiffness) {
+        let upper = 2 * upper as usize;
+        let lower = 2 * lower as usize;
         let traction_x = stiffness * 0.45 * (input[lower] - input[upper]);
         let traction_y = stiffness * (input[lower + 1] - input[upper + 1]);
         output[upper] -= traction_x;
@@ -269,6 +273,7 @@ pub unsafe extern "C" fn soft_cg_begin(
     link_lower_pointer: *const u32,
     link_stiffness_pointer: *const f64,
     link_damage_pointer: *const f64,
+    active_stiffness_pointer: *mut f64,
     link_count: usize,
     dofs_pointer: *const u8,
     prescribed_pointer: *const f64,
@@ -293,6 +298,7 @@ pub unsafe extern "C" fn soft_cg_begin(
     let link_lower = unsafe { slice::from_raw_parts(link_lower_pointer, link_count) };
     let link_stiffness = unsafe { slice::from_raw_parts(link_stiffness_pointer, link_count) };
     let link_damage = unsafe { slice::from_raw_parts(link_damage_pointer, link_count) };
+    let active_stiffness = unsafe { slice::from_raw_parts_mut(active_stiffness_pointer, link_count) };
     let dofs = unsafe { slice::from_raw_parts(dofs_pointer, size) };
     let prescribed = unsafe { slice::from_raw_parts(prescribed_pointer, size) };
     let force = unsafe { slice::from_raw_parts(force_pointer, size) };
@@ -311,19 +317,20 @@ pub unsafe extern "C" fn soft_cg_begin(
     }
     for link in 0..link_count {
         let stiffness = link_stiffness[link] * (1.0 - link_damage[link]);
+        active_stiffness[link] = stiffness;
         for node in [link_upper[link] as usize, link_lower[link] as usize] {
             inverse[2 * node] += stiffness * 0.45;
             inverse[2 * node + 1] += stiffness;
         }
     }
-    soft_multiply(
+    soft_multiply::<false>(
         offsets,
         columns,
         values,
         link_upper,
         link_lower,
-        link_stiffness,
-        link_damage,
+        active_stiffness,
+        dofs,
         u,
         product,
     );
@@ -364,8 +371,7 @@ pub unsafe extern "C" fn soft_cg_iterate(
     nonzero_count: usize,
     link_upper_pointer: *const u32,
     link_lower_pointer: *const u32,
-    link_stiffness_pointer: *const f64,
-    link_damage_pointer: *const f64,
+    active_stiffness_pointer: *const f64,
     link_count: usize,
     dofs_pointer: *const u8,
     u_pointer: *mut f64,
@@ -386,8 +392,7 @@ pub unsafe extern "C" fn soft_cg_iterate(
     let values = unsafe { slice::from_raw_parts(values_pointer, nonzero_count) };
     let link_upper = unsafe { slice::from_raw_parts(link_upper_pointer, link_count) };
     let link_lower = unsafe { slice::from_raw_parts(link_lower_pointer, link_count) };
-    let link_stiffness = unsafe { slice::from_raw_parts(link_stiffness_pointer, link_count) };
-    let link_damage = unsafe { slice::from_raw_parts(link_damage_pointer, link_count) };
+    let active_stiffness = unsafe { slice::from_raw_parts(active_stiffness_pointer, link_count) };
     let dofs = unsafe { slice::from_raw_parts(dofs_pointer, size) };
     let u = unsafe { slice::from_raw_parts_mut(u_pointer, size) };
     let residual = unsafe { slice::from_raw_parts_mut(residual_pointer, size) };
@@ -401,14 +406,14 @@ pub unsafe extern "C" fn soft_cg_iterate(
     let mut iteration = stats[3] as usize;
     let stop = usize::min(maximum_iterations, iteration + chunk_iterations);
     while iteration < stop && norm > tolerance {
-        soft_multiply(
+        soft_multiply::<true>(
             offsets,
             columns,
             values,
             link_upper,
             link_lower,
-            link_stiffness,
-            link_damage,
+            active_stiffness,
+            dofs,
             direction,
             product,
         );

@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+require("../src/gray-scott-wasm.js");
+const Kernels = require("../src/gray-scott-kernel.js");
 const Press = require("../src/plastic-press.js");
 require("../src/numeral-curves");
 require("../src/numeral-geometry");
@@ -96,8 +98,23 @@ test("the 11:11 glyphs remain separate through a 30% stroke and release", () => 
   const bounds = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
   bounds.width = bounds.right - bounds.left;
   bounds.height = bounds.bottom - bounds.top;
-  const state = Press.create({ contours, bounds }, bounds.height / 32);
+  const mask = { contours, bounds };
+  const spacing = bounds.height / 32;
+  const state = Press.create(mask, spacing, Kernels);
+  const reference = Press.create(mask, spacing, null);
+  assert.equal(state.solver?.backend, "rust-wasm");
   const peak = Press.frameAt(state, 0.62), released = Press.frameAt(state, 1);
+  Press.frameAt(reference, 1);
+  for (const [step, pose] of state.frames.entries()) {
+    const expected = reference.frames[step];
+    assert.ok(pose.x.every((x, id) => Math.abs(x - expected.x[id]) < 1e-7
+      && Math.abs(pose.y[id] - expected.y[id]) < 1e-7), `Rust and JS positions at step ${step}`);
+    assert.ok(Math.abs(pose.meanPlasticStrain - expected.meanPlasticStrain) < 1e-10,
+      `Rust and JS plastic history at step ${step}`);
+    assert.deepEqual(pose.walls.map(wall => wall.bodies), expected.walls.map(wall => wall.bodies));
+    assert.ok(pose.walls.every((wall, i) => Math.abs(wall.reaction - expected.walls[i].reaction) < 1e-6),
+      `Rust and JS platen reactions at step ${step}`);
+  }
   assert.ok(1 - peak.width / state.packing.width >= 0.299);
   assert.ok(peak.yieldingElementCount > 0);
   assert.ok(released.meanPlasticStrain >= peak.meanPlasticStrain);

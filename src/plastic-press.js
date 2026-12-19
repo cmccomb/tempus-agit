@@ -3,11 +3,12 @@
   const api = factory(
     commonJS ? require("./core.js") : root.ChronoCore,
     commonJS ? require("./soft-structures.js") : root.SoftStructures,
-    commonJS ? require("./force-arrows.js") : root.ChronoForces
+    commonJS ? require("./force-arrows.js") : root.ChronoForces,
+    commonJS ? null : root.ChronoGrayScottKernel
   );
   if (commonJS) module.exports = api;
   else root.PlasticPress = api;
-})(globalThis, function (Core, SoftStructures, Forces) {
+})(globalThis, function (Core, SoftStructures, Forces, Kernels) {
   "use strict";
 
   const STEPS = 216;
@@ -22,8 +23,10 @@
   const HARDENING = 0.25;
   const STRAIN_SCALE = 0.12;
   const scenes = new WeakMap();
+  const solverFinalizer = typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry(solver => solver.dispose()) : null;
 
-  function create(mask, spacing) {
+  function create(mask, spacing, kernels = Kernels) {
     const mesh = SoftStructures.sampleSurface(mask, spacing, 0.24);
     const { left, right, top, bottom, height } = mask.bounds;
     const x = Float64Array.from(mesh.nodes, point => point.x);
@@ -110,6 +113,8 @@
       bodies, contourLoops, boundaryIds, restArea, openWidth, closedWidth, floor, roof, packing,
       loaded: false,
       center: (left + right) * 0.5, previousX: x.slice(), previousY: y.slice(), frames: [] };
+    state.solver = solverFinalizer ? kernels?.createPressSolver?.(state, FRICTION) : null;
+    if (state.solver) solverFinalizer.register(state, state.solver);
     state.frames.push(snapshot(state, openWidth, wallContacts(), contactDigits(state, true)));
     return state;
   }
@@ -612,25 +617,8 @@
     }
   }
 
-  function solveFrame(state, step) {
-    const { x, y, previousX, previousY } = state;
-    const width = platenWidth(state, step / STEPS);
-    let referenceWidth = state.frames.at(-1).width;
-    if (state.packing && !state.loaded) {
-      placeRigidDigits(state, Math.max(width, state.packing.width));
-      if (width >= state.packing.width) {
-        state.frames.push(snapshot(state, width, wallContacts(), contactDigits(state, true)));
-        return;
-      }
-      state.loaded = true;
-      referenceWidth = state.packing.width;
-    }
-    // Warm-start from the previous contact equilibrium. These coordinates
-    // also anchor incremental friction. No velocity is carried into a new load step.
-    previousX.set(x);
-    previousY.set(y);
+  function solveReferenceStep(state, width, walls) {
     for (const edge of state.constraints) edge.multiplier = 0;
-    const walls = wallContacts();
     for (let i = 0; i < ITERATIONS; i++) {
       solveEdges(state);
       solveAreas(state);
@@ -648,6 +636,28 @@
     for (let i = 0; i < 32 && solveAreas(state, width); i++) {
       contactWalls(state, width, walls);
     }
+  }
+
+  function solveFrame(state, step) {
+    const { x, y, previousX, previousY } = state;
+    const width = platenWidth(state, step / STEPS);
+    let referenceWidth = state.frames.at(-1).width;
+    if (state.packing && !state.loaded) {
+      placeRigidDigits(state, Math.max(width, state.packing.width));
+      if (width >= state.packing.width) {
+        state.frames.push(snapshot(state, width, wallContacts(), contactDigits(state, true)));
+        return;
+      }
+      state.loaded = true;
+      referenceWidth = state.packing.width;
+    }
+    // Warm-start from the previous contact equilibrium. These coordinates
+    // also anchor incremental friction. No velocity is carried into a new load step.
+    previousX.set(x);
+    previousY.set(y);
+    const walls = wallContacts();
+    if (state.solver) state.solver.step(state, width, ITERATIONS, walls);
+    else solveReferenceStep(state, width, walls);
     // Commit the contact-feasible configuration before updating material history.
     keepElementsOriented(state, width, referenceWidth, previousX, previousY, x, y);
     projectRowContact(state, width);
@@ -800,6 +810,7 @@
     const phase = progress <= HOLD_END ? (platenContactCount ? "UNDER LOAD" : "PLATEN APPROACH")
       : platenContactCount ? "UNLOADING" : "RELEASED";
     const values = {
+      solverBackend: state.solver?.backend ?? "javascript",
       deformationModel: "quasi-static-elastoplastic-contact",
       contactModel: "unilateral-boundary-contact-with-friction",
       phase,

@@ -1,643 +1,586 @@
-use std::{f64::consts::TAU, slice};
+use std::slice;
 
-#[derive(Clone, Copy, Default)]
-struct Point {
-    x: f64,
-    y: f64,
+type Edge = [usize; 2];
+
+struct Body {
+    nodes: Vec<usize>,
+    skin: Vec<Edge>,
+    bands: Vec<Vec<Edge>>,
+    band_count: usize,
+    bounds: [f64; 4],
 }
 
-impl Point {
-    fn dot(self, other: Self) -> f64 {
-        self.x * other.x + self.y * other.y
-    }
-
-    fn from(x: f64, y: f64) -> Self {
-        Self { x, y }
-    }
-
-    fn minus(self, other: Self) -> Self {
-        Self::from(self.x - other.x, self.y - other.y)
-    }
-
-    fn length_squared(self) -> f64 {
-        self.dot(self)
-    }
-
-    fn scale(self, amount: f64) -> Self {
-        Self::from(self.x * amount, self.y * amount)
-    }
-
-    fn plus(self, other: Self) -> Self {
-        Self::from(self.x + other.x, self.y + other.y)
-    }
-
-    fn cross(self, other: Self) -> f64 {
-        self.x * other.y - self.y * other.x
-    }
+struct EdgeConstraint {
+    nodes: Edge,
+    compliance: f64,
+    multiplier: f64,
 }
 
-struct Shape {
-    center: Point,
-    sin: f64,
-    cos: f64,
-    height: f64,
-    axial: f64,
-    lateral: f64,
-    fold: f64,
-    phase: f64,
+struct AreaConstraint {
+    nodes: [usize; 3],
+    area: f64,
 }
 
-impl Shape {
-    fn transform(&self, point: Point) -> Point {
-        let rx = self.cos * point.x - self.sin * point.y;
-        let ry = self.sin * point.x + self.cos * point.y;
-        if self.fold == 0.0 {
-            return Point::from(
-                self.center.x + rx * self.axial,
-                self.center.y + ry * self.lateral,
-            );
-        }
-        // Two sequential shears leave a continuous sheet with permanent folds.
-        let angle = 1.45 * TAU * ry / self.height + self.phase;
-        let fold_x = self.fold * (angle.sin() + 0.26 * (2.0 * angle + 0.65).sin());
-        let x = rx * self.axial + fold_x;
-        let fold_y = 0.58 * self.fold * (1.12 * TAU * x / self.height - self.phase * 0.7).sin();
-        Point::from(
-            self.center.x + x,
-            self.center.y + ry * self.lateral + fold_y,
-        )
-    }
+struct Pose<'a> {
+    x: &'a mut [f64],
+    y: &'a mut [f64],
 }
 
-fn fold_amount(plastic: f64, elastic: f64, height: f64, axial_strain: f64) -> f64 {
-    let t = ((plastic + 0.32 * elastic - 0.06) / 0.38).clamp(0.0, 1.0);
-    // Plastic folds persist when elastic compression is released.
-    height * 0.17 * (1.0 - axial_strain * 0.28) * t * t * (3.0 - 2.0 * t)
+struct ContactHistory {
+    spacing: f64,
+    friction: f64,
+    rest_x: Vec<f64>,
+    rest_y: Vec<f64>,
+    previous_x: Vec<f64>,
+    previous_y: Vec<f64>,
+    inverse_mass: Vec<f64>,
 }
 
-struct Edge {
-    start: Point,
-    end: Point,
-    direction: Point,
-    length_squared: f64,
-}
-
-impl Edge {
-    fn new(start: Point, end: Point) -> Self {
-        let direction = end.minus(start);
-        Self {
-            start,
-            end,
-            direction,
-            length_squared: direction.length_squared(),
-        }
-    }
-
-    fn closest(&self, point: Point) -> Point {
-        let fraction =
-            (point.minus(self.start).dot(self.direction) / self.length_squared).clamp(0.0, 1.0);
-        self.start.plus(self.direction.scale(fraction))
-    }
+#[derive(Clone, Copy)]
+struct Chamber {
+    left: f64,
+    right: f64,
+    roof: f64,
+    floor: f64,
 }
 
 #[derive(Default)]
-struct Surface {
-    points: Vec<Point>,
-    edges: Vec<Edge>,
-    bands: Vec<Vec<usize>>,
-    band_height: f64,
-    // Left, right, floor, roof, matching the solver's wall order.
-    supports: [Point; 4],
+struct WallReaction {
+    reaction: f64,
+    moment: f64,
+    bodies: Vec<usize>,
 }
 
-impl Surface {
-    fn rebuild(
-        &mut self,
-        shape: &Shape,
-        local: &[[f64; 2]],
-        indices: &[[u32; 2]],
-        band_height: f64,
-    ) {
-        self.points.clear();
-        self.points.extend(
-            local
-                .iter()
-                .map(|&[x, y]| shape.transform(Point::from(x, y))),
-        );
-        self.supports = [self.points[0]; 4];
-        for &point in &self.points[1..] {
-            if point.x < self.supports[0].x {
-                self.supports[0] = point;
-            }
-            if point.x > self.supports[1].x {
-                self.supports[1] = point;
-            }
-            if point.y > self.supports[2].y {
-                self.supports[2] = point;
-            }
-            if point.y < self.supports[3].y {
-                self.supports[3] = point;
-            }
+pub struct PressSolver {
+    history: ContactHistory,
+    center: f64,
+    roof: f64,
+    floor: f64,
+    edges: Vec<EdgeConstraint>,
+    faces: Vec<AreaConstraint>,
+    bodies: Vec<Body>,
+    walls: [WallReaction; 2],
+}
+
+#[inline(always)]
+fn clamp(value: f64, low: f64, high: f64) -> f64 {
+    value.min(high).max(low)
+}
+
+fn solve_edges(
+    pose: &mut Pose<'_>,
+    edges: &mut [EdgeConstraint],
+    lengths: &[f64],
+    inverse: &[f64],
+) {
+    let Pose { x, y } = pose;
+    for (edge, &rest_length) in edges.iter_mut().zip(lengths) {
+        let [a, b] = edge.nodes;
+        let dx = x[b] - x[a];
+        let dy = y[b] - y[a];
+        let length = (dx * dx + dy * dy).sqrt();
+        if length < 1e-8 {
+            continue;
         }
-        self.band_height = band_height;
-        let top = self.supports[3].y;
-        let amount = ((self.supports[2].y - top) / band_height) as usize + 1;
-        self.bands.resize_with(amount, Vec::new);
-        self.bands.iter_mut().for_each(Vec::clear);
-        self.edges.clear();
-        for &[from, to] in indices {
-            let (start, end) = (self.points[from as usize], self.points[to as usize]);
-            let edge = Edge::new(start, end);
-            if edge.length_squared <= 1e-24 {
+        let change = (rest_length - length - edge.compliance * edge.multiplier)
+            / (inverse[a] + inverse[b] + edge.compliance);
+        edge.multiplier += change;
+        let dx_per_mass = change * dx / length;
+        let dy_per_mass = change * dy / length;
+        x[a] -= inverse[a] * dx_per_mass;
+        y[a] -= inverse[a] * dy_per_mass;
+        x[b] += inverse[b] * dx_per_mass;
+        y[b] += inverse[b] * dy_per_mass;
+    }
+}
+
+fn solve_areas<const MINIMUM_ONLY: bool>(
+    pose: &mut Pose<'_>,
+    faces: &[AreaConstraint],
+    inverse: &[f64],
+    chamber: Chamber,
+) -> bool {
+    let Pose { x, y } = pose;
+    let mut corrected = false;
+    for face in faces {
+        let [a, b, c] = face.nodes;
+        let area = face.area;
+        let (mut ax, mut ay) = (y[b] - y[c], x[c] - x[b]);
+        let (mut bx, mut by) = (y[c] - y[a], x[a] - x[c]);
+        let (mut cx, mut cy) = (y[a] - y[b], x[b] - x[a]);
+        let current = bx * (x[b] - x[a]) + by * (y[b] - y[a]);
+        let target = if MINIMUM_ONLY {
+            if current >= 0.16 * area {
                 continue;
             }
-            let first = ((start.y.min(end.y) - top) / band_height) as usize;
-            let last = ((start.y.max(end.y) - top) / band_height) as usize;
-            for band in &mut self.bands[first..=last] {
-                band.push(self.edges.len());
-            }
-            self.edges.push(edge);
-        }
-    }
-
-    fn span_at(&self, y: f64) -> Option<(f64, f64)> {
-        let top = self.supports[3].y;
-        if y < top || y > self.supports[2].y {
-            return None;
-        }
-        let band = ((y - top) / self.band_height) as usize;
-        let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &index in &self.bands[band] {
-            let edge = &self.edges[index];
-            let (a, b) = (edge.start, edge.end);
-            if y < a.y.min(b.y) || y > a.y.max(b.y) {
-                continue;
-            }
-            if a.y == b.y {
-                left = left.min(a.x.min(b.x));
-                right = right.max(a.x.max(b.x));
-            } else {
-                let x = a.x + edge.direction.x * (y - a.y) / edge.direction.y;
-                left = left.min(x);
-                right = right.max(x);
-            }
-        }
-        left.is_finite().then_some((left, right))
-    }
-
-    fn horizontal_contact(&self, other: &Self) -> Option<(f64, Point)> {
-        // Between adjacent vertex heights both facing edges are linear, so
-        // the widest overlap is attained at one of the vertices.
-        self.points
-            .iter()
-            .chain(&other.points)
-            .filter_map(|point| {
-                let (_, right) = self.span_at(point.y)?;
-                let (left, _) = other.span_at(point.y)?;
-                Some((right - left, Point::from(right, point.y)))
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-    }
-
-    fn broad_overlap(&self, other: &Self, padding: f64) -> bool {
-        let [left, right, bottom, top] = self.supports;
-        let [ol, or, ob, ot] = other.supports;
-        left.x <= or.x + padding
-            && ol.x <= right.x + padding
-            && top.y <= ob.y + padding
-            && ot.y <= bottom.y + padding
-    }
-
-    fn probe(&self, point: Point, tolerance: f64) -> Option<(Point, Point, f64)> {
-        let [left, right, bottom, top] = self.supports;
-        if point.x < left.x - tolerance
-            || point.x > right.x + tolerance
-            || point.y < top.y - tolerance
-            || point.y > bottom.y + tolerance
-        {
-            return None;
-        }
-        let band = ((point.y - top.y) / self.band_height).floor() as isize;
-        let mut inside = false;
-        if let Some(edges) = self.bands.get(band as usize) {
-            for &index in edges {
-                let edge = &self.edges[index];
-                let from = edge.start;
-                let to_y = edge.end.y;
-                if (from.y > point.y) != (to_y > point.y)
-                    && point.x < from.x + (point.y - from.y) * edge.direction.x / edge.direction.y
-                {
-                    inside = !inside;
+            // Match the reference's wall-aware signed-area correction.
+            for (index, gx, gy) in [
+                (a, &mut ax, &mut ay),
+                (b, &mut bx, &mut by),
+                (c, &mut cx, &mut cy),
+            ] {
+                if if *gx < 0.0 {
+                    x[index] <= chamber.left
+                } else {
+                    x[index] >= chamber.right
+                } {
+                    *gx = 0.0;
+                }
+                if if *gy < 0.0 {
+                    y[index] <= chamber.roof
+                } else {
+                    y[index] >= chamber.floor
+                } {
+                    *gy = 0.0;
                 }
             }
-        }
-        let mut best: Option<(Point, &Edge)> = None;
-        let mut distance_squared = f64::INFINITY;
-        let mut check = |index: usize| {
-            let edge = &self.edges[index];
-            let closest = edge.closest(point);
-            let d2 = closest.minus(point).length_squared();
-            if d2 < distance_squared {
-                distance_squared = d2;
-                best = Some((closest, edge));
-            }
-        };
-        for i in band.saturating_sub(1).max(0) as usize
-            ..=((band + 1).min(self.bands.len() as isize - 1) as usize)
-        {
-            for &index in &self.bands[i] {
-                check(index);
-            }
-        }
-        if inside && distance_squared > self.band_height * self.band_height {
-            for edge in &self.edges {
-                let closest = edge.closest(point);
-                let d2 = closest.minus(point).length_squared();
-                if d2 < distance_squared {
-                    distance_squared = d2;
-                    best = Some((closest, edge));
-                }
-            }
-        }
-        if !inside && distance_squared > tolerance * tolerance {
-            return None;
-        }
-        let (closest, edge) = best?;
-        let direction = if inside { -1.0 } else { 1.0 };
-        let distance = distance_squared.sqrt();
-        let normal = if distance > 1e-9 {
-            point.minus(closest).scale(direction / distance)
+            corrected = true;
+            0.29 * area
         } else {
-            Point::from(edge.direction.y, -edge.direction.x).scale(1.0 / edge.length_squared.sqrt())
+            area
         };
-        Some((
-            point.plus(closest).scale(0.5),
-            normal,
-            -direction * distance,
-        ))
+        let norm = inverse[a] * (ax * ax + ay * ay)
+            + inverse[b] * (bx * bx + by * by)
+            + inverse[c] * (cx * cx + cy * cy);
+        let change = (target - current) / norm.max(1e-12);
+        x[a] += change * inverse[a] * ax;
+        y[a] += change * inverse[a] * ay;
+        x[b] += change * inverse[b] * bx;
+        y[b] += change * inverse[b] * by;
+        x[c] += change * inverse[c] * cx;
+        y[c] += change * inverse[c] * cy;
+    }
+    corrected
+}
+
+impl Body {
+    fn index_skin(&mut self, pose: &Pose<'_>, spacing: f64) {
+        let (mut left, mut right, mut top, mut bottom) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for &[id, _] in &self.skin {
+            left = left.min(pose.x[id]);
+            right = right.max(pose.x[id]);
+            top = top.min(pose.y[id]);
+            bottom = bottom.max(pose.y[id]);
+        }
+        self.bounds = [left, right, top, bottom];
+        self.band_count = if self.skin.is_empty() {
+            0
+        } else {
+            ((bottom - top) / spacing).floor() as usize + 1
+        };
+        if self.bands.len() < self.band_count {
+            self.bands.resize_with(self.band_count, Vec::new);
+        }
+        for band in &mut self.bands[..self.band_count] {
+            band.clear();
+        }
+        for &edge in &self.skin {
+            let [a, b] = edge;
+            let ay = pose.y[a];
+            let by = pose.y[b];
+            let first = ((ay.min(by) - top) / spacing).floor() as usize;
+            let last = ((ay.max(by) - top) / spacing).floor() as usize;
+            for band in &mut self.bands[first..=last] {
+                band.push(edge);
+            }
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 struct Contact {
-    first: usize,
-    second: Option<usize>,
-    kind: usize,
-    point: Point,
-    normal: Point,
+    edge: Edge,
+    along: f64,
+    normal_x: f64,
+    normal_y: f64,
     depth: f64,
 }
 
-type Body = [f64; 6]; // x, y, angle, inverse mass, inverse inertia, fold phase
-
-fn pair_contacts(
-    first: usize,
-    second: usize,
-    surfaces: &[Surface],
-    tolerance: f64,
-    spacing: f64,
-    candidates: &mut Vec<Contact>,
-    output: &mut Vec<Contact>,
+fn digit_contacts<const SELF: bool>(
+    pose: &mut Pose<'_>,
+    history: &ContactHistory,
+    sample: &Body,
+    target: &Body,
+    skin: f64,
 ) {
-    let (a, b) = (&surfaces[first], &surfaces[second]);
-    if !a.broad_overlap(b, tolerance) {
+    let [left, right, top, bottom] = target.bounds;
+    let [sample_left, sample_right, sample_top, sample_bottom] = sample.bounds;
+    if sample_left > right + skin
+        || sample_right < left - skin
+        || sample_top > bottom + skin
+        || sample_bottom < top - skin
+        || target.band_count == 0
+    {
         return;
     }
-    candidates.clear();
-    for (source, target, sign) in [(a, b, -1.0), (b, a, 1.0)] {
-        let mut sample = |point| {
-            if let Some((point, normal, depth)) = target.probe(point, tolerance) {
-                candidates.push(Contact {
-                    first,
-                    second: Some(second),
-                    kind: 4,
-                    point,
-                    normal: normal.scale(sign),
-                    depth,
-                });
+    let Pose { x, y } = pose;
+    let ContactHistory {
+        spacing,
+        friction,
+        rest_x,
+        rest_y,
+        previous_x,
+        previous_y,
+        inverse_mass,
+    } = history;
+    for &[id, _] in &sample.skin {
+        let (px, py) = (x[id], y[id]);
+        if px < left - skin || px > right + skin || py < top - skin || py > bottom + skin {
+            continue;
+        }
+        let band = ((py - top) / spacing).floor() as i32;
+        let bands = &target.bands[..target.band_count];
+        let mut inside = false;
+        if !SELF && let Some(edges) = bands.get(band as usize) {
+            for &[a, b] in edges {
+                if (y[a] > py) != (y[b] > py)
+                    && px < x[a] + (py - y[a]) * (x[b] - x[a]) / (y[b] - y[a])
+                {
+                    inside = !inside;
+                }
             }
+        }
+        let search = if SELF { spacing * 0.55 } else { skin };
+        let mut best = if inside {
+            f64::INFINITY
+        } else {
+            search * search
         };
-        source.points.iter().copied().for_each(&mut sample);
-        for edge in &source.edges {
-            if edge.length_squared > 4.0 * tolerance * tolerance {
-                sample(edge.start.plus(edge.direction.scale(0.5)));
-            }
-        }
-    }
-    let deepest = |first: &&Contact, second: &&Contact| first.depth.total_cmp(&second.depth);
-    if let Some(main) = candidates.iter().max_by(deepest) {
-        output.push(*main);
-        if let Some(other) = candidates
-            .iter()
-            .filter(|contact| {
-                contact.depth >= main.depth.min(0.0)
-                    && contact.normal.dot(main.normal) > 0.4
-                    && contact.point.minus(main.point).length_squared() >= spacing * spacing
-            })
-            .max_by(deepest)
-        {
-            output.push(*other);
-        }
-    }
-}
-
-fn center(body: &Body) -> Point {
-    Point::from(body[0], body[1])
-}
-
-fn separate(contact: &Contact, bodies: &mut [Body]) {
-    if contact.depth <= 0.0 {
-        return;
-    }
-    let first = &bodies[contact.first];
-    let arm_a = contact.point.minus(center(first)).cross(contact.normal);
-    let mut mass = first[3] + first[4] * arm_a * arm_a;
-    let arm_b = contact
-        .second
-        .map(|index| {
-            let body = &bodies[index];
-            let arm = contact.point.minus(center(body)).cross(contact.normal);
-            mass += body[3] + body[4] * arm * arm;
-            arm
-        })
-        .unwrap_or(0.0);
-    let correction = contact.depth * 0.77 / mass;
-    let a = &mut bodies[contact.first];
-    a[0] -= contact.normal.x * correction * a[3];
-    a[1] -= contact.normal.y * correction * a[3];
-    a[2] -= arm_a * correction * a[4];
-    if let Some(index) = contact.second {
-        let b = &mut bodies[index];
-        b[0] += contact.normal.x * correction * b[3];
-        b[1] += contact.normal.y * correction * b[3];
-        b[2] += arm_b * correction * b[4];
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn press_contacts(
-    bodies: *mut Body,
-    count: usize,
-    skin: *const [f64; 2],
-    edge_indices: *const [u32; 2],
-    offsets: *const [u32; 2],
-    contacts_out: *mut [f64; 8],
-    output_capacity: usize,
-    left: f64,
-    right: f64,
-    floor: f64,
-    roof: f64,
-    height: f64,
-    axial_strain: f64,
-    plastic: f64,
-    elastic: f64,
-    iterations: usize,
-) -> usize {
-    let bodies = unsafe { slice::from_raw_parts_mut(bodies, count) };
-    let offsets = unsafe { slice::from_raw_parts(offsets, count + 1) };
-    let skin = unsafe { slice::from_raw_parts(skin, offsets[count][0] as usize) };
-    let edge_indices = unsafe { slice::from_raw_parts(edge_indices, offsets[count][1] as usize) };
-    let output = unsafe { slice::from_raw_parts_mut(contacts_out, output_capacity) };
-    let sides = [
-        (Point::from(-1.0, 0.0), -left),
-        (Point::from(1.0, 0.0), right),
-        (Point::from(0.0, 1.0), floor),
-        (Point::from(0.0, -1.0), -roof),
-    ];
-    let mut surfaces: Vec<_> = (0..count).map(|_| Surface::default()).collect();
-    let mut poses = vec![[0.0, 0.0, f64::NAN]; count];
-    let mut candidates = Vec::new();
-    let mut contacts = Vec::with_capacity(output_capacity);
-    let tolerance = height * 0.004;
-    let fold = fold_amount(plastic, elastic, height, axial_strain);
-    let lateral = 1.0 + 0.38 * elastic + plastic * 0.32;
-
-    for iteration in 0..=iterations {
-        contacts.clear();
-        for (i, body) in bodies.iter().enumerate() {
-            let pose = [body[0], body[1], body[2]];
-            if pose == poses[i] {
-                continue;
-            }
-            poses[i] = pose;
-            let (sin, cos) = body[2].sin_cos();
-            let shape = Shape {
-                center: center(body),
-                sin,
-                cos,
-                axial: 1.0 - axial_strain,
-                lateral,
-                height,
-                fold,
-                phase: body[5],
-            };
-            let [point_start, edge_start] = offsets[i].map(|value| value as usize);
-            let [point_end, edge_end] = offsets[i + 1].map(|value| value as usize);
-            surfaces[i].rebuild(
-                &shape,
-                &skin[point_start..point_end],
-                &edge_indices[edge_start..edge_end],
-                height * 0.03,
-            );
-        }
-        for (i, surface) in surfaces.iter().enumerate() {
-            for (kind, &(normal, limit)) in sides.iter().enumerate() {
-                let point = surface.supports[kind];
-                let depth = point.dot(normal) - limit;
-                if depth < -tolerance {
+        let first = (band - 1).max(0);
+        let last = (band + 1).min(target.band_count as i32 - 1);
+        let mut nearest = None;
+        for index in first..=last {
+            for &[a, b] in &bands[index as usize] {
+                let dx = x[b] - x[a];
+                let dy = y[b] - y[a];
+                let length_squared = dx * dx + dy * dy;
+                if length_squared < 1e-12 {
                     continue;
                 }
-                contacts.push(Contact {
-                    first: i,
-                    second: None,
-                    kind,
-                    point,
-                    normal,
+                let t = clamp(
+                    ((px - x[a]) * dx + (py - y[a]) * dy) / length_squared,
+                    0.0,
+                    1.0,
+                );
+                let sx = px - x[a] - t * dx;
+                let sy = py - y[a] - t * dy;
+                let distance_squared = sx * sx + sy * sy;
+                if distance_squared >= best {
+                    continue;
+                }
+
+                let (normal_x, normal_y, depth) = if SELF {
+                    if t <= 0.0 || t >= 1.0 || a == id || b == id {
+                        continue;
+                    }
+                    let rx = rest_x[id] - (1.0 - t) * rest_x[a] - t * rest_x[b];
+                    let ry = rest_y[id] - (1.0 - t) * rest_y[a] - t * rest_y[b];
+                    let exclusion = 1.35 * spacing;
+                    if rx * rx + ry * ry < exclusion * exclusion {
+                        continue;
+                    }
+                    let old_dx = previous_x[b] - previous_x[a];
+                    let old_dy = previous_y[b] - previous_y[a];
+                    let old_x = previous_x[id] - previous_x[a] - t * old_dx;
+                    let old_y = previous_y[id] - previous_y[a] - t * old_dy;
+                    // Only remote edges approached from their exterior can
+                    // collide with this vertex as a fold closes.
+                    if old_x * old_dy - old_y * old_dx < -2.0 * skin * old_dx.hypot(old_dy) {
+                        continue;
+                    }
+                    let length = length_squared.sqrt();
+                    let nx = dy / length;
+                    let ny = -dx / length;
+                    let depth = -(sx * nx + sy * ny);
+                    if depth <= -skin {
+                        continue;
+                    }
+                    (nx, ny, depth)
+                } else {
+                    let distance = distance_squared.sqrt();
+                    let sign = if inside { 1.0 } else { -1.0 };
+                    if distance_squared > 1e-14 {
+                        let direction = -sign / distance;
+                        (sx * direction, sy * direction, sign * distance)
+                    } else {
+                        let length = length_squared.sqrt();
+                        (dy / length, -dx / length, sign * distance)
+                    }
+                };
+                best = distance_squared;
+                nearest = Some(Contact {
+                    edge: [a, b],
+                    along: t,
+                    normal_x,
+                    normal_y,
                     depth,
                 });
             }
-            for other in i + 1..count {
-                pair_contacts(
-                    i,
-                    other,
-                    &surfaces,
-                    tolerance,
-                    height * 0.055,
-                    &mut candidates,
-                    &mut contacts,
+        }
+        if let Some(Contact {
+            edge: [a, b],
+            along,
+            normal_x,
+            normal_y,
+            depth,
+        }) = nearest
+        {
+            let u = 1.0 - along;
+            let mass = inverse_mass[id] + inverse_mass[a] * u * u + inverse_mass[b] * along * along;
+            let normal = (skin + depth) / mass;
+            let dx =
+                px - previous_x[id] - u * (x[a] - previous_x[a]) - along * (x[b] - previous_x[b]);
+            let dy =
+                py - previous_y[id] - u * (y[a] - previous_y[a]) - along * (y[b] - previous_y[b]);
+            let tangent = clamp(
+                (dx * normal_y - dy * normal_x) / mass,
+                -friction * normal,
+                friction * normal,
+            );
+            let cx = normal * normal_x - tangent * normal_y;
+            let cy = normal * normal_y + tangent * normal_x;
+            x[id] += inverse_mass[id] * cx;
+            y[id] += inverse_mass[id] * cy;
+            x[a] -= inverse_mass[a] * u * cx;
+            y[a] -= inverse_mass[a] * u * cy;
+            x[b] -= inverse_mass[b] * along * cx;
+            y[b] -= inverse_mass[b] * along * cy;
+        }
+    }
+}
+
+fn contact_digits(pose: &mut Pose<'_>, history: &ContactHistory, bodies: &mut [Body]) {
+    let skin = history.spacing * 0.12;
+    for body in bodies.iter_mut() {
+        body.index_skin(pose, history.spacing);
+    }
+    for body in bodies.iter() {
+        digit_contacts::<true>(pose, history, body, body, skin);
+    }
+    for (i, left) in bodies.iter().enumerate() {
+        for right in &bodies[i + 1..] {
+            digit_contacts::<false>(pose, history, left, right, skin);
+            digit_contacts::<false>(pose, history, right, left, skin);
+        }
+    }
+}
+
+fn contact_walls(
+    pose: &mut Pose<'_>,
+    history: &ContactHistory,
+    chamber: Chamber,
+    bodies: &[Body],
+    walls: &mut [WallReaction; 2],
+) {
+    let Pose { x, y } = pose;
+    for (index, body) in bodies.iter().enumerate() {
+        for &id in &body.nodes {
+            let dx = clamp(x[id], chamber.left, chamber.right) - x[id];
+            if dx != 0.0 {
+                x[id] += dx;
+                let limit = history.friction * dx.abs();
+                y[id] -= clamp(y[id] - history.previous_y[id], -limit, limit);
+                let reaction = dx.abs() / history.inverse_mass[id];
+                let wall = &mut walls[usize::from(dx < 0.0)];
+                if !wall.bodies.contains(&index) {
+                    wall.bodies.push(index);
+                }
+                wall.reaction += reaction;
+                wall.moment += reaction * y[id];
+            }
+            let dy = clamp(y[id], chamber.roof, chamber.floor) - y[id];
+            if dy != 0.0 {
+                y[id] += dy;
+                let friction = history.friction * dy.abs();
+                x[id] = clamp(
+                    x[id] - clamp(x[id] - history.previous_x[id], -friction, friction),
+                    chamber.left,
+                    chamber.right,
                 );
             }
         }
-        if iteration == iterations
-            || contacts
+    }
+}
+
+/// Allocates the immutable mesh and reusable contact workspace for one clock pose.
+/// # Safety
+/// Inputs must be valid arrays of the supplied lengths. Offsets must cover each
+/// body's subset of the node and skin arrays, and all mesh indices must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn press_solver_create(
+    rest_x: *const f64,
+    rest_y: *const f64,
+    inverse_mass: *const f64,
+    node_count: usize,
+    edge_nodes: *const [u32; 2],
+    compliance: *const f64,
+    edge_count: usize,
+    face_nodes: *const [u32; 3],
+    areas: *const f64,
+    face_count: usize,
+    body_nodes: *const u32,
+    node_offsets: *const u32,
+    skin_edges: *const [u32; 2],
+    skin_offsets: *const u32,
+    body_count: usize,
+    spacing: f64,
+    friction: f64,
+    center: f64,
+    roof: f64,
+    floor: f64,
+) -> *mut PressSolver {
+    let node_offsets = unsafe { slice::from_raw_parts(node_offsets, body_count + 1) };
+    let skin_offsets = unsafe { slice::from_raw_parts(skin_offsets, body_count + 1) };
+    let body_nodes =
+        unsafe { slice::from_raw_parts(body_nodes, node_offsets[body_count] as usize) };
+    let skin_edges =
+        unsafe { slice::from_raw_parts(skin_edges, skin_offsets[body_count] as usize) };
+    let edges = unsafe { slice::from_raw_parts(edge_nodes, edge_count) }
+        .iter()
+        .zip(unsafe { slice::from_raw_parts(compliance, edge_count) })
+        .map(|(&nodes, &compliance)| EdgeConstraint {
+            nodes: nodes.map(|n| n as usize),
+            compliance,
+            multiplier: 0.0,
+        })
+        .collect();
+    let faces = unsafe { slice::from_raw_parts(face_nodes, face_count) }
+        .iter()
+        .zip(unsafe { slice::from_raw_parts(areas, face_count) })
+        .map(|(&nodes, &area)| AreaConstraint {
+            nodes: nodes.map(|n| n as usize),
+            area,
+        })
+        .collect();
+    let bodies = (0..body_count)
+        .map(|i| Body {
+            nodes: body_nodes[node_offsets[i] as usize..node_offsets[i + 1] as usize]
                 .iter()
-                .all(|contact| contact.depth < height * 0.00015)
-        {
+                .map(|&n| n as usize)
+                .collect(),
+            skin: skin_edges[skin_offsets[i] as usize..skin_offsets[i + 1] as usize]
+                .iter()
+                .map(|edge| edge.map(|n| n as usize))
+                .collect(),
+            bands: Vec::new(),
+            band_count: 0,
+            bounds: [0.0; 4],
+        })
+        .collect();
+    Box::into_raw(Box::new(PressSolver {
+        history: ContactHistory {
+            spacing,
+            friction,
+            rest_x: unsafe { slice::from_raw_parts(rest_x, node_count) }.to_vec(),
+            rest_y: unsafe { slice::from_raw_parts(rest_y, node_count) }.to_vec(),
+            inverse_mass: unsafe { slice::from_raw_parts(inverse_mass, node_count) }.to_vec(),
+            previous_x: vec![0.0; node_count],
+            previous_y: vec![0.0; node_count],
+        },
+        center,
+        roof,
+        floor,
+        edges,
+        faces,
+        bodies,
+        walls: [WallReaction::default(), WallReaction::default()],
+    }))
+}
+
+/// Executes the coupled edge, area, friction and contact sweeps of one step.
+/// # Safety
+/// The pointer must name a live solver. Position, length and reaction buffers
+/// must be disjoint and match the node, edge and wall dimensions of the solver.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn press_solver_step(
+    solver: *mut PressSolver,
+    x: *mut f64,
+    y: *mut f64,
+    lengths: *const f64,
+    reactions: *mut f64,
+    width: f64,
+    iterations: usize,
+) {
+    let solver = unsafe { &mut *solver };
+    let n = solver.history.inverse_mass.len();
+    let mut pose = Pose {
+        x: unsafe { slice::from_raw_parts_mut(x, n) },
+        y: unsafe { slice::from_raw_parts_mut(y, n) },
+    };
+    let count = solver.bodies.len();
+    let stride = count + 2;
+    let lengths = unsafe { slice::from_raw_parts(lengths, solver.edges.len()) };
+    let reactions = unsafe { slice::from_raw_parts_mut(reactions, 2 * stride) };
+    let chamber = Chamber {
+        left: solver.center - width * 0.5,
+        right: solver.center + width * 0.5,
+        roof: solver.roof,
+        floor: solver.floor,
+    };
+    solver.history.previous_x.copy_from_slice(pose.x);
+    solver.history.previous_y.copy_from_slice(pose.y);
+    for edge in &mut solver.edges {
+        edge.multiplier = 0.0;
+    }
+    for wall in &mut solver.walls {
+        wall.reaction = 0.0;
+        wall.moment = 0.0;
+        wall.bodies.clear();
+    }
+    let inverse = &solver.history.inverse_mass;
+    for _ in 0..iterations {
+        solve_edges(&mut pose, &mut solver.edges, lengths, inverse);
+        solve_areas::<false>(&mut pose, &solver.faces, inverse, chamber);
+        contact_digits(&mut pose, &solver.history, &mut solver.bodies);
+        contact_walls(
+            &mut pose,
+            &solver.history,
+            chamber,
+            &solver.bodies,
+            &mut solver.walls,
+        );
+    }
+    for _ in 0..4 {
+        contact_digits(&mut pose, &solver.history, &mut solver.bodies);
+        contact_walls(
+            &mut pose,
+            &solver.history,
+            chamber,
+            &solver.bodies,
+            &mut solver.walls,
+        );
+        solve_areas::<true>(&mut pose, &solver.faces, inverse, chamber);
+    }
+    for _ in 0..32 {
+        if !solve_areas::<true>(&mut pose, &solver.faces, inverse, chamber) {
             break;
         }
-        for contact in &contacts {
-            separate(contact, bodies);
+        contact_walls(
+            &mut pose,
+            &solver.history,
+            chamber,
+            &solver.bodies,
+            &mut solver.walls,
+        );
+    }
+    for (row, wall) in reactions.chunks_exact_mut(stride).zip(&solver.walls) {
+        row[0] = wall.reaction;
+        row[1] = wall.moment;
+        row[2..].fill(-1.0);
+        for (body, &id) in row[2..].iter_mut().zip(&wall.bodies) {
+            *body = id as f64;
         }
     }
-    write_contacts(output, &contacts);
-    contacts.len().min(output_capacity)
 }
 
-fn write_contacts(output: &mut [[f64; 8]], contacts: &[Contact]) {
-    for (row, contact) in output.iter_mut().zip(contacts) {
-        *row = [
-            contact.first as f64,
-            contact.second.map_or(-1.0, |index| index as f64),
-            contact.kind as f64,
-            contact.point.x,
-            contact.point.y,
-            contact.normal.x,
-            contact.normal.y,
-            contact.depth,
-        ];
-    }
-}
-
+/// # Safety
+/// The pointer must have come from `press_solver_create` and still be live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn press_pack(
-    bodies: *mut Body,
-    count: usize,
-    skin: *const [f64; 2],
-    edge_indices: *const [u32; 2],
-    offsets: *const [u32; 2],
-    contacts_out: *mut [f64; 8],
-    output_capacity: usize,
-    apparatus: *const [f64; 4],
-    height: f64,
-    axial_strain: f64,
-    plastic: f64,
-    elastic: f64,
-) -> usize {
-    let bodies = unsafe { slice::from_raw_parts_mut(bodies, count) };
-    let offsets = unsafe { slice::from_raw_parts(offsets, count + 1) };
-    let skin = unsafe { slice::from_raw_parts(skin, offsets[count][0] as usize) };
-    let edge_indices = unsafe { slice::from_raw_parts(edge_indices, offsets[count][1] as usize) };
-    let output = unsafe { slice::from_raw_parts_mut(contacts_out, output_capacity) };
-    let [center_x, floor, roof, tolerance] = unsafe { *apparatus };
-    let fold = fold_amount(plastic, elastic, height, axial_strain);
-    let lateral = 1.0 + 0.38 * elastic + plastic * 0.32;
-
-    let mut surfaces = Vec::with_capacity(count);
-    for (i, body) in bodies.iter_mut().enumerate() {
-        let mut surface = Surface::default();
-        let (sin, cos) = body[2].sin_cos();
-        let mut shape = Shape {
-            center: center(body),
-            sin,
-            cos,
-            axial: 1.0 - axial_strain,
-            lateral,
-            height,
-            fold,
-            phase: body[5],
-        };
-        let [point_start, edge_start] = offsets[i].map(|value| value as usize);
-        let [point_end, edge_end] = offsets[i + 1].map(|value| value as usize);
-        let rebuild = |surface: &mut Surface, shape: &Shape| {
-            surface.rebuild(
-                shape,
-                &skin[point_start..point_end],
-                &edge_indices[edge_start..edge_end],
-                height * 0.03,
-            );
-        };
-        rebuild(&mut surface, &shape);
-        let shift_y = 0.0_f64
-            .max(roof - surface.supports[3].y)
-            .min(floor - surface.supports[2].y);
-        if shift_y != 0.0 {
-            body[1] += shift_y;
-            shape.center.y = body[1];
-            rebuild(&mut surface, &shape);
-        }
-        surfaces.push(surface);
-    }
-
-    let mut shifts = vec![0.0; count];
-    let mut contacts = Vec::with_capacity(output_capacity);
-    for i in 1..count {
-        let right = &surfaces[i];
-        let facing = (0..i)
-            .filter_map(|first| {
-                let (gap, point) = surfaces[first].horizontal_contact(right)?;
-                Some((shifts[first] + gap, first, point))
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((shift, first, mut point)) = facing {
-            shifts[i] = shift;
-            point.x += shifts[first];
-            contacts.push(Contact {
-                first,
-                second: Some(i),
-                kind: 4,
-                point,
-                normal: Point::from(1.0, 0.0),
-                depth: 0.0,
-            });
-        } else {
-            shifts[i] = shifts[i - 1] + surfaces[i - 1].supports[1].x - right.supports[0].x;
-        }
-    }
-    let extreme = |side: usize, order: f64| {
-        (0..count)
-            .min_by(|&a, &b| {
-                (order * (surfaces[a].supports[side].x + shifts[a]))
-                    .total_cmp(&(order * (surfaces[b].supports[side].x + shifts[b])))
-            })
-            .unwrap()
-    };
-    let left = extreme(0, 1.0);
-    let right = extreme(1, -1.0);
-    let offset = center_x
-        - 0.5
-            * (surfaces[left].supports[0].x
-                + shifts[left]
-                + surfaces[right].supports[1].x
-                + shifts[right]);
-    for contact in &mut contacts {
-        contact.point.x += offset;
-    }
-    for (i, body) in bodies.iter_mut().enumerate() {
-        let dx = shifts[i] + offset;
-        body[0] += dx;
-        for (kind, active, normal) in [
-            (0, i == left, Point::from(-1.0, 0.0)),
-            (1, i == right, Point::from(1.0, 0.0)),
-            (
-                2,
-                surfaces[i].supports[2].y >= floor - tolerance,
-                Point::from(0.0, 1.0),
-            ),
-            (
-                3,
-                surfaces[i].supports[3].y <= roof + tolerance,
-                Point::from(0.0, -1.0),
-            ),
-        ] {
-            if active {
-                let mut point = surfaces[i].supports[kind];
-                point.x += dx;
-                let depth = match kind {
-                    2 => point.y - floor,
-                    3 => roof - point.y,
-                    _ => 0.0,
-                };
-                contacts.push(Contact {
-                    first: i,
-                    second: None,
-                    kind,
-                    point,
-                    normal,
-                    depth,
-                });
-            }
-        }
-    }
-    write_contacts(output, &contacts);
-    contacts.len().min(output_capacity)
+pub unsafe extern "C" fn press_solver_dispose(solver: *mut PressSolver) {
+    drop(unsafe { Box::from_raw(solver) });
 }
