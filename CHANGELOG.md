@@ -18,6 +18,7 @@
 - Gave each numeral equal rotating magnetic poles and traced the solved field across the gaps and above the numerals.
 - Packed the numerals between the press platens before applying deeper compression and local plastic deformation.
 - Rejoined fractured material before outlining the digits for the minute change. Retained Soft Negative-Space Fracture in the experiment catalog.
+- Moved hydraulic press contact into Rust/WASM, reused soft-fracture equilibrium work between solves, and drew the exterior Turing field through a shared pixel buffer.
 
 ## 0.9.1
 
