@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.2 (unreleased)
+## 0.9.2
 
 - Corrected concave numeral boundary triangulation and compositing seams in thermal fields.
 - Unified internal-flow manifold coverage and extended streamline tracing to scale with the viewport.
@@ -14,6 +14,10 @@
 - Buffered native display-link frames with a bounded latest-frame queue and registered every digit transition to its authored outline, including the 18:39 to 18:40 handoff.
 - Held every completed simulation motionless before withdrawal, revealed each incoming solver at its stable initial condition, and delayed solver motion until the fade finishes, including a stable launch fade.
 - Migrated soft-continuum equilibrium and fracture, external and internal D2Q9 flow, and magnetostatic solve and recovery kernels into the optimized Rust/WebAssembly module with deterministic JavaScript fallbacks and parity checks.
+
+- Gave each numeral equal rotating magnetic poles and traced the solved field across the gaps and above the numerals.
+- Packed the numerals between the press platens before applying deeper compression and local plastic deformation.
+- Rejoined fractured material before outlining the digits for the minute change. Retained Soft Negative-Space Fracture in the experiment catalog.
 
 ## 0.9.1
 

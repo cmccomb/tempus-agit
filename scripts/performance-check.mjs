@@ -19,7 +19,7 @@ const rustBackendModes = new Set([
   "softvoidcompression", "softstructural", "softvoidfracture", "softfracture",
   "aerodynamics", "internalflow", "magneticfield",
   "thermal", "thermalfield", "wave", "wavescattering", "drivenwave",
-  "reaction", "reactionfield", "electrostatics", "plasticpress", "granular", "granularflow",
+  "reaction", "reactionfield", "electrostatics", "granular", "granularflow",
   "foam", "foamfield", "solidification", "solidificationfield",
   "structural", "voidcompression", "fracture"
 ]);
